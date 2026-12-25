@@ -162,17 +162,67 @@ async fn write_boundary_upload_and_preview_rollback() {
         "serie":id,"ausgaben":{"TEST":{"name":"Mustermünze"}},
         "muenzen":[{"reihe":1,"fach":1,"typ":"TEST","vorn":[32,32,40,0]}]
     });
-    for (action, status, count) in [
-        ("pruefen", StatusCode::OK, 0),
-        ("uebernehmen", StatusCode::OK, 1),
-        ("uebernehmen", StatusCode::CONFLICT, 1),
-    ] {
-        let req = request(PROXY, HOST, &format!("/api/serien/{id}/{action}"))
+    let post_action = |action: &str| {
+        request(PROXY, HOST, &format!("/api/serien/{id}/{action}"))
             .method("POST")
             .header("x-numismatik", "1")
             .header("origin", ORIGIN)
-            .header("content-type", "application/json");
-        send(&app, req, result.to_string(), status).await;
+            .header("content-type", "application/json")
+    };
+    send(
+        &app,
+        post_action("uebernehmen"),
+        result.to_string(),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let save = json!({"version":0,"serie":id,"ergebnis":result,"notiz":"Test"});
+    send(
+        &app,
+        post_action("entwurf"),
+        save.to_string(),
+        StatusCode::OK,
+    )
+    .await;
+    send(
+        &app,
+        post_action("entwurf"),
+        save.to_string(),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let read = json_body(
+        send(
+            &app,
+            request(PROXY, HOST, &format!("/api/serien/{id}/entwurf")),
+            Body::empty(),
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(read["ergebnis"], result);
+    assert_eq!(read["notiz"], "Test");
+    let mut args = json!({"serie":id,"version":1});
+    send(
+        &app,
+        post_action("uebernehmen"),
+        args.to_string(),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    for (action, count) in [("pruefen", 0), ("uebernehmen", 1), ("uebernehmen", 1)] {
+        let reply =
+            json_body(send(&app, post_action(action), args.to_string(), StatusCode::OK).await)
+                .await;
+        if count == 0 {
+            assert!(reply["vorschau"].is_string());
+            args["vorschau"] = reply["vorschau"].clone();
+        } else {
+            let backup =
+                crate::connect(&_dir.path().join(reply["sicherung"].as_str().unwrap())).unwrap();
+            assert_eq!(crate::cli::status(&backup).unwrap()["muenzen"], 0);
+        }
         let catalog = send(
             &app,
             request(PROXY, HOST, "/api/bestand"),
@@ -183,6 +233,9 @@ async fn write_boundary_upload_and_preview_rollback() {
         let data = json_body(catalog).await;
         assert_eq!(data["muenzen"].as_array().unwrap().len(), count);
         assert_eq!(data["ausgaben"].as_object().unwrap().len(), count);
+        if count > 0 {
+            assert_eq!(reply["nummern"], json!([data["muenzen"][0]["id"]]));
+        }
     }
 }
 
@@ -349,7 +402,7 @@ fn upgrade_v2_verifies_input_before_replacing_blobs() -> crate::Result<()> {
     let db = crate::init(&path)?;
     assert_eq!(
         db.query_one("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        3
+        4
     );
     for table in ["files", "previews"] {
         let mut stmt = db.prepare(&format!("SELECT * FROM {table}"))?;
@@ -357,5 +410,94 @@ fn upgrade_v2_verifies_input_before_replacing_blobs() -> crate::Result<()> {
         let blob = stmt.query_one([], |r| r.get::<_, Vec<u8>>(1))?;
         assert_eq!(&blob[4..12], b"ftypavif");
     }
+    Ok(())
+}
+
+#[test]
+fn draft_requires_current_version_and_preview() -> crate::Result<()> {
+    use crate::{draft, store};
+    use rusqlite::TransactionBehavior;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.sqlite3");
+    let mut db = crate::init(&path)?;
+    let id = store::new_batch(
+        &db,
+        &json!({"album":"TEST","name":"Test","art":"Album","blatt":1,"modus":"einseitig"}),
+        &[("vorn".into(), crate::photo::picture(sample(), "")?)],
+    )?;
+    let action =
+        |db: &mut rusqlite::Connection, name: &str, mut a: Value| -> crate::Result<Value> {
+            a["serie"] = json!(id);
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let reply = draft::run(&tx, &id, name, &a)?;
+            tx.commit()?;
+            Ok(reply)
+        };
+    let mut data = json!({"serie":id,"ausgaben":{"A":{"name":"Muster"}},"muenzen":[{"typ":"A"}]});
+    action(&mut db, "speichern", json!({"version":0,"ergebnis":data}))?;
+    assert!(action(&mut db, "pruefen", json!({"version":1})).is_err());
+    assert_eq!(draft::read(&db, &id)?["ergebnis"], data);
+    data["muenzen"][0] = json!({"reihe":1,"fach":1,"typ":"A","vorn":[32,32,12,0]});
+    action(&mut db, "speichern", json!({"version":1,"ergebnis":data}))?;
+    let preview = action(&mut db, "pruefen", json!({"version":2}))?;
+    store::change_count(&db, &id, &json!({"anzahl":1,"bisher":null}))?;
+    let stale = json!({"version":3,"vorschau":preview["vorschau"]});
+    assert_eq!(
+        action(&mut db, "uebernehmen", stale).unwrap_err().status,
+        409
+    );
+    let preview = action(&mut db, "pruefen", json!({"version":3}))?;
+    data["ausgaben"]["A"]["name"] = json!("Korrektur");
+    action(&mut db, "speichern", json!({"version":3,"ergebnis":data}))?;
+    assert!(
+        action(
+            &mut db,
+            "uebernehmen",
+            json!({"version":4,"vorschau":preview["vorschau"]})
+        )
+        .is_err()
+    );
+    assert_eq!(crate::cli::status(&db)?["muenzen"], 0);
+    // Eine inkonsistente Testkopie muss die Übernahme verhindern.
+    let preview = action(&mut db, "pruefen", json!({"version":4}))?;
+    db.execute_batch("PRAGMA foreign_keys=OFF; INSERT INTO previews VALUES('orphan',X'00'); PRAGMA foreign_keys=ON;")?;
+    let args = json!({"version":4,"vorschau":preview["vorschau"]});
+    assert_eq!(
+        action(&mut db, "uebernehmen", args.clone())
+            .unwrap_err()
+            .message,
+        "Backup ungültig."
+    );
+    assert_eq!(crate::cli::status(&db)?["muenzen"], 0);
+    assert_eq!(draft::read(&db, &id)?["serie"]["status"], "offen");
+    db.execute("DELETE FROM previews WHERE id='orphan'", [])?;
+    assert_eq!(
+        action(&mut db, "uebernehmen", args)?["nummern"],
+        json!([store::collection(&db)?["muenzen"][0]["id"]])
+    );
+    Ok(())
+}
+
+#[test]
+fn streamed_import_is_atomic_and_rejects_replays() -> crate::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.sqlite3");
+    let db = crate::init(&path)?;
+    let png = sample();
+    let body = serde_json::to_vec(
+        &json!({"serie":{"album":"TEST","name":"Muster","art":"Album","blatt":1,"modus":"einseitig"},"bilder":[["vorn",png.len()]]}),
+    )?;
+    let mut input = (body.len() as u32).to_be_bytes().to_vec();
+    input.extend(body);
+    input.extend(png);
+    assert!(crate::intake::import(&input[..input.len() - 1], &path).is_err());
+    assert_eq!(crate::cli::status(&db)?["bilder"], 0);
+    let response = crate::intake::import(&input[..], &path)?;
+    assert!(response["serie"].is_string());
+    assert_eq!(
+        crate::intake::import(&input[..], &path).unwrap_err().status,
+        409
+    );
+    assert_eq!(crate::cli::status(&db)?["bilder"], 1);
     Ok(())
 }

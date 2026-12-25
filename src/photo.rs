@@ -276,7 +276,7 @@ fn remaining_orientation(warnings: &str) -> Orientation {
         .unwrap_or(Orientation::NoTransforms)
 }
 
-fn decode_container(raw: &[u8]) -> Result<DynamicImage> {
+pub(crate) fn decode_container(raw: &[u8]) -> Result<DynamicImage> {
     let dir = scratch()?;
     let orientation = if raw.get(8..12) == Some(b"avif") {
         fs::write(dir.path().join("input.avif"), raw)?;

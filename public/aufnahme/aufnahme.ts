@@ -20,7 +20,20 @@ interface Series {
   fotos: {seite: Side; url: string; vorschau?: string}[];
 }
 
+interface DraftResult {
+  serie: string;
+  muenzen: Record<string, unknown>[];
+  ausgaben?: Record<string, {name?: string}>;
+}
+interface Draft {
+  serie: Series;
+  version: number;
+  ergebnis: DraftResult;
+  notiz: string;
+}
+
 interface Assignment {
+  vorschau: string;
   anzahl: number;
   plaetze: {reihe: number; fach: number; anzahl: number}[];
 }
@@ -33,6 +46,10 @@ interface Slot {
 }
 
 const tags = {
+  draft:'dialog', draftTitle:'h2', draftForm:'form', draftFields:'fieldset', closeDraft:'button',
+  draftNote:'textarea', draftPhotos:'div', draftStatus:'p', draftError:'p', piece:'select',
+  pieceFields:'div', addPiece:'button', checkDraft:'button', advanced:'details', rawDraft:'textarea',
+  resultFile:'input', applyRaw:'button', compare:'div', serverDraft:'textarea', reconcile:'button',
   aufnahme: 'form', fields: 'fieldset', album: 'input', name: 'input', blatt: 'input',
   choice: 'select', art: 'select', modus: 'select', existing: 'label', kind: 'label',
   new: 'div', front: 'div', back: 'div', details: 'div', list: 'div',
@@ -297,40 +314,21 @@ function showSeries(s: Series) {
   }
   const actions = element('div', '', 'actions');
   if (open) {
-    const file = element('input', '');
-    file.type = 'file';
-    file.hidden = true;
-    file.accept = '.json,application/json';
-    const button = element('button', 'Ergebnis einlesen', 'link');
-    button.onclick = () => file.click();
-    file.onchange = async () => {
-      if (!file.files?.length) return;
+    const button = element('button', 'Entwurf bearbeiten', 'link');
+    button.type = 'button';
+    button.onclick = async () => {
       button.disabled = true;
       try {
-        const body = await file.files[0].text();
-        const data: unknown = JSON.parse(body);
-        if (!data || typeof data !== 'object' || !('serie' in data) || data.serie !== s.id) {
-          throw new Error('Die Ergebnisdatei gehört nicht zu dieser Serie.');
-        }
-        const result = await postAssignment(path + '/pruefen', body);
-        pending = {path, body};
-        const count = result.anzahl + ' Stück in ' + result.plaetze.length + (result.plaetze.length === 1 ? ' Fach' : ' Fächern');
-        $('reviewCount').textContent = s.album + ' · Blatt ' + s.blatt + ' · ' + count;
-        $('places').replaceChildren(...result.plaetze.map(p =>
-          element('li', 'Reihe ' + p.reihe + ' · Fach ' + p.fach + ' · ' + p.anzahl + ' Stück')));
-        notice($('importError'));
+        const data = await request<Draft>(path + '/entwurf');
         button.disabled = false;
-        button.focus({preventScroll:true});
-        $('review').showModal();
+        editDraft(data, path, strip);
       } catch (error) {
-        notice($('loadStatus'), error instanceof SyntaxError ? 'Bitte wähle eine gültige JSON-Datei.' : errorText(error));
-        $('loadStatus').scrollIntoView({block:'nearest'});
+        notice($('loadStatus'), errorText(error));
       } finally {
-        file.value = '';
         button.disabled = false;
       }
     };
-    actions.append(file, button);
+    actions.append(button);
     card.append(countEditor(s, path, info, button));
   }
   const link = element('a', 'AVIF-Fotos laden (.tar.gz)', 'download');
@@ -353,6 +351,7 @@ $('confirm').onclick = async () => {
   try {
     const result = await postAssignment(pending.path + '/uebernehmen', pending.body);
     $('review').close();
+    $('draft').close();
     await load(null, result.anzahl + ' Stück in den Katalog übernommen.');
   } catch (error) {
     notice($('importError'), errorText(error));
@@ -458,3 +457,207 @@ $('reload').onclick = () => load();
 $('more').onclick = () => { visible += 8; renderList(); };
 updateMode();
 load();
+
+function editDraft(data: Draft, path: string, strip: HTMLElement) {
+  const dialog = $('draft');
+  const select = $('piece');
+  const raw = $('rawDraft');
+  const fields = $('draftFields');
+  const id = data.serie.id;
+  if (data.serie.status !== 'offen') throw new Error('Serie bereits erfasst. Eingang aktualisieren.');
+  let result = data.ergebnis;
+  let version = data.version;
+  let dirty = false;
+  let rawChanged = false;
+  const message = (text: string) => notice($('draftStatus'), text);
+  const failure = (text = '') => notice($('draftError'), text);
+  const changed = () => { dirty = true; message('Noch nicht gespeichert'); };
+  const clean = () => {
+    dirty = false;
+    message('Version ' + version + ' · ' + result.muenzen.length + ' Stück im Entwurf');
+  };
+
+  function updateRaw() {
+    raw.value = JSON.stringify(result, null, 2);
+    rawChanged = false;
+    $('pieceFields').inert = false;
+    select.disabled = !result.muenzen.length;
+    $('addPiece').disabled = false;
+  }
+
+  function showPiece() {
+    const panel = $('pieceFields');
+    panel.replaceChildren();
+    const coin = result.muenzen[select.selectedIndex];
+    if (!coin) return;
+    function field(key: string, title: string, kind = 'text', wide = false) {
+      const label = element('label', title, wide ? 'wide' : '');
+      const input = element('input', '');
+      input.type = kind;
+      if (kind === 'number') { input.min = '1'; input.max = key === 'jahr' ? '3000' : '99999'; }
+      input.value = String(coin[key] ?? '');
+      input.oninput = () => {
+        if (kind === 'number') {
+          if (input.value) coin[key] = input.valueAsNumber;
+          else if (key === 'jahr') coin[key] = null;
+          else delete coin[key];
+        } else if (input.value) coin[key] = input.value;
+        else delete coin[key];
+        changed();
+        updateRaw();
+      };
+      label.append(input);
+      panel.append(label);
+    }
+    field('reihe', 'Reihe', 'number');
+    field('fach', 'Fach', 'number');
+    field('lage', 'Lage im Fach');
+    field('typ', 'Typkennung');
+    field('jahr', 'Jahr', 'number');
+    const label = element('label', 'Jahrstatus');
+    const status = element('select', '');
+    for (const value of ['offen', 'vermutet', 'abgelesen']) status.add(new Option(value, value));
+    status.value = String(coin.jahrStatus ?? 'offen');
+    status.onchange = () => { coin.jahrStatus = status.value; changed(); updateRaw(); };
+    label.append(status);
+    panel.append(label);
+    field('beobachtung', 'Beobachtung', 'text', true);
+    field('pruefen', 'Zu prüfen', 'text', true);
+    for (const key of data.serie.modus === 'einseitig' ? ['vorn'] : ['vorn', 'hinten']) {
+      const group = element('div', '', 'wide');
+      group.append(element('p', (key === 'vorn' ? 'Vorderseite' : 'Rückseite') + ' · Originalpixel', 'muted'));
+      const coords = element('div', '', 'coords');
+      const current = coin[key];
+      const values: unknown[] = Array.isArray(current) ? [...current] : [null, null, null, 0];
+      ['Mitte X', 'Mitte Y', 'Breite', 'Winkel °'].forEach((name, i) => {
+        const label = element('label', name);
+        const input = element('input', '');
+        input.type = 'number';
+        input.step = 'any';
+        input.value = String(values[i] ?? '');
+        input.oninput = () => {
+          values[i] = input.value ? input.valueAsNumber : null;
+          coin[key] = values;
+          changed();
+          updateRaw();
+        };
+        label.append(input);
+        coords.append(label);
+      });
+      group.append(coords);
+      panel.append(group);
+    }
+  }
+
+  function render(index = 0) {
+    select.replaceChildren(...result.muenzen.map((coin, i) =>
+      new Option((i + 1) + ' · Reihe ' + (coin.reihe ?? '–') + ', Fach ' + (coin.fach ?? '–') +
+        ' · ' + (coin.typ ?? 'offen'), String(i))));
+    select.selectedIndex = index;
+    updateRaw();
+    showPiece();
+  }
+
+  function parse(text: string) {
+    const candidate: unknown = JSON.parse(text);
+    if (!candidate || typeof candidate !== 'object' || !('serie' in candidate) || candidate.serie !== id ||
+        !('muenzen' in candidate) || !Array.isArray(candidate.muenzen) ||
+        !candidate.muenzen.every((c: unknown) => c && typeof c === 'object' && !Array.isArray(c))) {
+      throw new Error('Die Ergebnisdatei passt nicht zu dieser Serie.');
+    }
+    result = candidate as DraftResult;
+    render();
+    changed();
+    failure();
+  }
+
+  $('draftTitle').textContent = data.serie.album + ' · Blatt ' + data.serie.blatt;
+  $('draftNote').value = data.notiz;
+  $('draftNote').oninput = changed;
+  $('draftPhotos').replaceChildren(...Array.from(strip.children, el => el.cloneNode(true)));
+  $('advanced').open = false;
+  $('compare').hidden = true;
+  $('resultFile').value = '';
+  failure();
+  render();
+  clean();
+  select.onchange = showPiece;
+  $('addPiece').onclick = () => {
+    result.muenzen.push({});
+    render(result.muenzen.length - 1);
+    changed();
+    find($('pieceFields'), 'input').focus();
+  };
+  raw.oninput = () => {
+    rawChanged = true;
+    $('pieceFields').inert = true;
+    select.disabled = $('addPiece').disabled = true;
+    changed();
+  };
+  $('applyRaw').onclick = () => {
+    try { parse(raw.value); } catch (error) { failure(errorText(error)); }
+  };
+  $('resultFile').onchange = async () => {
+    const file = $('resultFile').files?.[0];
+    if (!file) return;
+    $('resultFile').value = '';
+    if (result.muenzen.length && !confirm('Die Stücke im Editor durch die Datei ersetzen?')) return;
+    fields.disabled = true;
+    try {
+      if (file.size > 4 * 1024 ** 2) throw new Error('Ergebnisdatei zu groß.');
+      parse(await file.text());
+    } catch (error) { failure(errorText(error)); }
+    finally { fields.disabled = false; }
+  };
+  const canClose = () => !fields.disabled && (!dirty || confirm('Ungespeicherte Eingaben verwerfen?'));
+  dialog.oncancel = event => { if (!canClose()) event.preventDefault(); };
+  $('closeDraft').onclick = () => { if (canClose()) dialog.close(); };
+  $('draftForm').onsubmit = async event => {
+    event.preventDefault();
+    if (fields.disabled) return;
+    const review = event.submitter === $('checkDraft');
+    fields.disabled = true;
+    failure();
+    try {
+      if (rawChanged) parse(raw.value);
+      if (dirty || version === 0) {
+        const body = JSON.stringify({serie:id, version, ergebnis:result, notiz:$('draftNote').value});
+        const saved = await request<{version:number}>(path + '/entwurf', {
+          method:'POST', headers:{...headers, 'Content-Type':'application/json'}, body
+        });
+        version = saved.version;
+        render(select.selectedIndex);
+        clean();
+      }
+      if (!review) return;
+      const stats = await postAssignment(path + '/pruefen', JSON.stringify({serie:id, version}));
+      pending = {path, body:JSON.stringify({serie:id, version, vorschau:stats.vorschau})};
+      $('reviewCount').textContent = data.serie.album + ' · Blatt ' + data.serie.blatt + ' · ' +
+        stats.anzahl + ' Stück. Vor der Übernahme wird automatisch eine Sicherung erstellt.';
+      $('places').replaceChildren(...stats.plaetze.map(p =>
+        element('li', 'Reihe ' + p.reihe + ' · Fach ' + p.fach + ' · ' + p.anzahl + ' Stück')));
+      notice($('importError'));
+      fields.disabled = false;
+      $('review').showModal();
+    } catch (error) {
+      failure(errorText(error));
+      if (error instanceof RequestError && error.status === 409) {
+        try {
+          const latest = await request<Draft>(path + '/entwurf');
+          if (latest.serie.status !== 'offen') return failure('Serie bereits übernommen.');
+          if (latest.version === version) return;
+          $('serverDraft').value = JSON.stringify({notiz:latest.notiz, ergebnis:latest.ergebnis}, null, 2);
+          $('compare').hidden = false;
+          $('reconcile').onclick = () => {
+            if (!confirm('Serverfassung abgeglichen? Beim nächsten Speichern ersetzt dein Entwurf die angezeigte Fassung.')) return;
+            version = latest.version;
+            $('compare').hidden = true;
+            changed();
+            failure();
+          };
+        } catch (readError) { failure(errorText(readError)); }
+      }
+    } finally { fields.disabled = false; }
+  };
+  dialog.showModal();
+}

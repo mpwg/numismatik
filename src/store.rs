@@ -303,10 +303,16 @@ pub fn change_count(db: &Connection, uid: &str, patch: &Value) -> Result<Value> 
             },
         ));
     }
+    if expected != previous {
+        db.execute(
+            "UPDATE drafts SET version=version+1, preview=NULL WHERE batch=?",
+            [uid],
+        )?;
+    }
     Ok(series)
 }
 
-fn coins(db: &Connection, num: Option<i64>) -> Result<Vec<Value>> {
+pub(crate) fn coins(db: &Connection, num: Option<i64>) -> Result<Vec<Value>> {
     json_rows(
         db,
         "SELECT json_set(m.details, '$.id',printf('M%04d',m.num),
@@ -392,12 +398,17 @@ fn validate_details(d: &mut Value) -> Result<()> {
     Ok(())
 }
 
-pub fn change(db: &Connection, ident: &str, patch: &Value) -> Result<Value> {
+pub fn coin_number(ident: &str) -> Result<i64> {
     let n: i64 = ident
         .strip_prefix('M')
         .filter(|s| (4..=12).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| Error::new(404, "Nummer ungültig."))?;
+    Ok(n)
+}
+
+pub fn change(db: &Connection, ident: &str, patch: &Value) -> Result<Value> {
+    let n = coin_number(ident)?;
     let fields = patch
         .as_object()
         .filter(|m| {

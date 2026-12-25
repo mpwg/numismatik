@@ -108,7 +108,7 @@
           <p>Die Serie bleibt offen, bis die Münzen erfasst sind. Es startet keine automatische KI-Auswertung.</p>
           <p>Mit dieser Bitte kannst du die Auswertung im Codex-Projektchat auf dem Mac starten.</p>
           <blockquote>„Bitte werte die offenen Serien aus und nimm die Münzen in den Katalog auf. Markiere unsichere Zuordnungen.“</blockquote>
-          <p>Codex kann die Fotos im selben Projekt auswerten und die Einträge übernehmen. Wenn du eine Ergebnisdatei erhältst, kannst du sie stattdessen bei der offenen Serie einlesen und prüfen.</p>
+          <p>Codex und du könnt denselben Entwurf bearbeiten. Öffne eine Serie, um den Zwischenstand zu prüfen, zu ergänzen oder eine Ergebnisdatei einzulesen.</p>
         </div>
         <p id="loadStatus" role="status">Serien werden geladen …</p>
         <div id="list"></div>
@@ -116,6 +116,39 @@
       </aside>
     </div>
   </main>
+
+  <dialog id="draft" aria-labelledby="draftTitle">
+    <form id="draftForm">
+      <fieldset id="draftFields">
+        <div class="row"><span class="kicker">Gemeinsamer Entwurf</span>
+          <button type="button" class="link" id="closeDraft">Schließen</button></div>
+        <h2 id="draftTitle" tabindex="-1" autofocus>Serie bearbeiten</h2>
+        <div class="strip" id="draftPhotos"></div>
+        <label>Notizen und offene Fragen<textarea id="draftNote" rows="2" maxlength="8000"></textarea></label>
+        <div class="row">
+          <label>Stück<select id="piece"></select></label>
+          <button type="button" class="link" id="addPiece">+ Stück</button>
+        </div>
+        <div id="pieceFields"></div>
+        <details id="advanced">
+          <summary>Alle Felder und Münztypen als JSON</summary>
+          <label>Ergebnis<textarea id="rawDraft" rows="9" spellcheck="false"></textarea></label>
+          <button type="button" class="link" id="applyRaw">Änderungen anzeigen</button>
+        </details>
+        <label>Ergebnisdatei einlesen<input type="file" id="resultFile" accept=".json,application/json"></label>
+        <p id="draftStatus" role="status"></p>
+        <p id="draftError" class="failure" role="alert" hidden></p>
+        <div id="compare" hidden>
+          <label>Aktuelle Serverfassung zum Abgleich<textarea readonly rows="6" id="serverDraft"></textarea></label>
+          <button id="reconcile" type="button" class="link">Meine Eingaben mit der neuen Version weiterbearbeiten</button>
+        </div>
+        <div class="row">
+          <button type="submit" class="link" id="saveDraft">Entwurf speichern</button>
+          <button type="submit" class="primary" id="checkDraft">Speichern und prüfen</button>
+        </div>
+      </fieldset>
+    </form>
+  </dialog>
 
   <dialog id="review" aria-labelledby="reviewTitle" aria-describedby="reviewCount">
     <h2 id="reviewTitle">Zuordnung prüfen</h2>

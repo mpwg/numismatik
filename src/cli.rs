@@ -176,7 +176,7 @@ fn integrity(db: &Connection) -> Result<(String, i64)> {
     Ok((result, references))
 }
 
-fn status(db: &Connection) -> Result<Value> {
+pub fn status(db: &Connection) -> Result<Value> {
     let (result, references) = integrity(db)?;
     let count = |sql| db.query_one(sql, [], |row| row.get::<_, i64>(0));
     Ok(json!({
@@ -187,7 +187,7 @@ fn status(db: &Connection) -> Result<Value> {
     }))
 }
 
-fn backup(db: &Connection, file: &Path) -> Result<()> {
+pub fn backup(db: &Connection, file: &Path) -> Result<()> {
     let path = external(file)?;
     check(!path.try_exists()?, "Sicherungsdatei existiert bereits.")?;
     // Erst die geprüfte, geschlossene Kopie unter dem endgültigen Namen bereitstellen.
@@ -216,7 +216,7 @@ pub fn run(db: &mut Connection, args: &[String]) -> Result<()> {
             check(args.len() == 1, "Unerwartetes Argument.")?;
             ""
         }
-        "migrate" | "export" | "preview" | "accept" | "backup" => {
+        "migrate" | "export" | "draft" | "save" | "preview" | "accept" | "backup" => {
             check(
                 args.len() == 2 && !args[1].is_empty(),
                 "Datei oder Serienkennung fehlt.",
@@ -229,7 +229,7 @@ pub fn run(db: &mut Connection, args: &[String]) -> Result<()> {
         return backup(db, Path::new(file));
     }
     let result = match action {
-        "preview" | "accept" => {
+        "save" | "preview" | "accept" => {
             // Auf Eingabe warten, bevor die Schreibsperre angefordert wird.
             let data: Value = if file == "-" {
                 serde_json::from_reader(io::stdin().lock())?
@@ -238,12 +238,13 @@ pub fn run(db: &mut Connection, args: &[String]) -> Result<()> {
             };
             let uid = field(&data, "serie")?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let result = store::apply_batch(&tx, uid, &data)?;
-            if action == "preview" {
-                tx.rollback()?;
-            } else {
-                tx.commit()?;
-            }
+            let op = match action {
+                "save" => "speichern",
+                "preview" => "pruefen",
+                _ => "uebernehmen",
+            };
+            let result = crate::draft::run(&tx, uid, op, &data)?;
+            tx.commit()?;
             result
         }
         "migrate" => {
@@ -256,6 +257,7 @@ pub fn run(db: &mut Connection, args: &[String]) -> Result<()> {
             let tx = db.transaction()?;
             let result = match action {
                 "export" => return bundle(&tx, file, io::stdout().lock()),
+                "draft" => crate::draft::read(&tx, file)?,
                 "list" => store::batches(&tx, None)?,
                 "dump" => store::collection(&tx)?,
                 _ => status(&tx)?,

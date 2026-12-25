@@ -31,3 +31,9 @@
 !/package.json
 !/bun.lock
 !/tsconfig.json
+!/numismatik/
+!/src/draft.rs
+!/src/mcp.rs
+!/src/intake.rs
+!/numismatik/SKILL.md
+!/numismatik/import.py

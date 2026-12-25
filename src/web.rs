@@ -99,7 +99,6 @@ impl App {
     async fn transaction<T: Send + 'static>(
         &self,
         write: bool,
-        preview: bool,
         op: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let path = self.db.clone();
@@ -112,11 +111,7 @@ impl App {
             };
             let tx = db.transaction_with_behavior(behavior)?;
             let result = op(&tx)?;
-            if preview {
-                tx.rollback()?
-            } else {
-                tx.commit()?
-            }
+            tx.commit()?;
             Ok(result)
         })
         .await
@@ -124,19 +119,17 @@ impl App {
 }
 
 async fn health(State(app): State<App>) -> Result<Json<Value>> {
-    app.transaction(false, false, |db| {
+    app.transaction(false, |db| {
         db.query_one("SELECT EXISTS(SELECT 1 FROM batches)", [], |_| Ok(()))?;
         Ok(Json(json!({"ok":true})))
     })
     .await
 }
 async fn catalog(State(app): State<App>) -> Result<Json<Value>> {
-    app.transaction(false, false, store::collection)
-        .await
-        .map(Json)
+    app.transaction(false, store::collection).await.map(Json)
 }
 async fn series(State(app): State<App>) -> Result<Json<Value>> {
-    app.transaction(false,false,|db|{
+    app.transaction(false,|db|{
         let boxes=store::boxes(db)?;
         Ok(Json(json!({"serien":store::batches(db,None)?,"alben":boxes.as_object().into_iter().flat_map(|m|m.values()).collect::<Vec<_>>()})))
     }).await
@@ -146,7 +139,7 @@ async fn edit(
     Path(id): Path<String>,
     Json(data): Json<Value>,
 ) -> Result<Json<Value>> {
-    app.transaction(true, false, move |db| {
+    app.transaction(true, move |db| {
         Ok(Json(json!({"muenze":store::change(db,&id,&data)?})))
     })
     .await
@@ -156,26 +149,36 @@ async fn edit_count(
     Path(id): Path<String>,
     Json(data): Json<Value>,
 ) -> Result<Json<Value>> {
-    app.transaction(true, false, move |db| {
+    app.transaction(true, move |db| {
         let series = store::change_count(db, &id, &data)?;
         Ok(Json(json!({"serie": series})))
     })
     .await
+}
+async fn read_draft(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
+    app.transaction(false, move |db| crate::draft::read(db, &id))
+        .await
+        .map(Json)
+}
+async fn save_draft(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(data): Json<Value>,
+) -> Result<Json<Value>> {
+    app.transaction(true, move |db| {
+        crate::draft::run(db, &id, "speichern", &data)
+    })
+    .await
+    .map(Json)
 }
 async fn apply(
     State(app): State<App>,
     Path((id, action)): Path<(String, String)>,
     Json(data): Json<Value>,
 ) -> Result<Json<Value>> {
-    check(
-        matches!(action.as_str(), "pruefen" | "uebernehmen"),
-        "Unbekannte Aktion.",
-    )?;
-    app.transaction(true, action == "pruefen", move |db| {
-        store::apply_batch(db, &id, &data)
-    })
-    .await
-    .map(Json)
+    app.transaction(true, move |db| crate::draft::run(db, &id, &action, &data))
+        .await
+        .map(Json)
 }
 async fn upload(State(app): State<App>, mut form: Multipart) -> Result<(StatusCode, Json<Value>)> {
     let _permit = app
@@ -250,7 +253,7 @@ async fn upload(State(app): State<App>, mut form: Multipart) -> Result<(StatusCo
             };
         }
     }
-    app.transaction(true, false, move |db| {
+    app.transaction(true, move |db| {
         let uid = store::new_batch(db, &fields, &images)?;
         Ok((
             StatusCode::CREATED,
@@ -266,7 +269,7 @@ async fn image(app: App, id: String, small: bool) -> Result<Response> {
         "SELECT avif FROM files WHERE id=?"
     };
     let raw: Vec<u8> = app
-        .transaction(false, false, move |db| {
+        .transaction(false, move |db| {
             use rusqlite::OptionalExtension;
             db.query_one(sql, [id], |row| row.get(0))
                 .optional()?
@@ -282,7 +285,7 @@ async fn export(State(app): State<App>, Path(id): Path<String>) -> Result<Respon
     )?;
     let filename = format!("attachment; filename=serie-{id}.tar.gz");
     let file = app
-        .transaction(false, false, move |db| {
+        .transaction(false, move |db| {
             let mut f = tempfile::tempfile()?;
             cli::bundle(db, &id, &mut f)?;
             f.flush()?;
@@ -331,6 +334,11 @@ pub(crate) const SOURCES: &[(&str, &[u8])] = files!(
     "src/store.rs",
     "src/photo.rs",
     "src/web.rs",
+    "src/draft.rs",
+    "src/mcp.rs",
+    "src/intake.rs",
+    "numismatik/SKILL.md",
+    "numismatik/import.py",
     "src/tests.rs"
 );
 async fn source() -> Result<Response> {
@@ -380,6 +388,7 @@ pub(crate) fn router(state: App) -> Router {
                 .layer(DefaultBodyLimit::max(120 * 1024 * 1024)),
         )
         .route("/api/serien/{id}", patch(edit_count))
+        .route("/api/serien/{id}/entwurf", get(read_draft).post(save_draft))
         .route("/api/serien/{id}/export", get(export))
         .route("/api/serien/{id}/{action}", post(apply))
         .route("/quelle.tar.gz", get(source));

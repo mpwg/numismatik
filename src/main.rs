@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 mod cli;
+mod draft;
+mod intake;
+mod mcp;
 mod photo;
 mod store;
 #[cfg(test)]
@@ -140,12 +143,15 @@ fn init(path: &Path) -> Result<Connection> {
     let db = connect(path)?;
     let v: i64 = db.query_one("PRAGMA user_version", [], |r| r.get(0))?;
     check(
-        v == 0 || v == 3,
+        matches!(v, 0 | 3 | 4),
         "Älterer Bestand. Eine externe Sicherung erstellen und die Kopie mit upgrade umstellen.",
     )?;
     db.execute_batch("PRAGMA journal_mode=WAL;")?;
     if v == 0 {
         db.execute_batch(include_str!("schema.sql"))?;
+    }
+    if v != 4 {
+        db.execute_batch(draft::SCHEMA)?;
     }
     Ok(db)
 }
@@ -223,6 +229,15 @@ async fn run() -> Result<()> {
         return cli::run(&mut connect(&path)?, &args);
     }
     let mut db = init(&path)?;
+    if action == "mcp" || action == "import" {
+        check(args.len() == 1, "Unerwartetes Argument.")?;
+        drop(db);
+        return if action == "mcp" {
+            mcp::serve(path).await
+        } else {
+            intake::receive(&path)
+        };
+    }
     if action == "serve" {
         drop(db);
         web::serve(path).await
