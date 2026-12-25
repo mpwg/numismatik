@@ -5,8 +5,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -r /var/lib/apt/lists/* \
     && install -d -o 10001 -g 10001 -m 700 /data
 
+FROM oven/bun:latest AS frontend
+WORKDIR /web
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --ignore-scripts
+
 FROM rust:latest AS build
 WORKDIR /build
+COPY --from=frontend /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=frontend /web/node_modules ./node_modules
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \

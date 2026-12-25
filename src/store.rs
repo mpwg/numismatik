@@ -14,6 +14,9 @@ use std::sync::LazyLock;
 use uuid::Uuid;
 
 const EDITABLE: &[&str] = &[
+    "typSicher",
+    "paarung",
+    "land",
     "jahr",
     "jahrStatus",
     "erhaltung",
@@ -29,17 +32,7 @@ const EDITABLE: &[&str] = &[
     "wertQuelle",
     "wertStand",
 ];
-const FIXED: &[&str] = &[
-    "reihe",
-    "fach",
-    "lage",
-    "typ",
-    "typSicher",
-    "land",
-    "vorn",
-    "hinten",
-    "paarung",
-];
+const FIXED: &[&str] = &["reihe", "fach", "lage", "typ", "vorn", "hinten"];
 const LEGACY: &[&str] = &["id", "album", "blatt", "fotoVorn", "fotoHinten"];
 
 pub(crate) fn key(s: &str) -> Result<&str> {
@@ -58,6 +51,15 @@ fn integer(v: &Value, max: i64) -> Result<i64> {
     v.as_i64()
         .filter(|n| (1..=max).contains(n))
         .ok_or_else(|| Error::bad(format!("Ganze Zahl von 1 bis {max} erwartet.")))
+}
+
+const MAX_COINS: usize = 1000;
+
+fn expected_count(value: &Value) -> Result<Option<i64>> {
+    match value {
+        Value::Null => Ok(None),
+        n => integer(n, MAX_COINS as i64).map(Some),
+    }
 }
 
 fn number(v: &Value) -> Option<f64> {
@@ -131,10 +133,7 @@ pub fn new_batch(db: &Connection, info: &Value, pictures: &[(String, Picture)]) 
         "Behälter oder Wendeart fehlt.",
     )?;
     let sheet = integer(&info["blatt"], 99_999)?;
-    let expected = match &info["anzahl"] {
-        Value::Null => None,
-        n => Some(integer(n, 1000)?),
-    };
+    let expected = expected_count(&info["anzahl"])?;
     let note = text(info, "notiz", "", 2000, false)?;
     let count = |side: &str| pictures.iter().filter(|(s, _)| s == side).count();
     check(
@@ -279,6 +278,34 @@ pub fn one_batch(db: &Connection, uid: &str) -> Result<Value> {
         .ok_or_else(|| Error::new(404, "Serie nicht gefunden."))
 }
 
+pub fn change_count(db: &Connection, uid: &str, patch: &Value) -> Result<Value> {
+    check(
+        patch.as_object().is_some_and(|fields| {
+            fields.len() == 2 && fields.contains_key("anzahl") && fields.contains_key("bisher")
+        }),
+        "Nur die Felder „anzahl“ und „bisher“ werden erwartet.",
+    )?;
+    let expected = expected_count(&patch["anzahl"])?;
+    let previous = expected_count(&patch["bisher"])?;
+    // IS vergleicht auch zwei nicht gesetzte Kontrollzahlen als gleich.
+    let changed = db.execute(
+        "UPDATE batches SET expected=? WHERE id=? AND finished IS NULL AND expected IS ?",
+        params![expected, uid, previous],
+    )?;
+    let series = one_batch(db, uid)?;
+    if changed == 0 {
+        return Err(Error::new(
+            409,
+            if series["status"] == "offen" {
+                "Die Kontrollzahl wurde inzwischen geändert. Bitte neu laden."
+            } else {
+                "Diese Serie wurde bereits erfasst."
+            },
+        ));
+    }
+    Ok(series)
+}
+
 fn coins(db: &Connection, num: Option<i64>) -> Result<Vec<Value>> {
     json_rows(
         db,
@@ -377,13 +404,15 @@ pub fn change(db: &Connection, ident: &str, patch: &Value) -> Result<Value> {
             m.len() > 1
                 && m.contains_key("version")
                 && m.keys()
-                    .all(|k| k == "version" || EDITABLE.contains(&k.as_str()))
+                    .all(|k| k == "version" || k == "typ" || EDITABLE.contains(&k.as_str()))
         })
         .ok_or_else(|| Error::bad("Ungültige Änderung."))?;
-    let (old, version): (String, i64) = db
-        .query_row("SELECT details, version FROM coins WHERE num=?", [n], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+    let (old, version, original_type): (String, i64, String) = db
+        .query_row(
+            "SELECT details, version, type_id FROM coins WHERE num=?",
+            [n],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .optional()?
         .ok_or_else(|| Error::new(404, "Münze fehlt."))?;
     if patch["version"].as_i64() != Some(version) {
@@ -392,23 +421,35 @@ pub fn change(db: &Connection, ident: &str, patch: &Value) -> Result<Value> {
             "Zwischenzeitlich geändert. Bitte neu laden.",
         ));
     }
-    let previous: Value = serde_json::from_str(&old)?;
+    let mut previous: Value = serde_json::from_str(&old)?;
+    let new_type = if let Some(value) = fields.get("typ") {
+        let code = key(value.as_str().unwrap_or_default())?;
+        check(
+            db.prepare("SELECT 1 FROM types WHERE id=?")?
+                .exists([code])?,
+            "Unbekannter Münztyp.",
+        )?;
+        code
+    } else {
+        &original_type
+    };
     let mut details = previous.clone();
     for (field, value) in fields {
-        if field != "version" {
+        if field != "version" && field != "typ" {
             details[field] = value.clone();
         }
     }
     validate_details(&mut details)?;
     // Bestehende Datensätze können mit einer anderen JSON-Sortierung gespeichert sein.
-    if details != previous {
+    if details != previous || new_type != original_type {
+        previous["typ"] = json!(original_type);
         db.execute(
             "INSERT INTO changes(num,version,previous) VALUES(?,?,?)",
-            params![n, version, old],
+            params![n, version, serde_json::to_string(&previous)?],
         )?;
         db.execute(
-            "UPDATE coins SET details=?,version=version+1 WHERE num=?",
-            params![serde_json::to_string(&details)?, n],
+            "UPDATE coins SET details=?,type_id=?,version=version+1 WHERE num=?",
+            params![serde_json::to_string(&details)?, new_type, n],
         )?;
         db.execute(
             "UPDATE containers SET updated=date('now') WHERE id=(
@@ -518,11 +559,7 @@ fn coin_details(item: &Value, front: &Value, back: Option<&Value>) -> Result<Val
         "paarung": if back.is_some() { "nach Lage vermutet" } else { "Gegenansicht fehlt" },
         "vorn": item["vorn"], "hinten": item["hinten"],
     });
-    for field in EDITABLE
-        .iter()
-        .copied()
-        .chain(["typSicher", "land", "paarung"])
-    {
+    for &field in EDITABLE {
         if let Some(value) = item.get(field) {
             details[field] = value.clone();
         }
@@ -547,7 +584,7 @@ pub fn add_coins(db: &Connection, uid: &str, items: &Value, initial: bool) -> Re
     }
     let entries = items
         .as_array()
-        .filter(|v| (1..=1000).contains(&v.len()))
+        .filter(|v| (1..=MAX_COINS).contains(&v.len()))
         .ok_or_else(|| Error::bad("Eine Serie benötigt 1 bis 1.000 Münzen."))?;
     check(
         batch["anzahl"].is_null() || batch["anzahl"] == entries.len(),
@@ -783,6 +820,39 @@ mod tests {
             tx.rollback()?;
             assert_eq!(collection(&db)?, before);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn correction_preserves_identity_and_records_previous_type() -> Result<()> {
+        let (db, uid, data) = fixture()?;
+        apply_batch(&db, &uid, &data)?;
+        let before = collection(&db)?["muenzen"][0].clone();
+        let id = before["id"].as_str().unwrap();
+        assert_eq!(
+            change(&db, id, &json!({"version":1,"typ":"X"}))
+                .unwrap_err()
+                .status,
+            400
+        );
+        add_types(&db, &json!({"X":{"name":"Korrektur"}}))?;
+        let updated = change(
+            &db,
+            id,
+            &json!({"version":1,"typ":"X","typSicher":true,"paarung":"Geprüft"}),
+        )?;
+        assert_eq!(updated["typ"], "X");
+        assert_eq!(updated["typSicher"], true);
+        assert_eq!(updated["paarung"], "Geprüft");
+        for field in ["id", "album", "blatt", "reihe", "fach", "fotoVorn", "vorn"] {
+            assert_eq!(updated[field], before[field]);
+        }
+        let previous: String = db.query_one(
+            "SELECT json_extract(previous,'$.typ') FROM changes",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(previous, "T");
         Ok(())
     }
 

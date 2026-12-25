@@ -187,6 +187,107 @@ async fn write_boundary_upload_and_preview_rollback() {
 }
 
 #[tokio::test]
+async fn count_changes_require_an_open_series_and_the_previous_count() -> crate::Result<()> {
+    let (dir, app) = fixture();
+    let db = crate::connect(&dir.path().join("test.sqlite3"))?;
+    db.execute_batch(
+        "INSERT INTO containers(id,name,kind) VALUES('TEST','Muster','Album');
+         INSERT INTO batches(id,box,sheet,mode,notes,expected)
+         VALUES('open','TEST',1,'einseitig','Unverändert',NULL);",
+    )?;
+    let mut expected = crate::store::one_batch(&db, "open")?;
+    let patch = |id: &str| {
+        request(PROXY, HOST, &format!("/api/serien/{id}"))
+            .method("PATCH")
+            .header("origin", ORIGIN)
+            .header("x-numismatik", "1")
+            .header("content-type", "application/json")
+    };
+    for data in [
+        json!({"anzahl":1}),
+        json!({"bisher":null}),
+        json!({"anzahl":1,"bisher":null,"notiz":"x"}),
+        json!({"anzahl":0,"bisher":null}),
+        json!({"anzahl":1001,"bisher":null}),
+        json!({"anzahl":1.5,"bisher":null}),
+        json!({"anzahl":"1","bisher":null}),
+        json!({"anzahl":true,"bisher":null}),
+        json!({"anzahl":1,"bisher":-1}),
+    ] {
+        send(
+            &app,
+            patch("open"),
+            data.to_string(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    let initial = json!({"anzahl":1000,"bisher":null}).to_string();
+    send(
+        &app,
+        patch("missing"),
+        initial.clone(),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let changed = send(&app, patch("open"), initial.clone(), StatusCode::OK).await;
+    expected["anzahl"] = json!(1000);
+    assert_eq!(json_body(changed).await, json!({"serie":expected}));
+    send(&app, patch("open"), initial.clone(), StatusCode::CONFLICT).await;
+    assert_eq!(crate::store::one_batch(&db, "open")?, expected);
+    let cleared = send(
+        &app,
+        patch("open"),
+        json!({"anzahl":null,"bisher":1000}).to_string(),
+        StatusCode::OK,
+    )
+    .await;
+    expected["anzahl"] = Value::Null;
+    assert_eq!(json_body(cleared).await, json!({"serie":expected}));
+    db.execute(
+        "UPDATE batches SET finished=CURRENT_TIMESTAMP WHERE id='open'",
+        [],
+    )?;
+    send(&app, patch("open"), initial, StatusCode::CONFLICT).await;
+    assert!(crate::store::one_batch(&db, "open")?["anzahl"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn typescript_sources_are_in_the_source_archive_and_compiled_for_browsers() {
+    let (_dir, app) = fixture();
+    for path in ["archiv", "aufnahme/aufnahme"] {
+        let js = format!("/{path}.js");
+        let ts = format!("/{path}.ts");
+        let res = send(
+            &app,
+            request(PROXY, HOST, &js),
+            Body::empty(),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            res.headers()["content-type"],
+            "text/javascript; charset=utf-8"
+        );
+        assert!(!bytes(res).await.is_empty());
+        send(
+            &app,
+            request(PROXY, HOST, &ts),
+            Body::empty(),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        assert!(
+            web::SOURCES
+                .iter()
+                .any(|(name, _)| *name == format!("public{ts}"))
+        );
+        assert!(!web::SOURCES.iter().any(|(name, _)| name.ends_with(".js")));
+    }
+}
+
+#[tokio::test]
 async fn source_archive_only_contains_embedded_files() {
     let (dir, app) = fixture();
     let marker = uuid::Uuid::new_v4().to_string();

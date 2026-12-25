@@ -1,0 +1,13 @@
+{
+  "name": "numismatik",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "scripts": {
+    "build": "bun ./node_modules/typescript/bin/tsc -p tsconfig.json",
+    "check": "bun ./node_modules/typescript/bin/tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2"
+  },
+  "packageManager": "bun@1.5.0"
+}

@@ -13,10 +13,10 @@
 !compose.yaml
 !public/index.html
 !public/archiv.css
-!public/archiv.js
+!public/archiv.ts
 !public/aufnahme/index.html
 !public/aufnahme/aufnahme.css
-!public/aufnahme/aufnahme.js
+!public/aufnahme/aufnahme.ts
 !renovate.json
 !Cargo.toml
 !Cargo.lock
@@ -27,3 +27,7 @@
 !src/photo.rs
 !src/web.rs
 !src/tests.rs
+!build.rs
+!package.json
+!bun.lock
+!tsconfig.json

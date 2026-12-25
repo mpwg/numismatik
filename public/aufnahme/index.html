@@ -7,7 +7,7 @@
   <meta name="referrer" content="no-referrer">
   <title>Fotos aufnehmen · Münzarchiv</title>
   <link rel="stylesheet" href="/aufnahme/aufnahme.css">
-  <script defer src="/aufnahme/aufnahme.js"></script>
+  <script type="module" src="/aufnahme/aufnahme.js"></script>
 </head>
 <body>
   <header>
@@ -127,6 +127,24 @@
       <button type="button" class="primary" id="confirm">In den Katalog übernehmen</button>
     </div>
   </dialog>
+
+  <template id="countEditor">
+    <details class="count-editor">
+      <summary>Kontrollzahl ändern</summary>
+      <form>
+        <fieldset>
+          <label>Stückzahl
+            <input name="anzahl" type="number" inputmode="numeric" min="1" max="1000" step="1" autocomplete="off" placeholder="Offen">
+          </label>
+          <button type="submit" class="primary">Speichern</button>
+          <button type="button" class="link">Löschen</button>
+        </fieldset>
+        <p class="muted">1 bis 1.000 Münzen. Ohne Kontrollzahl entfällt der Abgleich beim Einlesen.</p>
+        <p class="failure" role="alert" hidden></p>
+      </form>
+    </details>
+    <p class="muted" role="status" hidden></p>
+  </template>
 
   <template id="slot">
     <div class="slot">

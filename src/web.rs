@@ -151,6 +151,17 @@ async fn edit(
     })
     .await
 }
+async fn edit_count(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(data): Json<Value>,
+) -> Result<Json<Value>> {
+    app.transaction(true, false, move |db| {
+        let series = store::change_count(db, &id, &data)?;
+        Ok(Json(json!({"serie": series})))
+    })
+    .await
+}
 async fn apply(
     State(app): State<App>,
     Path((id, action)): Path<(String, String)>,
@@ -303,10 +314,14 @@ pub(crate) const SOURCES: &[(&str, &[u8])] = files!(
     "compose.yaml",
     "public/index.html",
     "public/archiv.css",
-    "public/archiv.js",
+    "public/archiv.ts",
     "public/aufnahme/index.html",
     "public/aufnahme/aufnahme.css",
-    "public/aufnahme/aufnahme.js",
+    "public/aufnahme/aufnahme.ts",
+    "package.json",
+    "bun.lock",
+    "tsconfig.json",
+    "build.rs",
     "renovate.json",
     "Cargo.toml",
     "Cargo.lock",
@@ -364,19 +379,32 @@ pub(crate) fn router(state: App) -> Router {
                 .post(upload)
                 .layer(DefaultBodyLimit::max(120 * 1024 * 1024)),
         )
+        .route("/api/serien/{id}", patch(edit_count))
         .route("/api/serien/{id}/export", get(export))
         .route("/api/serien/{id}/{action}", post(apply))
         .route("/quelle.tar.gz", get(source));
-    for &(name, content) in SOURCES {
+    let scripts: &[(&str, &[u8])] = &[
+        (
+            "public/archiv.js",
+            include_bytes!(concat!(env!("OUT_DIR"), "/archiv.js")),
+        ),
+        (
+            "public/aufnahme/aufnahme.js",
+            include_bytes!(concat!(env!("OUT_DIR"), "/aufnahme/aufnahme.js")),
+        ),
+    ];
+    for &(name, content) in SOURCES.iter().chain(scripts) {
         let Some(path) = name.strip_prefix("public/") else {
             continue;
         };
         let mime = if path.ends_with(".css") {
             "text/css"
         } else if path.ends_with(".js") {
-            "text/javascript"
-        } else {
+            "text/javascript; charset=utf-8"
+        } else if path.ends_with(".html") {
             "text/html; charset=utf-8"
+        } else {
+            continue;
         };
         let handler = get(move || async move { ([(header::CONTENT_TYPE, mime)], content) });
         if path == "index.html" {

@@ -16,10 +16,10 @@ docker compose up --build -d
 ## Bilder erfassen und auswerten
 
 1. **Aufnahme** öffnen. Behälter, Blatt und Wendeart eintragen. Im Album bestimmen die leeren und belegten Fächer der Vorderansicht die Nummerierung. Auf einem Tablett jede Münze einzeln am selben Platz wenden. Geschlossene Verpackungen geschlossen lassen.
-2. Fotos in guter Auflösung hinzufügen. Einzelbilder in JPEG, PNG, WebP, HEIC und AVIF sind möglich. Eine Serie umfasst ein Blatt mit einer oder zwei Ansichten und bis zu vier Detailbildern. Grenzen sind 30 MiB je Bild, 55 Megapixel, 16 384 Pixel je Kante und 120 MiB je Anfrage einschließlich Formular. Optional die Stückzahl zur Gegenkontrolle notieren. Fotos werden aufrecht ausgerichtet und verlustbehaftet als AVIF gespeichert, in voller Auflösung mit Qualität 82 und als Vorschau mit Qualität 62. Das gilt auch für AVIF-Eingaben. Mehrere Münzen auf demselben Foto teilen sich das Bild. Der Katalog speichert den SHA-256-Wert der Eingabedatei zur Dublettenprüfung. Originale für spätere Detailprüfungen separat sichern.
+2. Fotos in guter Auflösung hinzufügen. Einzelbilder in JPEG, PNG, WebP, HEIC und AVIF sind möglich. Eine Serie umfasst ein Blatt mit einer oder zwei Ansichten und bis zu vier Detailbildern. Grenzen sind 30 MiB je Bild, 55 Megapixel, 16 384 Pixel je Kante und 120 MiB je Anfrage einschließlich Formular. Optional die Stückzahl zur Gegenkontrolle notieren. Bei offenen Serien lässt sich die Kontrollzahl ändern oder entfernen. Fotos werden aufrecht ausgerichtet und verlustbehaftet als AVIF gespeichert, in voller Auflösung mit Qualität 82 und als Vorschau mit Qualität 62. Das gilt auch für AVIF-Eingaben. Mehrere Münzen auf demselben Foto teilen sich das Bild. Der Katalog speichert den SHA-256-Wert der Eingabedatei zur Dublettenprüfung. Originale für spätere Detailprüfungen separat sichern.
 3. Über **Aufnahmen** das Paket der offenen Serie herunterladen. Es enthält die ausgerichteten AVIF-Ansichten in voller Auflösung, `serie.json` und das Gerüst `ergebnis.json`. Nur privat weiterverarbeiten. Die Zuordnung kann mit Bildassistenz oder von Hand erfolgen. Es läuft kein externer Erkennungsdienst im Hintergrund.
 4. Eine Ergebnisdatei mit der echten Serienkennung aus dem Paket erstellen und über **Ergebnis einlesen** prüfen. Erst nach Abgleich der Fächer freigeben. Die Übernahme erfolgt in einer Transaktion und vergibt dauerhafte Inventarnummern. Neue Typen brauchen jeweils einen eindeutigen Schlüssel. Bestehende Typen lassen sich über ihren Schlüssel wiederverwenden.
-5. In **Vergleich** und **Prüfliste** die Funde vergleichen. Ein abgelesenes Jahr, ein vermutetes Jahr und eine offene Angabe bleiben unterscheidbar. Katalogrichtwerte für einen Referenzzustand und belegte Wertspannen je Exemplar getrennt führen. In **Begutachtung** Fragen anpassen und den Auszug als PDF oder CSV speichern. Vor Weitergabe eigene Freitexte, Pfade in Kopfzeilen und Standortoption kontrollieren.
+5. In **Vergleich** und **Prüfliste** die Funde vergleichen. Unter **Bearbeiten** lassen sich auch der Münztyp aus den erfassten Ausgaben, die Bestimmungssicherheit und der Hinweis zur Gegenansicht korrigieren. Ein abgelesenes Jahr, ein vermutetes Jahr und eine offene Angabe bleiben unterscheidbar. Katalogrichtwerte für einen Referenzzustand und belegte Wertspannen je Exemplar getrennt führen. In **Begutachtung** Fragen anpassen und den Auszug als PDF oder CSV speichern. Vor Weitergabe eigene Freitexte, Pfade in Kopfzeilen und Standortoption kontrollieren.
 
 ### Beispiel für eine Ergebnisdatei
 
@@ -72,14 +72,20 @@ Den alten Dienst stoppen und den vollständigen Bestand einschließlich eventuel
 
 ## Entwicklung
 
-Aktuelles stabiles Rust, Cargo, einen C-Compiler für SQLite sowie `avifenc` und `avifdec` verwenden. Unter macOS genügen die Command Line Tools und `brew install libavif` neben Rust. HEIC wird dort mit `sips` gelesen. Unter Debian Trixie werden `libavif-bin`, `libheif-examples`, `libheif-plugin-libde265`, `util-linux` und `coreutils` benötigt. Die Voreinstellung für den Datenordner ist ein separater Ordner `Numismatik-Privat` im Benutzerverzeichnis. `ARCHIVE_DIR` kann auf ein anderes externes Verzeichnis verweisen. Die Anwendung verweigert Datenpfade im Quellordner. Zum Testen nur synthetische Daten verwenden.
+Aktuelles stabiles Rust, Cargo, Bun, einen C-Compiler für SQLite sowie `avifenc` und `avifdec` verwenden. Unter macOS genügen die Command Line Tools und `brew install libavif` neben Rust. HEIC wird dort mit `sips` gelesen. Unter Debian Trixie werden `libavif-bin`, `libheif-examples`, `libheif-plugin-libde265`, `util-linux` und `coreutils` benötigt. Die Voreinstellung für den Datenordner ist ein separater Ordner `Numismatik-Privat` im Benutzerverzeichnis. `ARCHIVE_DIR` kann auf ein anderes externes Verzeichnis verweisen. Die Anwendung verweigert Datenpfade im Quellordner. Zum Testen nur synthetische Daten verwenden.
 
 ```sh
+bun install --frozen-lockfile --ignore-scripts
+bun run check
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --release --locked
 target/release/numismatik serve
 ```
+
+Der Server ist in Rust geschrieben. Cargo kompiliert über `build.rs` die beiden TypeScript-Module mit strikter Typprüfung ins Build-Verzeichnis und bettet die Browserdateien ein. Im laufenden Container wird keine JavaScript-Laufzeit benötigt. Für die isolierte Webentwicklung erzeugt `bun run build` die Module unter `target/web`.
+
+Immer die neueste stabile TypeScript-Version einsetzen. Vor Änderungen `bun info typescript version` prüfen, gegebenenfalls mit `bun add --dev --exact typescript@latest` aktualisieren und die Lockdatei mitführen. Als Ausgabeziel dient `ESNext`. Nach Updates in WebKit und Chromium testen.
 
 Lizenz [AGPL-3.0-or-later](LICENSE). Der laufende Dienst bietet unter `/quelle.tar.gz` den Quellcode seiner Version mit Bauanleitung und Abhängigkeitsdateien an.
