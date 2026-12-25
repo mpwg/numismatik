@@ -58,8 +58,22 @@ def encode(data):
     )
 
 
+def external(path):
+    resolved = Path(path).expanduser().resolve()
+    check(
+        not resolved.is_relative_to(ROOT),
+        "Private Daten müssen außerhalb des Quellordners liegen.",
+    )
+    return resolved
+
+
 def db_path():
-    return Path(os.getenv("ARCHIVE_DIR", ROOT / "private")) / "archiv.sqlite3"
+    root = external(os.getenv("ARCHIVE_DIR", Path.home() / "Numismatik-Privat"))
+    check(
+        not ROOT.is_relative_to(root),
+        "Datenverzeichnis darf das Projekt nicht umschließen.",
+    )
+    return external(root / "archiv.sqlite3")
 
 
 def connect(path):
@@ -71,14 +85,26 @@ def connect(path):
 
 
 def init(path):
+    path = external(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     conn = connect(path)
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        check(version in (0, 1), "Datenbankschema wird nicht unterstützt.")
+        check(version in (0, 1, 2), "Datenbankschema wird nicht unterstützt.")
         conn.execute("PRAGMA journal_mode=WAL")
-        if not version:
+        if version < 2:
             conn.executescript((ROOT / "app/schema.sql").read_text())
+        # Auch eine unterbrochene Aktualisierung kann fortgesetzt werden.
+        missing = conn.execute(
+            "SELECT id FROM pictures EXCEPT SELECT id FROM previews"
+        ).fetchall()
+        for row in missing:
+            data = conn.execute(
+                "SELECT jpeg FROM files WHERE id=?", (row[0],)
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT OR IGNORE INTO previews VALUES(?,?)", (row[0], preview(data))
+            )
     finally:
         conn.close()
 
@@ -128,6 +154,14 @@ def number(value):
     return type(value) in (float, int) and abs(value) < 1e12 and math.isfinite(value)
 
 
+def preview(data):
+    with Image.open(io.BytesIO(data)) as im:
+        im.thumbnail((1800, 1800))
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=84)
+        return out.getvalue()
+
+
 def picture(raw, filename=""):
     check(0 < len(raw) <= MAX_IMAGE, "Bild fehlt oder überschreitet 30 MiB.", 413)
     try:
@@ -155,6 +189,7 @@ def picture(raw, filename=""):
                 "extension": ext,
                 "raw": raw,
                 "jpeg": out.getvalue(),
+                "preview": preview(out.getvalue()),
                 "provenance": Path(filename or "").name[:255],
             }
     except (
@@ -184,6 +219,7 @@ def save_pic(conn, box, batch, side, pic):
         dict(pic, box=box, batch=batch, side=side),
     )
     conn.execute("INSERT INTO files VALUES(:id,:raw,:jpeg)", pic)
+    conn.execute("INSERT INTO previews VALUES(:id,:preview)", pic)
     return pic["id"]
 
 
@@ -240,7 +276,7 @@ def photo_rows(conn, uid=None):
     if uid:
         query += " WHERE p.batch=?"
     return [
-        dict(row, url="/api/fotos/" + row["id"])
+        dict(row, url="/api/fotos/" + row["id"], vorschau="/api/vorschau/" + row["id"])
         for row in conn.execute(query, (uid,) if uid else ())
     ]
 

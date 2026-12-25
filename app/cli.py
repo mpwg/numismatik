@@ -9,13 +9,12 @@ import sqlite3
 import sys
 import tarfile
 from contextlib import closing
-from pathlib import Path
 
 from . import store as s
 
 
 def migrate(conn, filename):
-    index = Path(filename).resolve()
+    index = s.external(filename)
     data = json.loads(index.read_text())
     album = data["album"]
     entries = data["muenzen"]
@@ -119,7 +118,7 @@ def bundle(conn, uid, output):
 
 
 def backup(conn, file):
-    path = Path(file)
+    path = s.external(file)
     with path.open("xb"):
         pass
     with closing(sqlite3.connect(path)) as target:
@@ -172,7 +171,7 @@ def main():
                 data = (
                     json.load(sys.stdin)
                     if file == "-"
-                    else json.loads(Path(file).read_text())
+                    else json.loads(s.external(file).read_text())
                 )
                 result = s.apply_batch(db, s.key(data["serie"]), data)
             elif action == "export":

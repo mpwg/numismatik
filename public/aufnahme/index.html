@@ -1,0 +1,144 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="de-AT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Fotos aufnehmen · Münzarchiv</title>
+  <link rel="stylesheet" href="/aufnahme/aufnahme.css">
+  <script defer src="/aufnahme/aufnahme.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap row">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
+          <circle cx="20" cy="20" r="18"/><circle cx="20" cy="20" r="15.5" stroke-dasharray="1 2"/>
+          <g id="petals"><ellipse cx="20" cy="12" rx="3" ry="5.5"/><ellipse cx="20" cy="28" rx="3" ry="5.5"/></g>
+          <use href="#petals" transform="rotate(45 20 20)"/><use href="#petals" transform="rotate(90 20 20)"/>
+          <use href="#petals" transform="rotate(135 20 20)"/><circle cx="20" cy="20" r="2.5"/>
+        </svg>Münzarchiv
+      </a>
+      <a class="back" href="/">← Zum Katalog</a>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="hero row">
+      <div>
+        <p class="kicker">Neue Serie</p>
+        <h1>Fotos aufnehmen</h1>
+      </div>
+      <a href="#eingang" class="jump">Eingang <span id="counter"></span> ↓</a>
+    </div>
+    <noscript>Bitte aktiviere JavaScript, um Fotos zu speichern und den Eingang anzusehen.</noscript>
+    <div class="layout">
+      <form id="aufnahme" method="post" enctype="multipart/form-data">
+        <p id="saved" role="status" hidden></p>
+        <fieldset id="fields">
+          <legend class="sr">Neue Aufnahmeserie</legend>
+          <div class="pair">
+            <label id="existing" hidden>Behälter
+              <select id="choice"></select>
+            </label>
+            <label id="kind">Art des Behälters
+              <select id="art" name="art">
+                <option>Album</option><option>Schachtel</option><option>Tablett</option>
+                <option>Etui</option><option>Sonstiges</option>
+              </select>
+            </label>
+            <label>Blatt / Einlage
+              <input id="blatt" name="blatt" type="number" inputmode="numeric" min="1" max="99999" value="1" required>
+            </label>
+          </div>
+          <div id="new" class="pair new">
+            <label>Kennung
+              <input id="album" name="album" required maxlength="40" autocapitalize="characters" spellcheck="false"
+                pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,39}" title="Mit Buchstabe oder Ziffer beginnen. Erlaubt sind A–Z, a–z, 0–9, Bindestrich und Unterstrich." placeholder="Kürzel">
+            </label>
+            <label>Name des Behälters
+              <input id="name" name="name" maxlength="120" required placeholder="Kurze Beschreibung">
+            </label>
+          </div>
+          <p id="duplicate" class="warn" hidden></p>
+          <div class="photos">
+            <label>Wie zeigst du die Rückseite?
+              <select name="modus" id="modus" aria-describedby="hint">
+                <option value="umblättern">Albumblatt umblättern</option>
+                <option value="wenden">Münzen am Platz wenden</option>
+                <option value="einseitig">Nur die Vorderseite</option>
+              </select>
+            </label>
+            <p class="muted" id="hint"></p>
+            <div class="slots">
+              <div id="front"></div>
+              <div id="back"></div>
+            </div>
+            <div id="details"></div>
+            <p class="muted">JPG, PNG, WebP, HEIC oder HEIF · Bis 30 MB je Bild und 120 MB insgesamt.</p>
+            <details class="tips">
+              <summary>Tipps für gut lesbare Fotos</summary>
+              <ul>
+                <li>Eine Serie pro Blatt oder Einlage. Fotografiere senkrecht von oben, mit allen Rändern und bei weichem Licht.</li>
+                <li>Halte bei beiden Bildern dieselbe Kante oben. Lege eine Karte mit Kennung und Blattnummer neben die Münzen.</li>
+                <li>Prüfe Jahreszahlen und Münzzeichen. Fotografiere bei Bedarf einzelne Fächer zusätzlich und nenne Reihe und Fach in der Notiz.</li>
+              </ul>
+            </details>
+          </div>
+          <div class="pair notes">
+            <label>Stückzahl <span>optional</span>
+              <input type="number" name="anzahl" min="1" max="1000" inputmode="numeric" placeholder="Gezählt">
+            </label>
+            <label>Notiz <span>optional</span>
+              <textarea name="notiz" rows="2" maxlength="2000" placeholder="Besonderheiten, Fächer oder Nahaufnahmen"></textarea>
+            </label>
+          </div>
+          <p role="alert" id="error" hidden></p>
+          <button type="submit" class="primary" id="submit">Serie speichern</button>
+        </fieldset>
+      </form>
+      <aside aria-labelledby="queueTitle" id="eingang">
+        <div class="row">
+          <h2 id="queueTitle">Eingang</h2>
+          <button type="button" class="link" id="reload">Aktualisieren</button>
+        </div>
+        <div class="guide">
+          <h3>Vom Foto zum Katalog</h3>
+          <p>Die Serie bleibt offen, bis die Münzen erfasst sind. Es startet keine automatische KI-Auswertung.</p>
+          <p>Mit dieser Bitte kannst du die Auswertung im Codex-Projektchat auf dem Mac starten.</p>
+          <blockquote>„Bitte werte die offenen Serien aus und nimm die Münzen in den Katalog auf. Markiere unsichere Zuordnungen.“</blockquote>
+          <p>Codex kann die Fotos im selben Projekt auswerten und die Einträge übernehmen. Wenn du eine Ergebnisdatei erhältst, kannst du sie stattdessen bei der offenen Serie einlesen und prüfen.</p>
+        </div>
+        <p id="loadStatus" role="status">Serien werden geladen …</p>
+        <div id="list"></div>
+        <button id="more" class="link" type="button" hidden>Weitere Serien anzeigen</button>
+      </aside>
+    </div>
+  </main>
+
+  <dialog id="review" aria-labelledby="reviewTitle">
+    <h2 id="reviewTitle">Zuordnung prüfen</h2>
+    <p id="reviewCount"></p>
+    <ul id="places"></ul>
+    <p role="alert" id="importError" hidden></p>
+    <div class="row">
+      <button type="button" class="link" id="cancel">Abbrechen</button>
+      <button type="button" class="primary" id="confirm">In den Katalog übernehmen</button>
+    </div>
+  </dialog>
+
+  <template id="slot">
+    <div class="slot">
+      <input type="file" accept="image/*,.heic,.heif" hidden>
+      <button type="button" class="pick">
+        <svg width="26" height="26" viewBox="0 0 24 24" stroke-width="1.5" aria-hidden="true">
+          <path d="M4 6h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/>
+          <circle cx="12" cy="13" r="4"/>
+        </svg>
+        <strong></strong><span></span>
+      </button>
+      <div class="previews"></div>
+    </div>
+  </template>
+</body>
+</html>

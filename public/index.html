@@ -1,0 +1,242 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="de-AT">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Münzarchiv</title>
+    <link rel="stylesheet" href="/archiv.css" />
+    <script type="module" src="/archiv.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <div class="brand">
+          <svg
+            aria-hidden="true"
+            width="37"
+            height="37"
+            viewBox="0 0 40 40"
+            fill="none"
+            stroke="currentColor"
+          >
+            <circle cx="20" cy="20" r="18" />
+            <circle cx="20" cy="20" r="15.5" stroke-dasharray="1 2" />
+            <g id="flower"></g>
+            <circle cx="20" cy="20" r="2.5" />
+          </svg>
+          Münzarchiv
+        </div>
+        <nav aria-label="Ansicht">
+          <button data-view="compare" class="on">Vergleich</button>
+          <button data-view="all">Fotos</button>
+          <button data-view="pages">Blätter</button>
+          <button data-view="check">Prüfliste</button>
+          <button data-view="expert">Begutachtung <span id="num">0</span></button>
+          <button data-view="values">Wert &amp; Quellen</button>
+        </nav>
+        <a class="action" href="/aufnahme">
+          <svg
+            aria-hidden="true"
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <path d="M12 3v18M3 12h18" />
+          </svg>
+          Aufnahme
+        </a>
+      </div>
+    </header>
+    <main class="wrap">
+      <noscript>Für die interaktive Ansicht bitte JavaScript aktivieren.</noscript>
+      <div id="loading" role="status">Die Sammlung wird geladen …</div>
+      <div id="error" class="check" role="alert" hidden>
+        <span></span> <button class="link" id="reload">Neu laden</button>
+      </div>
+      <div id="hero" class="hero" hidden>
+        <span class="cover" hidden><img id="cover" alt="" /></span>
+        <div>
+          <div class="kicker" id="albumName"></div>
+          <h1 id="heading"></h1>
+          <p class="meta" id="meta"></p>
+        </div>
+        <div class="heroaside" id="summary"></div>
+      </div>
+      <section id="welcome" hidden>
+        <h2>Deine erste Aufnahme</h2>
+        <p>Beginne mit einem Blatt oder einer Schachtel und ordne die Münzen ihren Plätzen zu.</p>
+        <a class="solid" href="/aufnahme">Fotos aufnehmen</a>
+      </section>
+      <section id="catalog" hidden>
+        <div id="intro">
+          <p>
+            Du siehst eigene Wertangaben und, soweit vorhanden, einen Katalogvergleich für „sehr schön“ (ss).
+            <button class="link" data-view="values">Werte einordnen</button>
+          </p>
+        </div>
+        <p id="checktext" class="note" hidden>
+          Hier findest du offene Prüfaufträge, unsichere Jahrgänge und vorläufige Bestimmungen. Ein
+          Prüfhinweis allein bedeutet keinen höheren Wert.
+        </p>
+        <div class="tools">
+          <label class="search"
+            ><svg
+              aria-hidden="true"
+              width="19"
+              height="19"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              stroke-width="1.8"
+              fill="none"
+            >
+              <circle cx="10" cy="10" r="7" />
+              <path d="m15 15 6 6" /></svg
+            ><input id="q" type="search" aria-label="Suche" placeholder="Jahr, Motiv, Fach oder Nummer …"
+          /></label>
+          <button id="filters" aria-expanded="false" class="link">Filter</button>
+          <select id="box" aria-label="Album oder Schachtel">
+            <option value="">Alle Behälter</option>
+          </select>
+          <select id="blatt" aria-label="Blatt">
+            <option value="">Alle Blätter</option>
+          </select>
+          <select id="typ" aria-label="Münztyp">
+            <option value="">Alle Münztypen</option>
+          </select>
+          <select id="rating" aria-label="Einschätzung">
+            <option value="">Alle Einschätzungen</option>
+          </select>
+          <select id="status" aria-label="Jahreszahl">
+            <option value="">Alle Jahrgänge</option>
+            <option value="abgelesen">Abgelesen</option>
+            <option value="vermutet">Vermutet</option>
+            <option value="offen">Nicht lesbar</option>
+          </select>
+        </div>
+        <div class="space" id="stats">
+          <span
+            ><strong aria-live="polite" id="hits"></strong
+            ><button id="reset" class="link" hidden>Filter löschen</button></span
+          >
+          <button id="export" class="link">Treffer als CSV</button>
+        </div>
+        <div id="order">
+          <label
+            >Sortieren
+            <select id="sort">
+              <option value="focus">Besonderheiten zuerst</option>
+              <option value="high">Höchster Wert</option>
+              <option value="low">Niedrigster Wert</option>
+              <option value="year">Ältester Jahrgang</option>
+              <option value="seat">Platz in der Sammlung</option>
+            </select></label
+          >
+          <label class="picker"><input type="checkbox" id="priced" /> Nur mit Wertangabe</label>
+          <button id="pickall" class="link">Treffer vormerken</button
+          ><button class="solid" data-view="expert">Zur Begutachtung <span id="num2"></span></button>
+        </div>
+        <div id="comparison"></div>
+        <div id="grid"></div>
+        <p id="empty" hidden>Keine Münze entspricht diesen Kriterien.</p>
+      </section>
+      <section id="expert" hidden>
+        <div class="space headgroup">
+          <h2>Auswahl zur Begutachtung</h2>
+          <div class="pager">
+            <button class="link" id="expertCSV">Auswahl als CSV</button
+            ><button class="solid" id="print">Drucken / PDF</button>
+          </div>
+        </div>
+        <p class="note" id="selectionInfo"></p>
+        <div class="picktools">
+          <button class="link" data-view="compare">Zum Vergleich</button>
+          <button class="link" id="suggest">Auffällige Stücke hinzufügen</button>
+          <label
+            ><input id="includePlace" type="checkbox" autocomplete="off" /> Standort in PDF und CSV
+            zeigen</label
+          >
+          <button class="link" id="clearPicks">Auswahl leeren</button>
+        </div>
+        <p id="privacy" class="note">
+          Fragen und Auswahl werden in der Sammlung gespeichert. PDF und CSV enthalten keine Wertfelder. Prüfe
+          eigene Texte auf private Angaben und deaktiviere die Kopf- und Fußzeilen im Druckdialog.
+        </p>
+        <div id="list"></div>
+      </section>
+      <section id="sheets" hidden>
+        <h2>Blattansicht</h2>
+        <p class="note">
+          Öffne eine Münze direkt im Foto. Die Fachnummer gilt immer von vorn. Die Markierungen zeigen die im
+          Katalog erfassten Stücke.
+        </p>
+        <div class="pager">
+          <select id="sheetId" aria-label="Blatt auswählen"></select>
+          <button class="icon" id="sheetPrev" aria-label="Voriges Blatt">‹</button
+          ><button class="icon" id="sheetNext" aria-label="Nächstes Blatt">›</button>
+        </div>
+        <div id="album"></div>
+      </section>
+      <div class="pager" id="pages" hidden>
+        <button class="icon" id="pagePrev" aria-label="Vorige Seite">‹</button>
+        <select id="page" aria-label="Ergebnisseite"></select>
+        <button class="icon" id="pageNext" aria-label="Nächste Seite">›</button>
+      </div>
+      <section id="guide" hidden>
+        <h2>Wert und Grenzen der Sichtung</h2>
+        <h3>Wie lese ich die Wertangaben?</h3>
+        <p>
+          „Katalog · ss“ zeigt für einen sicher bestimmten Typ und abgelesenen Jahrgang eine Orientierung für
+          den Erhaltungsgrad „sehr schön“. Ob das konkrete Stück diesem Grad entspricht, ist am Original zu
+          prüfen. Ein fehlender Wert bleibt offen.
+        </p>
+        <p>
+          In den Details kannst du für jedes Stück eine eigene Wertspanne mit Quelle und Datum hinterlegen.
+          Orientiere dich möglichst an dokumentierten Verkäufen desselben Jahrgangs, derselben Variante und
+          ähnlicher Erhaltung. Für einen Einzelwert gib in beiden Feldern denselben Betrag an.
+        </p>
+        <p>
+          Für den Vergleich hat die eigene Angabe Vorrang. „Höchster Wert“ sortiert nach der Obergrenze,
+          „Niedrigster Wert“ nach der Untergrenze. Ein möglicher Verkaufserlös hängt auch von Kosten und
+          Nachfrage ab.
+        </p>
+        <h3>Welche Stücke verdienen einen zweiten Blick?</h3>
+        <p>
+          „Interessant“ kennzeichnet eine Beobachtung, die es sich zu prüfen lohnt. „Potenziell wertvoll“
+          steht für einen konkreten Hinweis auf einen höheren Wert. „Offen“ hält fehlende Informationen fest.
+          „Keine Besonderheit“ gilt für das erkennbare Münzbild.
+        </p>
+        <p>
+          Ein Fragezeichen zeigt eine unsichere Bestimmung. Die Fotos sind zum Lesen gedreht und nicht
+          maßstabsgerecht. Wenn sich Stücke im selben Fach verschieben, kann die Paarung der beiden Seiten
+          unsicher sein.
+        </p>
+        <h3>Typen im Katalog</h3>
+        <div id="links"></div>
+      </section>
+      <footer class="space">
+        <span>Die Erhaltung beschreibt den Fotoeindruck. Echtheit und Material am Original prüfen.</span
+        ><a href="/quelle.tar.gz" download>Quellcode · AGPLv3+</a>
+      </footer>
+    </main>
+    <dialog id="detail" aria-labelledby="name">
+      <div class="detailbar">
+        <span id="did" class="id"></span>
+        <div class="pager">
+          <button class="icon" id="prev" aria-label="Vorige Münze">‹</button
+          ><span class="count" id="counter"></span
+          ><button class="icon" id="next" aria-label="Nächste Münze">›</button>
+        </div>
+        <button id="close" class="icon" aria-label="Schließen">×</button>
+      </div>
+      <div class="check" role="alert" id="detailError" hidden></div>
+      <div id="body"></div>
+    </dialog>
+    <div id="feedback" aria-live="polite" role="status"></div>
+    <div id="paper"></div>
+  </body>
+</html>
