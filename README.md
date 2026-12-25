@@ -18,7 +18,7 @@ docker compose up --build -d
 1. **Aufnahme** öffnen. Behälter, Blatt und Wendeart eintragen. Im Album bestimmen die leeren und belegten Fächer der Vorderansicht die Nummerierung. Auf einem Tablett jede Münze einzeln am selben Platz wenden. Geschlossene Verpackungen geschlossen lassen.
 2. Fotos in guter Auflösung hinzufügen. Einzelbilder in JPEG, PNG, WebP, HEIC und AVIF sind möglich. Eine Serie umfasst ein Blatt mit einer oder zwei Ansichten und bis zu vier Detailbildern. Grenzen sind 30 MiB je Bild, 55 Megapixel, 16 384 Pixel je Kante und 120 MiB je Anfrage einschließlich Formular. Optional die Stückzahl zur Gegenkontrolle notieren. Bei offenen Serien lässt sich die Kontrollzahl ändern oder entfernen. Fotos werden aufrecht ausgerichtet und verlustbehaftet als AVIF gespeichert, in voller Auflösung mit Qualität 82 und als Vorschau mit Qualität 62. Das gilt auch für AVIF-Eingaben. Mehrere Münzen auf demselben Foto teilen sich das Bild. Der Katalog speichert den SHA-256-Wert der Eingabedatei zur Dublettenprüfung. Originale für spätere Detailprüfungen separat sichern.
 3. Über **Aufnahmen** das Paket der offenen Serie herunterladen. Es enthält die ausgerichteten AVIF-Ansichten in voller Auflösung, `serie.json` und das Gerüst `ergebnis.json`. Nur privat weiterverarbeiten. Die Zuordnung kann mit Bildassistenz oder von Hand erfolgen. Es läuft kein externer Erkennungsdienst im Hintergrund.
-4. Eine Ergebnisdatei mit der echten Serienkennung aus dem Paket erstellen und über **Ergebnis einlesen** prüfen. Erst nach Abgleich der Fächer freigeben. Die Übernahme erfolgt in einer Transaktion und vergibt dauerhafte Inventarnummern. Neue Typen brauchen jeweils einen eindeutigen Schlüssel. Bestehende Typen lassen sich über ihren Schlüssel wiederverwenden.
+4. Eine Ergebnisdatei mit der echten Serienkennung aus dem Paket erstellen und unter **Entwurf bearbeiten** einlesen. Alternativ einen gemeinsamen Entwurf mit Codex bearbeiten. Die Stücke lassen sich einzeln korrigieren. Weitere Felder und neue Typen sind im JSON-Editor verfügbar. Unfertige Stände mit **Entwurf speichern** sichern und später fortsetzen. Mit **Speichern und prüfen** die Vorschau erstellen und erst nach Abgleich der Fächer übernehmen. Die Übernahme erfolgt in einer Transaktion und vergibt dauerhafte Inventarnummern. Neue Typen brauchen jeweils einen eindeutigen Schlüssel. Bestehende Typen lassen sich über ihren Schlüssel wiederverwenden.
 5. In **Vergleich** und **Prüfliste** die Funde vergleichen. Unter **Bearbeiten** lassen sich auch der Münztyp aus den erfassten Ausgaben, die Bestimmungssicherheit und der Hinweis zur Gegenansicht korrigieren. Ein abgelesenes Jahr, ein vermutetes Jahr und eine offene Angabe bleiben unterscheidbar. Katalogrichtwerte für einen Referenzzustand und belegte Wertspannen je Exemplar getrennt führen. In **Begutachtung** Fragen anpassen und den Auszug als PDF oder CSV speichern. Vor Weitergabe eigene Freitexte, Pfade in Kopfzeilen und Standortoption kontrollieren.
 
 ### Beispiel für eine Ergebnisdatei
@@ -50,6 +50,26 @@ Die folgenden Angaben sind frei erfunden. Koordinaten beziehen sich auf die ausg
 
 Weitere Jahrstatus sind `abgelesen` und `vermutet`. Einschätzungen lauten `Keine Besonderheit`, `Interessant`, `Potenziell wertvoll` oder `Offen`. Wenn sich die Münzen beim Umblättern verschieben, die Paarung ausdrücklich als unsicher kennzeichnen. Bewertung, Echtheitsprüfung und Identifikation von Varianten erfordern gegebenenfalls das Original.
 
+## Aus Codex steuern
+
+Der Befehl `numismatik mcp` startet einen MCP-Server über die Standardein- und -ausgabe. Er benötigt eine vorhandene Datenbank. Die Web-App muss für diese Verbindung keinen zusätzlichen Port öffnen. MCP läuft mit den Rechten des Archivbenutzers und hat vollen Lese- und Schreibzugriff auf die Sammlung. Nur vertrauenswürdigen Clients bereitstellen. Die Webanmeldung schützt diesen separaten Zugang nicht.
+
+Für eine lokale Installation mit dem Standardbestand genügt nach dem Build und dem ersten Start der App:
+
+```sh
+codex mcp add numismatik -- "$PWD/target/release/numismatik" mcp
+```
+
+Alternativ für einen privaten Server einen eigenen SSH-Schlüssel mit erzwungenem Befehl verwenden. Der Server darf für diesen Schlüssel ausschließlich die beiden festen Aufrufe `mcp` und `import` als Argument von Numismatik ausführen. Weiterleitungen, interaktive Shell und TTY sperren. Im Container beispielsweise `docker exec -i CONTAINER numismatik mcp` ohne TTY nutzen. Den Hostalias `numismatik-codex` mit eigener Identität, geprüftem Hostschlüssel, `IdentitiesOnly yes` und `BatchMode yes` in einer **privaten** Datei `~/.ssh/numismatik.conf` anlegen. Nur eine der beiden Varianten registrieren.
+
+```sh
+codex mcp add numismatik -- /usr/bin/ssh -T -F "$HOME/.ssh/numismatik.conf" numismatik-codex mcp
+```
+
+Den Ordner [numismatik](numismatik/SKILL.md) samt Importhelfer als Skill unter `~/.codex/skills/numismatik` installieren. Der Helfer setzt Python 3 und den beschriebenen SSH-Zugang voraus. Er überträgt ausgewählte Bilddateien blattweise in die Bildverarbeitung des Servers. Die Originaldateien bleiben unverändert. Ohne SSH die Fotos in der Web-App hochladen.
+
+In einem neuen Chat zunächst mit `verbindung` den Zugriff ohne Bestandsdaten testen. Dann etwa „Zeige offene Serien“, „Prüfe die vermuteten Jahrgänge“ oder „Nimm die geprüften Stücke in den Bestand auf“ beauftragen. Aufgerufene Bestandsdaten, Bildvorschauen und Ausschnitte gelangen zur Auswertung in den Modellkontext. Die App startet keine eigenständige Hintergrundanalyse. Zum Trennen `codex mcp remove numismatik` ausführen und die zugehörige SSH-Freigabe entfernen.
+
 ## Administration und Sicherung
 
 Die folgenden Befehle sind innerhalb des Containers verfügbar, z. B. über `docker compose exec -T archive numismatik status`. Binäre Ausgaben und Sicherungen ausschließlich außerhalb des Projekts speichern.
@@ -59,12 +79,22 @@ Die folgenden Befehle sind innerhalb des Containers verfügbar, z. B. über `doc
 | `status` | Stückzahl und Integritätsprüfung |
 | `list` | Serien samt Foto-Metadaten als JSON |
 | `export ID` | Privates Aufnahmepaket auf der Standardausgabe |
-| `preview -` | Ergebnis-JSON von der Standardeingabe prüfen und zurückrollen |
-| `accept -` | Geprüfte Serie einmal übernehmen |
+| `draft ID` | Serie und aktuellen Entwurf mit Version lesen |
+| `save -` | Zwischenstand mit `serie`, `version`, `notiz` und `ergebnis` speichern |
+| `preview -` | Mit `serie` und `version` den gespeicherten Stand prüfen und Vorschaukennung erhalten |
+| `accept -` | Mit `serie`, `version` und `vorschau` sichern und übernehmen |
 | `dump` | Bestandsindex ohne Bilddateien |
 | `backup /data/kopie.sqlite3` | Konsistente Online-Sicherung mit Integritätsprüfung in eine neue Datei |
 
+Seit Version 0.3 erwarten `preview` und `accept` die oben genannten JSON-Felder statt einer losen Ergebnisdatei. Beim ersten Speichern gilt Version 0. Das Feld `ergebnis` enthält die vollständige Ergebnisdatei aus dem Beispiel. Jede Speicherung liefert die neue Version. Änderungen an Entwurf oder Kontrollzahl verwerfen die Vorschau. Bei Konflikten den Stand neu laden und eigene Korrekturen abgleichen. Eine identische Wiederholung der Übernahme gibt den gespeicherten Beleg zurück.
+
+Vor jeder Serienübernahme entsteht automatisch eine vollständige, geprüfte Kopie `sicherung-<Kennung>.sqlite3` neben der Datenbank. Bei einem Fehler bleibt die Serie offen. Freien Platz überwachen und ältere Sicherungen nach eigener Aufbewahrungsregel auslagern. Es gibt keine automatische Löschung.
+
 Die Sicherung auf ein unabhängiges Medium kopieren und regelmäßig zurückspielen. Für den Wiederanlauf den Dienst stoppen, das bisherige Datenverzeichnis erhalten und eine geprüfte Sicherung in ein neues leeres Datenvolume als `archiv.sqlite3` einspielen. Schreibrechte für den Containerbenutzer setzen. Anschließend Dienst starten und Bestand, Bilder und Integrität prüfen. Keine offene Datenbank ohne ihre WAL-Dateien kopieren.
+
+### Umstieg von Datenbankversion 3
+
+Zuerst mit dem bisherigen Programm eine Online-Sicherung anlegen und auf einer separaten Kopie testen. Beim ersten Start mit der neuen Version wird die Entwurfstabelle ergänzt und die Datenbankversion auf 4 gesetzt. Für eine Rückkehr den Dienst stoppen, den neuen Bestand separat erhalten und die vorherige Sicherung mit dem bisherigen Programm aus einem leeren Datenverzeichnis starten.
 
 ### Umstieg von Datenbankversion 1 oder 2
 
