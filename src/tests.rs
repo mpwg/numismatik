@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! API-Tests ohne Netzwerkzugriff und mit neu erzeugten Testdaten.
+
+use crate::web::{self, App};
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    extract::ConnectInfo,
+    http::{Request, StatusCode, request::Builder},
+    response::Response,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Cursor, Read},
+    net::SocketAddr,
+    sync::Arc,
+};
+use tempfile::TempDir;
+use tokio::sync::Semaphore;
+use tower::ServiceExt;
+
+const PROXY: &str = "192.0.2.1";
+const HOST: &str = "test.example";
+const ORIGIN: &str = "https://test.example";
+
+fn fixture() -> (TempDir, Router) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("test.sqlite3");
+    crate::init(&db).unwrap();
+    let router = web::router(App {
+        db,
+        proxy: Some(PROXY.parse().unwrap()),
+        origin: Some(ORIGIN.into()),
+        processing: Arc::new(Semaphore::new(1)),
+    });
+    (dir, router)
+}
+
+fn request(peer: &str, host: &str, path: &str) -> Builder {
+    let addr = SocketAddr::new(peer.parse().unwrap(), 12345);
+    Request::builder()
+        .uri(path)
+        .header("host", host)
+        .extension(ConnectInfo(addr))
+}
+
+async fn send(app: &Router, req: Builder, body: impl Into<Body>, status: StatusCode) -> Response {
+    let res = app
+        .clone()
+        .oneshot(req.body(body.into()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), status);
+    assert_eq!(res.headers()["cache-control"], "private, no-store");
+    res
+}
+
+async fn bytes(res: Response) -> Vec<u8> {
+    to_bytes(res.into_body(), 8 * 1024 * 1024)
+        .await
+        .unwrap()
+        .to_vec()
+}
+
+async fn json_body(res: Response) -> Value {
+    serde_json::from_slice(&bytes(res).await).unwrap()
+}
+
+fn sample() -> Vec<u8> {
+    let mut buffer = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(64, 64)
+        .write_to(&mut buffer, image::ImageFormat::Png)
+        .unwrap();
+    buffer.into_inner()
+}
+
+#[tokio::test]
+async fn trusted_peer_host_and_health_exception() {
+    let (_dir, app) = fixture();
+    for req in [
+        request("192.0.2.2", HOST, "/api/bestand").header("x-forwarded-for", PROXY),
+        request(PROXY, "other.example", "/api/bestand").header("x-forwarded-host", HOST),
+        request("127.0.0.1", HOST, "/api/bestand"),
+        request("192.0.2.2", HOST, "/health"),
+        request("192.0.2.2", HOST, "/quelle.tar.gz"),
+    ] {
+        send(&app, req, Body::empty(), StatusCode::FORBIDDEN).await;
+    }
+    let health = send(
+        &app,
+        request("127.0.0.1", "localhost", "/health"),
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(json_body(health).await, json!({"ok":true}));
+    let catalog = send(
+        &app,
+        request(PROXY, HOST, "/api/bestand"),
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(json_body(catalog).await["muenzen"], json!([]));
+}
+
+#[tokio::test]
+async fn write_boundary_upload_and_preview_rollback() {
+    let (_dir, app) = fixture();
+    let post = || request(PROXY, HOST, "/api/serien").method("POST");
+    for req in [
+        post().header("origin", ORIGIN),
+        post().header("x-numismatik", "0").header("origin", ORIGIN),
+        post()
+            .header("x-numismatik", "1")
+            .header("origin", "https://other.example"),
+        post()
+            .header("x-numismatik", "1")
+            .header("sec-fetch-site", "cross-site"),
+    ] {
+        send(&app, req, Body::empty(), StatusCode::FORBIDDEN).await;
+    }
+
+    let mut form = Vec::new();
+    for (name, value) in [
+        ("album", "TEST"),
+        ("name", "Muster"),
+        ("art", "Album"),
+        ("modus", "einseitig"),
+        ("blatt", "1"),
+        ("anzahl", "1"),
+    ] {
+        form.extend_from_slice(
+            format!("--test\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+                .as_bytes(),
+        );
+    }
+    form.extend_from_slice(b"--test\r\nContent-Disposition: form-data; name=\"vorn\"; filename=\"test.png\"\r\nContent-Type: image/png\r\n\r\n");
+    form.extend(sample());
+    form.extend_from_slice(b"\r\n--test--\r\n");
+    let upload = post()
+        .header("origin", ORIGIN)
+        .header("x-numismatik", "1")
+        .header("content-type", "multipart/form-data; boundary=test");
+    let response = json_body(send(&app, upload, form, StatusCode::CREATED).await).await;
+    let series = &response["serie"];
+    let id = series["id"].as_str().unwrap();
+    for field in ["url", "vorschau"] {
+        let path = series["fotos"][0][field].as_str().unwrap();
+        let image = send(
+            &app,
+            request(PROXY, HOST, path),
+            Body::empty(),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(image.headers()["content-type"], "image/avif");
+        assert_eq!(&bytes(image).await[4..12], b"ftypavif");
+    }
+    let result = json!({
+        "serie":id,"ausgaben":{"TEST":{"name":"Mustermünze"}},
+        "muenzen":[{"reihe":1,"fach":1,"typ":"TEST","vorn":[32,32,40,0]}]
+    });
+    for (action, status, count) in [
+        ("pruefen", StatusCode::OK, 0),
+        ("uebernehmen", StatusCode::OK, 1),
+        ("uebernehmen", StatusCode::CONFLICT, 1),
+    ] {
+        let req = request(PROXY, HOST, &format!("/api/serien/{id}/{action}"))
+            .method("POST")
+            .header("x-numismatik", "1")
+            .header("origin", ORIGIN)
+            .header("content-type", "application/json");
+        send(&app, req, result.to_string(), status).await;
+        let catalog = send(
+            &app,
+            request(PROXY, HOST, "/api/bestand"),
+            Body::empty(),
+            StatusCode::OK,
+        )
+        .await;
+        let data = json_body(catalog).await;
+        assert_eq!(data["muenzen"].as_array().unwrap().len(), count);
+        assert_eq!(data["ausgaben"].as_object().unwrap().len(), count);
+    }
+}
+
+#[tokio::test]
+async fn source_archive_only_contains_embedded_files() {
+    let (dir, app) = fixture();
+    let marker = uuid::Uuid::new_v4().to_string();
+    std::fs::write(dir.path().join("extra.txt"), &marker).unwrap();
+    let res = send(
+        &app,
+        request(PROXY, HOST, "/quelle.tar.gz"),
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    let gz = bytes(res).await;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(gz.as_slice()));
+    let mut entries = archive.entries().unwrap();
+    for &(name, content) in web::SOURCES {
+        let mut entry = entries.next().unwrap().unwrap();
+        assert_eq!(
+            entry.path().unwrap().as_ref(),
+            std::path::Path::new("numismatik").join(name)
+        );
+        assert!(entry.header().entry_type().is_file());
+        let mut data = vec![];
+        entry.read_to_end(&mut data).unwrap();
+        assert_eq!(data.len(), content.len());
+        assert_eq!(Sha256::digest(&data), Sha256::digest(content));
+        assert!(!data.windows(marker.len()).any(|p| p == marker.as_bytes()));
+    }
+    assert!(entries.next().is_none());
+}
+
+#[test]
+fn upgrade_v2_verifies_input_before_replacing_blobs() -> crate::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.sqlite3");
+    let db = crate::init(&path)?;
+    db.execute_batch(
+        "DROP TABLE files; DROP TABLE previews;
+        CREATE TABLE files(id TEXT PRIMARY KEY, original BLOB NOT NULL, jpeg BLOB NOT NULL) STRICT;
+        CREATE TABLE previews(id TEXT PRIMARY KEY, jpeg BLOB NOT NULL) STRICT;
+        PRAGMA user_version=2;
+        INSERT INTO containers(id,name,kind) VALUES('TEST','Muster','Album');
+        INSERT INTO pictures VALUES('pic','TEST',NULL,'einband',64,64,'wrong','png','');
+        INSERT INTO previews VALUES('pic',X'00');",
+    )?;
+    let png = sample();
+    db.execute("INSERT INTO files VALUES('pic',?,X'00')", [&png])?;
+    assert!(crate::upgrade(&path).is_err());
+    assert_eq!(
+        db.query_one("SELECT original FROM files", [], |row| row
+            .get::<_, Vec<u8>>(0))?,
+        png
+    );
+    db.execute(
+        "UPDATE pictures SET digest=?",
+        [hex::encode(Sha256::digest(&png))],
+    )?;
+    drop(db);
+    crate::upgrade(&path)?;
+    let db = crate::init(&path)?;
+    assert_eq!(
+        db.query_one("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+        3
+    );
+    for table in ["files", "previews"] {
+        let mut stmt = db.prepare(&format!("SELECT * FROM {table}"))?;
+        assert!(stmt.column_names().eq(["id", "avif"]));
+        let blob = stmt.query_one([], |r| r.get::<_, Vec<u8>>(1))?;
+        assert_eq!(&blob[4..12], b"ftypavif");
+    }
+    Ok(())
+}

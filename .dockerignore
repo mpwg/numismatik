@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Nur die ausdrücklich freigegebenen Programmdateien übernehmen.
 **
-!app/
-!tests/
+!src/
 !public/
 !public/aufnahme/
 !.gitignore
@@ -12,17 +11,19 @@
 !AGENTS.md
 !Dockerfile
 !compose.yaml
-!pyproject.toml
-!uv.lock
-!app/__init__.py
-!app/schema.sql
-!app/store.py
-!app/cli.py
-!app/web.py
-!tests/test_app.py
 !public/index.html
 !public/archiv.css
 !public/archiv.js
 !public/aufnahme/index.html
 !public/aufnahme/aufnahme.css
 !public/aufnahme/aufnahme.js
+!renovate.json
+!Cargo.toml
+!Cargo.lock
+!src/cli.rs
+!src/main.rs
+!src/schema.sql
+!src/store.rs
+!src/photo.rs
+!src/web.rs
+!src/tests.rs

@@ -409,11 +409,13 @@ dialog {
   max-height: 93dvh;
   box-shadow: 0 10px 60px #20131340;
 }
-body:has(dialog[open]) {
-  overflow: hidden;
+dialog:modal {
+  overscroll-behavior: contain;
 }
 dialog::backdrop {
   background: #2c1e19a8;
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 .detailbar {
   padding: 12px 24px;

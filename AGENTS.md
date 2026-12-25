@@ -8,3 +8,4 @@ Quellcode und private Daten müssen in getrennten Verzeichnisbäumen liegen. Nie
 - Änderungen an den öffentlichen Dateien auch in den Freigabelisten für Git, Docker und den Quelltextdownload berücksichtigen. SPDX-Kennung AGPL-3.0-or-later in eigenen Quelldateien verwenden.
 - Aktuelle stabile Abhängigkeiten prüfen, auch Hauptversionen. Lockdatei aktualisieren. Formatierung, Tests und Build nach Änderungen prüfen. Einschränkungen benennen.
 - Bei der Fotoerfassung im privaten Bestand Serienkennung, Bildlage, Fachzählung und Jahrgangssicherheit abgleichen. Nur neue physische Stücke erfassen. Vor Übernahme eine Vorschau und Sicherung anlegen. Auswertungen und Sicherungen gehören ausschließlich in private Datenverzeichnisse.
+- Bei Webänderungen Modern Web Guidance berücksichtigen. Formulare, Bilddarstellung und Tastaturbedienung auf Desktop und Mobilgeräten prüfen.

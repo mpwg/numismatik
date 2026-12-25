@@ -16,6 +16,7 @@ let view = 'compare',
   results = [],
   page = 0,
   current,
+  detailChanged = false,
   editing = false,
   writing = false;
 
@@ -150,10 +151,11 @@ function photoFor(c, side) {
 
 function image(p, alt, large) {
   const img = node('img', {
-    src: large ? p.url : p.vorschau,
     alt,
     loading: large ? 'eager' : 'lazy',
+    fetchpriority: large ? 'auto' : 'low',
     decoding: 'async',
+    src: large ? p.url : p.vorschau,
   });
   img.addEventListener('error', () => {
     if (img.src !== p.url) img.src = p.url;
@@ -549,6 +551,7 @@ function save(id, fields) {
         );
       Object.assign(c, data.muenze);
       remember(c);
+      if ($('detail').open) detailChanged = true;
     });
   saves.set(id, task);
   return task.finally(() => {
@@ -673,6 +676,7 @@ function show(id, side = 'vorn') {
     route('compare');
   };
   if (!$('detail').open) $('detail').showModal();
+  else if (!$('detail').contains(document.activeElement)) $('close').focus({ preventScroll: true });
   $('detail').scrollTop = 0;
 }
 
@@ -1117,16 +1121,29 @@ function events() {
     e.preventDefault();
     closeDialog();
   };
-  $('detail').onclick = (e) => {
-    if (e.target === $('detail')) closeDialog();
-  };
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = (e) => {
+      const rect = $('detail').getBoundingClientRect();
+      return e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom;
+    };
+    let startedOutside = false;
+    $('detail').onpointerdown = (e) => {
+      startedOutside = outside(e);
+    };
+    $('detail').onpointerup = (e) => {
+      if (startedOutside && outside(e)) closeDialog();
+      startedOutside = false;
+    };
+  }
   $('detail').onkeydown = (e) => {
     if (e.key === 'ArrowRight') step(1);
     if (e.key === 'ArrowLeft') step(-1);
   };
   $('detail').onclose = () => {
     editing = false;
-    filter(false);
+    // Beim reinen Betrachten bleibt der auslösende Knopf für die native Fokusrückgabe erhalten.
+    if (detailChanged) filter(false);
+    detailChanged = false;
   };
   window.addEventListener('beforeunload', (event) => {
     if (saves.size || drafts.size || editing || writing) {

@@ -127,7 +127,8 @@ article .note {font-size:14px; white-space:pre-line; margin-top:7px}
 .actions {display:flex; flex-wrap:wrap; gap:0 16px}
 .actions .link {margin-bottom:-8px; font-weight:600}
 dialog {width:min(92vw,480px); padding:22px; background:var(--white); color:var(--ink); border:none; border-radius:10px}
-dialog::backdrop {background:#2c1e19a8}
+dialog:modal {overscroll-behavior:contain}
+dialog::backdrop {background:#2c1e19a8; overflow:hidden; overscroll-behavior:contain}
 dialog p {margin:12px 0}
 #places {max-height:42dvh; overflow:auto; padding:10px 0; border-block:1px solid var(--line); list-style:none}
 #confirm {width:auto; margin:0; padding:8px 14px}

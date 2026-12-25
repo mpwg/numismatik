@@ -59,7 +59,7 @@
         <span></span> <button class="link" id="reload">Neu laden</button>
       </div>
       <div id="hero" class="hero" hidden>
-        <span class="cover" hidden><img id="cover" alt="" /></span>
+        <span class="cover" hidden><img id="cover" alt="" fetchpriority="high" /></span>
         <div>
           <div class="kicker" id="albumName"></div>
           <h1 id="heading"></h1>
@@ -223,7 +223,7 @@
         ><a href="/quelle.tar.gz" download>Quellcode · AGPLv3+</a>
       </footer>
     </main>
-    <dialog id="detail" aria-labelledby="name">
+    <dialog id="detail" aria-labelledby="name" closedby="any">
       <div class="detailbar">
         <span id="did" class="id"></span>
         <div class="pager">
@@ -231,7 +231,7 @@
           ><span class="count" id="counter"></span
           ><button class="icon" id="next" aria-label="Nächste Münze">›</button>
         </div>
-        <button id="close" class="icon" aria-label="Schließen">×</button>
+        <button id="close" class="icon" aria-label="Schließen" autofocus>×</button>
       </div>
       <div class="check" role="alert" id="detailError" hidden></div>
       <div id="body"></div>

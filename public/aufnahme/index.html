@@ -75,7 +75,8 @@
               <div id="back"></div>
             </div>
             <div id="details"></div>
-            <p class="muted">JPG, PNG, WebP, HEIC oder HEIF · Bis 30 MB je Bild und 120 MB insgesamt.</p>
+            <p class="muted">JPEG, PNG, HEIC, WebP oder AVIF · Höchstens 30 MiB und 55 Megapixel je Bild, 16.384 Pixel je Kante und 120 MiB je Serie.</p>
+            <p class="muted"><strong>Sichere die Originale separat.</strong> Das Archiv speichert und exportiert nur verlustbehaftet komprimierte AVIF-Kopien.</p>
             <details class="tips">
               <summary>Tipps für gut lesbare Fotos</summary>
               <ul>
@@ -116,20 +117,20 @@
     </div>
   </main>
 
-  <dialog id="review" aria-labelledby="reviewTitle">
+  <dialog id="review" aria-labelledby="reviewTitle" aria-describedby="reviewCount">
     <h2 id="reviewTitle">Zuordnung prüfen</h2>
     <p id="reviewCount"></p>
     <ul id="places"></ul>
     <p role="alert" id="importError" hidden></p>
     <div class="row">
-      <button type="button" class="link" id="cancel">Abbrechen</button>
+      <button type="button" class="link" id="cancel" autofocus>Abbrechen</button>
       <button type="button" class="primary" id="confirm">In den Katalog übernehmen</button>
     </div>
   </dialog>
 
   <template id="slot">
     <div class="slot">
-      <input type="file" accept="image/*,.heic,.heif" hidden>
+      <input type="file" accept="image/jpeg,image/png,image/heic,image/heif,image/webp,image/avif,.jpg,.jpeg,.png,.heic,.heif,.webp,.avif" hidden>
       <button type="button" class="pick">
         <svg width="26" height="26" viewBox="0 0 24 24" stroke-width="1.5" aria-hidden="true">
           <path d="M4 6h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/>

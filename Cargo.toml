@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "numismatik"
+version = "0.2.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[profile.release]
+strip = "symbols"
+
+[dependencies]
+axum = { version = "0.8.9", features = ["multipart"] }
+flate2 = "1.1.11"
+hex = "0.4.3"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+regex = "1.13.2"
+rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tar = "0.4.47"
+tempfile = "3.27.0"
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "signal", "fs", "io-util"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
+uuid = { version = "1.30.0", features = ["v4"] }
+
+[dev-dependencies]
+tower = { version = "0.5.3", features = ["util"] }

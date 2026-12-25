@@ -41,15 +41,17 @@ async function request(path, options) {
   return result;
 }
 
-function photo(url, label) {
+function photo(url, label, full = url) {
   const link = element('a', '');
-  link.href = url;
+  link.href = full;
   link.target = '_blank';
   link.rel = 'noopener';
   const frame = element('span', '', 'image');
   const img = new Image();
   img.alt = label + ' vergrößern';
   img.loading = 'lazy';
+  img.decoding = 'async';
+  img.fetchPriority = 'low';
   img.onerror = () => { frame.textContent = 'Vorschau nicht verfügbar'; };
   img.src = url;
   frame.append(img);
@@ -59,8 +61,8 @@ function photo(url, label) {
 
 function sizeError() {
   const files = Object.values(slots).flatMap(slot => slot.input.disabled ? [] : slot.files);
-  if (files.some(file => !file.size || file.size > 30 * 1024 ** 2)) return 'Wähle Bilder mit bis zu 30 MB und ohne leere Dateien.';
-  if (files.reduce((sum, file) => sum + file.size, 0) > 120 * 1024 ** 2) return 'Die Bilder dürfen zusammen höchstens 120 MB groß sein.';
+  if (files.some(file => !file.size || file.size > 30 * 1024 ** 2)) return 'Wähle Bilder mit bis zu 30 MiB und ohne leere Dateien.';
+  if (files.reduce((sum, file) => sum + file.size, 0) > 120 * 1024 ** 2) return 'Die Bilder dürfen zusammen höchstens 120 MiB groß sein.';
   return '';
 }
 
@@ -78,8 +80,8 @@ function addSlot(id, name, title, limit = 1) {
     const files = Array.from(input.files);
     input.value = '';
     if (!files.length) return;
-    if (files.some(f => !/\.(jpe?g|png|webp|heic|heif)$/i.test(f.name) && !/^image\/(jpeg|png|webp|heic|heif)$/i.test(f.type))) {
-      return notice($('error'), 'Bitte wähle nur JPG-, PNG-, WebP-, HEIC- oder HEIF-Bilder.');
+    if (files.some(f => !/\.(jpe?g|png|webp|heic|heif|avif)$/i.test(f.name) && !/^image\/(jpeg|png|webp|heic|heif|avif)$/i.test(f.type))) {
+      return notice($('error'), 'Bitte wähle nur JPEG-, PNG-, HEIC-, WebP- oder AVIF-Bilder.');
     }
     const previous = slot.files;
     slot.files = limit === 1 ? files : [...previous, ...files];
@@ -162,7 +164,7 @@ function showSeries(s) {
   let detail = 0;
   for (const f of s.fotos) {
     const label = f.seite === 'vorn' ? 'Vorderseite' : f.seite === 'hinten' ? 'Rückseite' : 'Detail ' + (++detail);
-    strip.append(photo(f.vorschau || f.url, label));
+    strip.append(photo(f.vorschau || f.url, label, f.url));
   }
   const actions = element('div', '', 'actions');
   if (open) {
@@ -186,6 +188,8 @@ function showSeries(s) {
         $('places').replaceChildren(...result.plaetze.map(p =>
           element('li', 'Reihe ' + p.reihe + ' · Fach ' + p.fach + ' · ' + p.anzahl + ' Stück')));
         notice($('importError'));
+        button.disabled = false;
+        button.focus({preventScroll:true});
         $('review').showModal();
       } catch (error) {
         notice($('loadStatus'), error instanceof SyntaxError ? 'Bitte wähle eine gültige JSON-Datei.' : error.message);
@@ -197,7 +201,7 @@ function showSeries(s) {
     };
     actions.append(file, button);
   }
-  const link = element('a', 'Originale laden (.tar.gz)', 'download');
+  const link = element('a', 'AVIF-Fotos laden (.tar.gz)', 'download');
   link.href = '/api/serien' + path + '/export';
   link.download = '';
   actions.append(link);
@@ -265,9 +269,15 @@ form.onsubmit = async event => {
     return $('back').querySelector('button').focus();
   }
   const data = new FormData(form);
-  for (const key of ['album','name','notiz','anzahl']) {
+  for (const key of ['album','name','notiz']) {
     const value = data.get(key).trim();
     if (value) data.set(key, value);
+    else data.delete(key);
+  }
+  // Das Zahlenfeld erlaubt auch Exponenten. Die API erwartet ganze Dezimalzahlen.
+  for (const key of ['blatt','anzahl']) {
+    const field = form.elements.namedItem(key);
+    if (field.value) data.set(key, String(field.valueAsNumber));
     else data.delete(key);
   }
   for (const [name, slot] of Object.entries(slots)) {
