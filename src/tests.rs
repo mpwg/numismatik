@@ -11,11 +11,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    io::{Cursor, Read},
-    net::SocketAddr,
-    sync::Arc,
-};
+use std::{io::Cursor, net::SocketAddr, sync::Arc};
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
@@ -310,7 +306,7 @@ async fn count_changes_require_an_open_series_and_the_previous_count() -> crate:
 }
 
 #[tokio::test]
-async fn typescript_sources_are_in_the_source_archive_and_compiled_for_browsers() {
+async fn only_compiled_browser_scripts_are_served() {
     let (_dir, app) = fixture();
     for path in [
         "archiv",
@@ -342,44 +338,67 @@ async fn typescript_sources_are_in_the_source_archive_and_compiled_for_browsers(
             StatusCode::NOT_FOUND,
         )
         .await;
-        assert!(
-            web::SOURCES
-                .iter()
-                .any(|(name, _)| *name == format!("public{ts}"))
-        );
-        assert!(!web::SOURCES.iter().any(|(name, _)| name.ends_with(".js")));
     }
 }
 
 #[tokio::test]
-async fn source_archive_only_contains_embedded_files() {
-    let (dir, app) = fixture();
-    let marker = uuid::Uuid::new_v4().to_string();
-    std::fs::write(dir.path().join("extra.txt"), &marker).unwrap();
-    let res = send(
-        &app,
-        request(PROXY, HOST, "/quelle.tar.gz"),
-        Body::empty(),
-        StatusCode::OK,
-    )
-    .await;
-    let gz = bytes(res).await;
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(gz.as_slice()));
-    let mut entries = archive.entries().unwrap();
-    for &(name, content) in web::SOURCES {
-        let mut entry = entries.next().unwrap().unwrap();
-        assert_eq!(
-            entry.path().unwrap().as_ref(),
-            std::path::Path::new("numismatik").join(name)
+async fn web_pages_show_package_version_and_public_repository() {
+    let (_dir, app) = fixture();
+    let repo = env!("CARGO_PKG_REPOSITORY");
+    assert!(repo.starts_with("https://github.com/"));
+    for path in [
+        "/",
+        "/index.html",
+        "/aufnahme",
+        "/aufnahme/",
+        "/aufnahme/index.html",
+    ] {
+        let res = send(
+            &app,
+            request(PROXY, HOST, path),
+            Body::empty(),
+            StatusCode::OK,
+        )
+        .await;
+        let html = String::from_utf8(bytes(res).await).unwrap();
+        assert!(!html.contains("/quelle.tar.gz"));
+        let footer = html
+            .split_once("<footer")
+            .unwrap()
+            .1
+            .split_once("</footer>")
+            .unwrap()
+            .0;
+        assert!(
+            footer.contains(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+            "{path}"
         );
-        assert!(entry.header().entry_type().is_file());
-        let mut data = vec![];
-        entry.read_to_end(&mut data).unwrap();
-        assert_eq!(data.len(), content.len());
-        assert_eq!(Sha256::digest(&data), Sha256::digest(content));
-        assert!(!data.windows(marker.len()).any(|p| p == marker.as_bytes()));
+        assert!(footer.contains(&format!("href=\"{repo}\"")), "{path}");
+        assert!(footer.contains("Quellcode auf GitHub"), "{path}");
+        assert!(
+            !footer.contains("download") && !footer.contains("{{"),
+            "{path}"
+        );
     }
-    assert!(entries.next().is_none());
+}
+
+#[tokio::test]
+async fn server_does_not_offer_source_downloads() {
+    let (_dir, app) = fixture();
+    for path in [
+        "/quelle.tar.gz",
+        "/Cargo.toml",
+        "/src/web.rs",
+        "/public/archiv.ts",
+    ] {
+        send(
+            &app,
+            request(PROXY, HOST, path),
+            Body::empty(),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
 }
 
 #[test]

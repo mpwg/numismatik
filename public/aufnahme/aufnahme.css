@@ -30,6 +30,7 @@ header a {color:inherit; text-decoration:none}
 .brand svg {color:#e1c287}
 .back {border:1px solid #ffffff65; border-radius:6px; font-size:14px; padding:10px 14px}
 .back:hover {background:#fff1}
+footer.row {flex-wrap:wrap; padding-block:18px 32px; border-top:1px solid var(--line); font-size:13px; color:var(--soft)}
 .hero {margin:34px 0 24px; align-items:end}
 .kicker {color:var(--ruby); letter-spacing:1.75px; font-size:11px; font-weight:700; text-transform:uppercase}
 h1 {font:clamp(30px,3.8vw,48px)/1.13 var(--serif); letter-spacing:-1.3px; margin-top:3px}

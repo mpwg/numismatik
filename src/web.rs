@@ -2,7 +2,7 @@
 use crate::{Error, Result, check, cli, connect, listen, photo, store};
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Request, State},
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
@@ -354,81 +354,27 @@ async fn export(State(app): State<App>, Path(id): Path<String>) -> Result<Respon
         .into_response())
 }
 
-macro_rules! files {
-    ($($name:literal),+ $(,)?)=>{&[$(($name,include_bytes!(concat!("../",$name)) as &'static [u8])),+]};
-}
-pub(crate) const SOURCES: &[(&str, &[u8])] = files!(
-    ".gitignore",
-    ".dockerignore",
-    "LICENSE",
-    "README.md",
-    "AGENTS.md",
-    "Dockerfile",
-    "compose.yaml",
-    "public/index.html",
-    "public/archiv.css",
-    "public/archiv.ts",
-    "public/werte.ts",
-    "public/dom.ts",
-    "public/katalog.ts",
-    "public/listen.ts",
-    "public/listen.css",
-    "public/suche.ts",
-    "tests/suche.test.ts",
-    "tests/werte.test.ts",
-    "public/aufnahme/index.html",
-    "public/aufnahme/aufnahme.css",
-    "public/aufnahme/aufnahme.ts",
-    "package.json",
-    "bun.lock",
-    "tsconfig.json",
-    "build.rs",
-    "renovate.json",
-    "Cargo.toml",
-    "Cargo.lock",
-    "src/cli.rs",
-    "src/listen.rs",
-    "src/main.rs",
-    "src/schema.sql",
-    "src/store.rs",
-    "src/photo.rs",
-    "src/web.rs",
-    "src/draft.rs",
-    "src/mcp.rs",
-    "src/intake.rs",
-    "numismatik/SKILL.md",
-    "numismatik/import.py",
-    "src/tests.rs"
-);
-async fn source() -> Result<Response> {
-    let body = blocking(|| {
-        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        let mut tar = tar::Builder::new(gz);
-        for &(name, content) in SOURCES {
-            let mut h = tar::Header::new_gnu();
-            h.set_mode(0o644);
-            h.set_size(content.len() as u64);
-            h.set_cksum();
-            tar.append_data(&mut h, format!("numismatik/{name}"), content)?;
-        }
-        Ok(tar.into_inner()?.finish()?)
+fn page(template: &str) -> axum::routing::MethodRouter<App> {
+    let html = Bytes::from(
+        template
+            .replace("{{version}}", env!("CARGO_PKG_VERSION"))
+            .replace("{{repository}}", env!("CARGO_PKG_REPOSITORY")),
+    );
+    get(move || {
+        let body = html.clone();
+        async move { axum::response::Html(body) }
     })
-    .await?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/gzip"),
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=numismatik.tar.gz",
-            ),
-        ],
-        body,
-    )
-        .into_response())
 }
 
 pub(crate) fn router(state: App) -> Router {
+    let catalog_page = page(include_str!("../public/index.html"));
+    let intake_page = page(include_str!("../public/aufnahme/index.html"));
     let mut routes = Router::new()
+        .route("/", catalog_page.clone())
+        .route("/index.html", catalog_page)
+        .route("/aufnahme", intake_page.clone())
+        .route("/aufnahme/", intake_page.clone())
+        .route("/aufnahme/index.html", intake_page)
         .route("/health", get(health))
         .route("/api/bestand", get(catalog))
         .route("/api/listen", get(lists).post(create_list))
@@ -455,61 +401,53 @@ pub(crate) fn router(state: App) -> Router {
         .route("/api/serien/{id}", patch(edit_count))
         .route("/api/serien/{id}/entwurf", get(read_draft).post(save_draft))
         .route("/api/serien/{id}/export", get(export))
-        .route("/api/serien/{id}/{action}", post(apply))
-        .route("/quelle.tar.gz", get(source));
-    let scripts: &[(&str, &[u8])] = &[
+        .route("/api/serien/{id}/{action}", post(apply));
+    let assets: &[(&str, &[u8])] = &[
+        ("/archiv.css", include_bytes!("../public/archiv.css")),
+        ("/listen.css", include_bytes!("../public/listen.css")),
         (
-            "public/werte.js",
+            "/aufnahme/aufnahme.css",
+            include_bytes!("../public/aufnahme/aufnahme.css"),
+        ),
+        (
+            "/werte.js",
             include_bytes!(concat!(env!("OUT_DIR"), "/werte.js")),
         ),
         (
-            "public/suche.js",
+            "/suche.js",
             include_bytes!(concat!(env!("OUT_DIR"), "/suche.js")),
         ),
         (
-            "public/dom.js",
+            "/dom.js",
             include_bytes!(concat!(env!("OUT_DIR"), "/dom.js")),
         ),
         (
-            "public/katalog.js",
+            "/katalog.js",
             include_bytes!(concat!(env!("OUT_DIR"), "/katalog.js")),
         ),
         (
-            "public/listen.js",
+            "/listen.js",
             include_bytes!(concat!(env!("OUT_DIR"), "/listen.js")),
         ),
         (
-            "public/archiv.js",
+            "/archiv.js",
             include_bytes!(concat!(env!("OUT_DIR"), "/archiv.js")),
         ),
         (
-            "public/aufnahme/aufnahme.js",
+            "/aufnahme/aufnahme.js",
             include_bytes!(concat!(env!("OUT_DIR"), "/aufnahme/aufnahme.js")),
         ),
     ];
-    for &(name, content) in SOURCES.iter().chain(scripts) {
-        let Some(path) = name.strip_prefix("public/") else {
-            continue;
-        };
+    for &(path, content) in assets {
         let mime = if path.ends_with(".css") {
-            "text/css"
-        } else if path.ends_with(".js") {
-            "text/javascript; charset=utf-8"
-        } else if path.ends_with(".html") {
-            "text/html; charset=utf-8"
+            "text/css; charset=utf-8"
         } else {
-            continue;
+            "text/javascript; charset=utf-8"
         };
-        let handler = get(move || async move { ([(header::CONTENT_TYPE, mime)], content) });
-        if path == "index.html" {
-            routes = routes.route("/", handler.clone());
-        }
-        if path == "aufnahme/index.html" {
-            routes = routes
-                .route("/aufnahme", handler.clone())
-                .route("/aufnahme/", handler.clone());
-        }
-        routes = routes.route(&format!("/{path}"), handler);
+        routes = routes.route(
+            path,
+            get(move || async move { ([(header::CONTENT_TYPE, mime)], content) }),
+        );
     }
     routes
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))

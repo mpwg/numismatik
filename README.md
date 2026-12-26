@@ -164,4 +164,4 @@ Der Server ist in Rust geschrieben. Cargo kompiliert über `build.rs` die TypeSc
 
 Immer die neueste stabile TypeScript-Version einsetzen. Vor Änderungen `bun info typescript version` prüfen, gegebenenfalls mit `bun add --dev --exact typescript@latest` aktualisieren und die Lockdatei mitführen. Als Ausgabeziel dient `ESNext`. Nach Updates in WebKit und Chromium testen.
 
-Lizenz [AGPL-3.0-or-later](LICENSE). Der laufende Dienst bietet unter `/quelle.tar.gz` den Quellcode seiner Version mit Bauanleitung und Abhängigkeitsdateien an.
+Lizenz [AGPL-3.0-or-later](LICENSE). Die Fußzeile im Katalog und in der Fotoaufnahme zeigt die laufende Programmversion und verlinkt das öffentliche GitHub-Repository. Beide Angaben stammen aus `Cargo.toml`. Der Quellcode ist auf GitHub verfügbar. Der Archivserver bietet keinen direkten Quellcode-Download an.
