@@ -1544,3 +1544,344 @@ textarea:focus-visible {
 #links summary {
   padding-block: 4px;
 }
+
+/* Bestandsübersicht und Fundorte */
+header nav {
+  gap: clamp(12px, 1.45vw, 22px);
+}
+header nav button {
+  white-space: nowrap;
+  min-height: 44px;
+}
+.find-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.find-actions button,
+.outline,
+.jahrknopf,
+#breakdown > button {
+  min-height: 44px;
+}
+.outline,
+.jahrknopf {
+  font-size: 14px;
+  background: var(--white);
+  border: 1px solid #c9bbaa;
+  color: var(--ruby);
+  padding: 7px 12px;
+  border-radius: 6px;
+}
+#series .headgroup {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+#seriesSearch {
+  width: min(100%, 360px);
+}
+#seriesCount {
+  margin: 12px 0;
+}
+.verwandt {
+  margin-top: 20px;
+}
+.verwandt h3 {
+  font: 20px/1.3 var(--serif);
+  margin-bottom: 8px;
+}
+.verwandt > .note {
+  display: block;
+}
+.bestand-gruppe {
+  background: var(--white);
+  border-block: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+.bestand-gruppe + .bestand-gruppe {
+  border-top: none;
+}
+.bestand-gruppe summary {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 48px;
+  padding: 10px 12px;
+  color: var(--ruby);
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+  scroll-margin-top: 75px;
+}
+.bestand-gruppe summary::-webkit-details-marker {
+  display: none;
+}
+.bestand-gruppe summary::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+.bestand-gruppe[open] > summary::before {
+  transform: rotate(45deg);
+}
+.bestand-zahl {
+  font-size: 13px;
+  color: var(--ink);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.bestand-gruppe[open] > summary,
+.bestand-gruppe summary:hover,
+.outline:hover,
+.jahrknopf:hover {
+  background: #f3ede3;
+}
+.jahrgaenge {
+  padding: 0 12px 6px;
+}
+.ausgabe {
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.jahrknopfe {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
+}
+.jahrknopf span {
+  color: var(--soft);
+  font-size: 13px;
+}
+.jahreslink {
+  font-weight: 600;
+  padding: 5px 3px;
+  scroll-margin-block: 75px;
+}
+.jahreslink + .jahreslink {
+  margin-left: 4px;
+}
+.fundorte .detailbar strong {
+  font: 21px/1.25 var(--serif);
+  min-width: 0;
+}
+.fundorte .detailbar button {
+  flex: none;
+}
+.fundorte-inhalt {
+  padding: clamp(12px, 3vw, 24px);
+}
+.fundorte-inhalt .space {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fundorte-inhalt h3 {
+  margin: 20px 0 10px;
+}
+.fundort-blatt {
+  padding: 14px 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.fundort-fotos {
+  position: sticky;
+  top: 76px;
+}
+.fundort-fotos figure {
+  margin: 0 0 10px;
+}
+.fundort-fotos figcaption {
+  color: var(--soft);
+  font-size: 13px;
+  margin: 6px 0;
+}
+.fundort-fotos .pin {
+  border: 2px solid #ffc559;
+  box-shadow: 0 0 0 2px #302b29a6;
+}
+.fundort-fotos .pin.aktiv {
+  border: 3px solid white;
+  box-shadow: 0 0 0 4px var(--ruby);
+  background: #fff5;
+}
+.fundort-fotos .pin:focus-visible {
+  outline-color: var(--ruby);
+  outline-offset: 6px;
+}
+.fundort-eintrag {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.fundort-eintrag > .link {
+  min-height: 44px;
+  padding: 4px;
+}
+.fundort-zeile {
+  display: grid;
+  align-items: center;
+  grid-template-columns: clamp(42px, 8vw, 60px) minmax(0, 1fr);
+  gap: 10px;
+  text-align: left;
+  padding: 8px;
+  border-radius: 6px;
+  scroll-margin-block: 92px;
+  overflow-wrap: anywhere;
+}
+.fundort-zeile .crop {
+  width: 100%;
+}
+.fundort-inhalt {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--soft);
+}
+.fundort-inhalt strong {
+  font-size: 15px;
+  color: var(--ink);
+}
+.fundort-zeile:hover,
+.fundort-zeile[aria-pressed='true'] {
+  background: #f3ede3;
+}
+.fundort-zeile[aria-pressed='true'] {
+  box-shadow: inset 3px 0 var(--ruby);
+}
+@media (max-width: 1180px) {
+  header .wrap {
+    flex-wrap: wrap;
+    padding-top: 12px;
+    gap: 10px;
+  }
+  header nav {
+    width: 100%;
+    order: 3;
+    justify-content: space-between;
+  }
+}
+@media (max-width: 810px) {
+  header nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0 6px;
+  }
+  header nav button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding: 6px 0;
+  }
+  .fundort-blatt {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fundort-fotos {
+    position: static;
+  }
+  .fundorte .detailbar {
+    padding: 10px 14px;
+  }
+  .fundorte .detailbar strong {
+    font-size: 18px;
+  }
+  #seriesSearch,
+  #q {
+    font-size: 16px;
+  }
+}
+@media (max-width: 510px) {
+  header nav {
+    grid-template-columns: auto auto auto auto;
+    gap: 0 4px;
+  }
+  header nav button {
+    overflow-wrap: normal;
+    font-size: clamp(12px, 3.35vw, 14px);
+  }
+  #num {
+    display: none;
+  }
+  #intro {
+    display: none;
+  }
+  #stats > .find-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #stats #export {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+  }
+  #stats #everywhere {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  #stats #addMatches,
+  #stats #locations {
+    grid-row: 1;
+  }
+  #stats .find-actions .link {
+    min-height: 32px;
+  }
+  .details .actions {
+    gap: 5px 12px;
+  }
+  .find-actions {
+    gap: 4px 9px;
+  }
+  .find-actions .solid,
+  .find-actions .outline {
+    padding: 8px;
+    font-size: 13px;
+    flex: 1;
+  }
+  #stats > .find-actions {
+    width: 100%;
+  }
+  #stats > .find-actions .link {
+    flex: 1 0 46%;
+    text-align: left;
+  }
+  .bestand-gruppe summary {
+    grid-template-columns: auto 1fr;
+    gap: 2px 9px;
+  }
+  .bestand-zahl {
+    grid-column: 2;
+  }
+  .fundort-zeile {
+    padding: 8px 4px;
+    gap: 8px;
+  }
+  .fundort-eintrag:has([aria-pressed='true']) .fundort-zeile {
+    padding-left: 9px;
+  }
+}
+
+.detail-ort {
+  margin: 4px 0 8px;
+  color: var(--soft);
+  font-size: 14px;
+}
+@media (max-width: 370px) {
+  header nav {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  header nav button {
+    grid-column: span 2;
+  }
+  header nav button:nth-last-child(-n + 2) {
+    grid-column: span 3;
+  }
+}

@@ -312,7 +312,15 @@ async fn count_changes_require_an_open_series_and_the_previous_count() -> crate:
 #[tokio::test]
 async fn typescript_sources_are_in_the_source_archive_and_compiled_for_browsers() {
     let (_dir, app) = fixture();
-    for path in ["archiv", "werte", "suche", "aufnahme/aufnahme"] {
+    for path in [
+        "archiv",
+        "werte",
+        "dom",
+        "katalog",
+        "listen",
+        "suche",
+        "aufnahme/aufnahme",
+    ] {
         let js = format!("/{path}.js");
         let ts = format!("/{path}.ts");
         let res = send(

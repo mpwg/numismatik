@@ -7,6 +7,7 @@
     <meta name="referrer" content="no-referrer" />
     <title>Münzarchiv</title>
     <link rel="stylesheet" href="/archiv.css" />
+    <link rel="stylesheet" href="/listen.css" />
     <script type="module" src="/archiv.js"></script>
   </head>
   <body>
@@ -30,9 +31,11 @@
         </div>
         <nav aria-label="Ansicht">
           <button data-view="compare" class="on">Vergleich</button>
+          <button data-view="series">Serien</button>
           <button data-view="all">Fotos</button>
           <button data-view="pages">Blätter</button>
           <button data-view="check">Prüfliste</button>
+          <button data-view="lists">Checklisten</button>
           <button data-view="expert">Begutachtung <span id="num">0</span></button>
           <button data-view="values">Wert &amp; Quellen</button>
         </nav>
@@ -97,11 +100,7 @@
             >
               <circle cx="10" cy="10" r="7" />
               <path d="m15 15 6 6" /></svg
-            ><input
-              id="q"
-              type="search"
-              aria-label="Suche"
-              placeholder="Jahr, Serie, Motiv, Fach oder Nummer …"
+            ><input id="q" type="search" aria-label="Suche" placeholder="5S 1960, Serie, Motiv, Fach …"
           /></label>
           <button id="filters" aria-expanded="false" class="link">Filter</button>
           <select id="box" aria-label="Album oder Schachtel">
@@ -128,8 +127,14 @@
             ><strong aria-live="polite" id="hits"></strong
             ><button id="reset" class="link" hidden>Filter löschen</button></span
           >
-          <button id="export" class="link">Treffer als CSV</button>
+          <div class="find-actions">
+            <button id="everywhere" class="link" hidden>Im ganzen Bestand suchen</button>
+            <button id="export" class="link">Treffer als CSV</button>
+            <button id="addMatches" class="outline">Zur Liste hinzufügen</button>
+            <button id="locations" class="solid">Standorte anzeigen</button>
+          </div>
         </div>
+        <div id="breakdown"></div>
         <div id="order">
           <label
             >Sortieren
@@ -158,6 +163,20 @@
         <div id="grid"></div>
         <p id="empty" hidden>Keine Münze entspricht diesen Kriterien.</p>
       </section>
+      <section id="series" hidden>
+        <div class="space headgroup">
+          <h2>Prägeserien</h2>
+          <input
+            type="search"
+            id="seriesSearch"
+            aria-label="Serien durchsuchen"
+            placeholder="Serie, Motiv oder Nennwert"
+          />
+        </div>
+        <p class="note" id="seriesCount" role="status"></p>
+        <div id="seriesResults"></div>
+      </section>
+      <section id="lists" hidden></section>
       <section id="expert" hidden>
         <div class="space headgroup">
           <h2>Auswahl zur Begutachtung</h2>

@@ -112,3 +112,30 @@ test('Jahrgang zählt nur bei Jahresfilter, unabhängig von Zeiträumen und Text
     expect(treffer(m, { ...filter, nennwert: '10 Schilling' })).toBe('nein');
   }
 });
+
+test('Suchbeispiel zählt sichere Stücke, nicht Bilder, Notizen oder unlesbare Jahre', () => {
+  const beispiel = [
+    { ...stueck, fotoVorn: 'a', fotoHinten: 'b' },
+    { ...stueck, fotoVorn: 'a', fotoHinten: 'b' },
+    { ...stueck, jahr: null, jahrStatus: 'offen' },
+    { ...stueck, jahr: 1964, beobachtung: '1960 vergleichen' },
+  ];
+  const filter = zerlegen('5S 1960').filter;
+  const ergebnis = beispiel.map((c) => treffer(merkmale(c, silber), filter));
+  expect(ergebnis).toEqual(['sicher', 'sicher', 'moeglich', 'nein']);
+  const konflikt = merkmale({ ...stueck, jahr: 1976 }, silber);
+  expect(treffer(konflikt, zerlegen('5S 1976').filter)).toBe('moeglich');
+  expect(treffer(konflikt, zerlegen('5S').filter)).toBe('sicher');
+});
+
+test('Alle Zehner umfassen beide Materialien, aber keine Groschen', () => {
+  const typen = [
+    { name: '10 Schilling', katalog: 743, material: 'Kupfernickel' },
+    { name: '10 Schilling', katalog: 1941, material: 'Silber' },
+    { name: '10 Groschen', katalog: 654 },
+  ];
+  for (const q of ['10 S', '10S', '10 Schilling']) {
+    const filter = zerlegen(q).filter;
+    expect(typen.map((t) => treffer(merkmale(stueck, t), filter))).toEqual(['sicher', 'sicher', 'nein']);
+  }
+});

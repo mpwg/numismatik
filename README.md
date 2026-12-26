@@ -21,7 +21,27 @@ docker compose up --build -d
 4. Eine Ergebnisdatei mit der echten Serienkennung aus dem Paket erstellen und unter **Entwurf bearbeiten** einlesen. Alternativ einen gemeinsamen Entwurf mit Codex bearbeiten. Die Stücke lassen sich einzeln korrigieren. Weitere Felder und neue Typen sind im JSON-Editor verfügbar. Unfertige Stände mit **Entwurf speichern** sichern und später fortsetzen. Mit **Speichern und prüfen** die Vorschau erstellen und erst nach Abgleich der Fächer übernehmen. Die Übernahme erfolgt in einer Transaktion und vergibt dauerhafte Inventarnummern. Neue Typen brauchen jeweils einen eindeutigen Schlüssel. Bestehende Typen lassen sich über ihren Schlüssel wiederverwenden.
 5. In **Vergleich** und **Prüfliste** die Funde vergleichen. Unter **Bearbeiten** lassen sich auch der Münztyp aus den erfassten Ausgaben, die Bestimmungssicherheit und der Hinweis zur Gegenansicht korrigieren. Ein abgelesenes Jahr, ein vermutetes Jahr und eine offene Angabe bleiben unterscheidbar. Katalogrichtwerte für einen Referenzzustand und belegte Wertspannen je Exemplar getrennt führen. In **Begutachtung** Fragen anpassen und den Auszug als PDF oder CSV speichern. Vor Weitergabe eigene Freitexte, Pfade in Kopfzeilen und Standortoption kontrollieren.
 
-### Jahrgänge und Wertvergleich
+## Münzen finden
+
+Im **Vergleich** und unter **Fotos** sucht `5S 1960` nach 5 Schilling mit dem erfassten Jahrgang 1960. `10S`, `10 S` und `10 Schilling` finden Zehner über mehrere Münztypen und Materialien hinweg. Zusätzliche Begriffe wie ein Motiv oder `Fach 3` grenzen die Suche ein. Eine Jahreszahl in einer Notiz oder einem Prägezeitraum zählt nicht als abgelesenes Jahr.
+
+**Ausgaben und Jahrgänge** zeigt die Treffer nach Münztyp. Ein Jahrgang öffnet die Fundorte. Bei einer gezielten Suche erscheinen mögliche Treffer gesondert, etwa ein Fünfer mit unlesbarem Jahr. **Im ganzen Bestand suchen** öffnet die Standorte ohne die aktiven Ansichts- und Albumfilter. Beim Schließen bleibt die vorherige Suche erhalten.
+
+Unter **Serien** lassen sich die erfassten Prägeserien durchsuchen und aufklappen. In den Münzdetails zeigt **Im gesamten Bestand** die Stückzahlen für Nennwert, Münztyp und Prägeserie. Die offene Münze zählt jeweils mit. Die Gruppen können sich überschneiden. Das Archiv unterscheidet mehrere Exemplare über ihre Inventarnummern. Die Jahreszahlen in den Prüfhinweisen unter **Wert & Quellen** und in den Münzdetails öffnen die Treffer für den betreffenden Münztyp.
+
+Für die Zuordnung verwendet das Archiv die Angaben zum Münztyp und die hinterlegten öffentlichen Typdaten. Ein numerischer Nennwert ohne erkennbare Währung genügt nicht. Bei unbekannter Serie oder unklarem Nennwert hilft die Suche nach Motiv, Inventarnummer oder Standort. Die Übersicht umfasst nur den erfassten Bestand.
+
+**Standorte anzeigen** gruppiert die Treffer nach Behälter und Blatt. Öffne ein Blatt und wähle eine Markierung oder eine Zeile aus, um Bild und Stück einander zuzuordnen. Nach dem Umsortieren gilt der Standort in der Zeile. Fotos zeigen die Lage zum Aufnahmezeitpunkt. Reihe und Fach werden von vorn gezählt, einschließlich leerer Fächer.
+
+### Gemeinsame Checklisten
+
+1. **Zur Liste hinzufügen** übernimmt die bestätigten Treffer aller Ergebnisseiten oder das geöffnete Stück. Wähle eine vorhandene Liste oder gib einen neuen Namen ein. Mögliche Treffer kannst du gesondert einbeziehen.
+2. Öffne **Checklisten** auf dem gewünschten Gerät. Wähle die Liste aus und hake gefundene Stücke ab. **Nur offene** blendet erledigte Einträge aus. Deaktiviere den Filter, um Haken zurückzunehmen.
+3. Auch nach einer neuen Suche bleiben die Einträge bestehen. Beim Ergänzen behält jedes Stück seinen bisherigen Haken. Dieselbe Münze kann in mehreren Listen unabhängig abgehakt werden. Das Entfernen eines Eintrags oder einer Liste verändert weder den Bestand noch die Auswahl zur Begutachtung.
+
+Alle Personen mit Archivzugang können die Listen sehen und bearbeiten. Beim Öffnen und bei der Rückkehr zum Tab lädt die Anwendung den aktuellen Stand. Bei einer zwischenzeitlichen Änderung am selben Eintrag den Stand neu laden und prüfen. Listen und Haken sind Teil der SQLite-Sicherung. Ein Haken dokumentiert keine Entnahme und keinen Verkauf.
+
+## Jahrgänge und Wertvergleich
 
 Der Filter **Prüfhinweis** zeigt unter **Zuerst ansehen** mögliche Varianten, auffällige Jahrgänge, Materialfragen und widersprüchliche Datierungen. **Bei guter Erhaltung** bündelt schwächere Hinweise, etwa auf frühe Sonderqualitäten. Auch vermutete Zuordnungen erscheinen als mögliche Treffer. **Wert & Quellen** nennt unabhängig vom einzelnen Stück alle hinterlegten Hinweise zu jedem erkannten Typ. Die Auswahl ist unvollständig. Fehlende Hinweise schließen einen Mehrwert nicht aus.
 
@@ -117,9 +137,9 @@ Vor jeder Serienübernahme entsteht automatisch eine vollständige, geprüfte Ko
 
 Die Sicherung auf ein unabhängiges Medium kopieren und regelmäßig zurückspielen. Für den Wiederanlauf den Dienst stoppen, das bisherige Datenverzeichnis erhalten und eine geprüfte Sicherung in ein neues leeres Datenvolume als `archiv.sqlite3` einspielen. Schreibrechte für den Containerbenutzer setzen. Anschließend Dienst starten und Bestand, Bilder und Integrität prüfen. Keine offene Datenbank ohne ihre WAL-Dateien kopieren.
 
-### Umstieg von Datenbankversion 3
+### Umstieg von Datenbankversion 3 oder 4
 
-Zuerst mit dem bisherigen Programm eine Online-Sicherung anlegen und auf einer separaten Kopie testen. Beim ersten Start mit der neuen Version wird die Entwurfstabelle ergänzt und die Datenbankversion auf 4 gesetzt. Für eine Rückkehr den Dienst stoppen, den neuen Bestand separat erhalten und die vorherige Sicherung mit dem bisherigen Programm aus einem leeren Datenverzeichnis starten.
+Zuerst mit dem bisherigen Programm eine Online-Sicherung anlegen und auf einer separaten Kopie testen. Beim ersten Öffnen mit der neuen Version sichert das Archiv den bisherigen Stand automatisch in einer geprüften Datei neben der Datenbank. Dafür muss Platz für eine vollständige Kopie vorhanden sein. Das Archiv ergänzt die Tabellen für Checklisten und bei Version 3 auch die Entwurfstabelle. Nach erfolgreicher Umstellung gilt Datenbankversion 5. Für eine Rückkehr den Dienst stoppen, den neuen Bestand separat erhalten und die vorherige Sicherung mit dem bisherigen Programm aus einem leeren Datenverzeichnis starten.
 
 ### Umstieg von Datenbankversion 1 oder 2
 

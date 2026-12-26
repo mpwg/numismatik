@@ -10,6 +10,7 @@ export interface Merkmale {
   typSicher: boolean;
   jahr: number | null;
   jahrStatus: string;
+  jahrKonflikt: boolean;
 }
 
 export interface Suchfilter {
@@ -66,6 +67,9 @@ function nennwertVon(c: Stueck, t?: Ausgabe) {
 export function merkmale(c: Stueck, t: Ausgabe | undefined): Merkmale {
   const { nennwert, widerspruch } = nennwertVon(c, t);
   const serie = seriesName(t);
+  const typ = seriesFor(t?.katalog);
+  const jahrKonflikt =
+    !!typ && c.jahr != null && (c.jahr < typ.first || c.jahr > typ.last || !!typ.gaps?.includes(c.jahr));
   const legierungOffen =
     /legierung offen/i.test(t?.name ?? '') ||
     /^(offen|legierung offen|silber oder kupfernickel)$/i.test(t?.material?.trim() ?? '');
@@ -78,6 +82,7 @@ export function merkmale(c: Stueck, t: Ausgabe | undefined): Merkmale {
     typSicher: c.typSicher,
     jahr: c.jahr,
     jahrStatus: c.jahrStatus,
+    jahrKonflikt,
   };
 }
 
@@ -116,7 +121,7 @@ export function treffer(m: Merkmale, filter: Suchfilter): 'sicher' | 'moeglich' 
   }
   if (filter.jahr != null) {
     if (m.jahr != null && m.jahr !== filter.jahr) return 'nein';
-    if (m.jahr == null || m.jahrStatus !== 'abgelesen') sicher = false;
+    if (m.jahr == null || m.jahrStatus !== 'abgelesen' || m.jahrKonflikt) sicher = false;
   }
   return sicher ? 'sicher' : 'moeglich';
 }

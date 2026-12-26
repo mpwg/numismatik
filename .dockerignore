@@ -43,3 +43,7 @@
 !src/listen.rs
 !public/suche.ts
 !tests/suche.test.ts
+!public/dom.ts
+!public/katalog.ts
+!public/listen.ts
+!public/listen.css
