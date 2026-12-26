@@ -370,14 +370,19 @@ pub fn collection(db: &Connection) -> Result<Value> {
     let mut out = json!({});
     out["alben"] = boxes(db)?;
     out["muenzen"] = Value::Array(coins(db, None)?);
+    out["ausgaben"] = issues(db)?;
+    out["fotos"] = by_id(photo_rows(db, None, true)?)?;
+    Ok(out)
+}
+
+pub fn issues(db: &Connection) -> Result<Value> {
     let mut types = db.prepare("SELECT id,details FROM types")?;
     let mut rows = types.query([])?;
-    out["ausgaben"] = json!({});
+    let mut out = json!({});
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
-        out["ausgaben"][id] = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        out[id] = serde_json::from_str(&row.get::<_, String>(1)?)?;
     }
-    out["fotos"] = by_id(photo_rows(db, None, true)?)?;
     Ok(out)
 }
 
@@ -549,6 +554,10 @@ fn type_details(raw: &Value) -> Result<Value> {
         "grund",
     ] {
         details[k] = Value::from(text(raw, k, "", 2000, k == "name")?);
+    }
+    let series = text(raw, "praegeserie", "", 200, false)?;
+    if !series.is_empty() {
+        details["praegeserie"] = series.into();
     }
     if !raw["katalog"].is_null() {
         integer(&raw["katalog"], 10_000_000_000)?;
@@ -796,6 +805,21 @@ mod tests {
             "muenzen":[{"typ":"T","reihe":2,"fach":4,"vorn":[24,80.5,31,-20]}]
         });
         Ok((db, uid, data))
+    }
+
+    #[test]
+    fn optional_series_preserves_old_type_definitions() -> Result<()> {
+        let (db, _, data) = fixture()?;
+        add_types(&db, &data["ausgaben"])?;
+        let mut types = data["ausgaben"].clone();
+        types["T"]["praegeserie"] = json!(" ");
+        add_types(&db, &types)?;
+        assert!(issues(&db)?["T"].get("praegeserie").is_none());
+        for invalid in [json!(123), json!("a".repeat(201))] {
+            types["T"]["praegeserie"] = invalid;
+            assert!(type_details(&types["T"]).is_err());
+        }
+        Ok(())
     }
 
     #[test]

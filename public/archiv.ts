@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { amount, asOf, assess, bankUrl, fxUrl, perPiece, seriesFor } from './werte.js';
+import {
+  amount,
+  asOf,
+  assess,
+  bankUrl,
+  fxUrl,
+  type Issue,
+  perPiece,
+  seriesFor,
+  seriesInfo,
+  seriesLine,
+} from './werte.js';
 
 const priorities = ['Potenziell wertvoll', 'Interessant', 'Offen', 'Keine Besonderheit'] as const;
 const yearStates = ['abgelesen', 'vermutet', 'offen'] as const;
@@ -53,7 +64,7 @@ interface Album {
   einband: string | null;
 }
 
-interface CoinType {
+interface CoinType extends Issue {
   name: string;
   motiv: string;
   material: string;
@@ -211,6 +222,7 @@ const normalize = (value: string) =>
 
 function remember(c: Coin) {
   const t = types.get(c.typ);
+  const issue = seriesInfo(t, c.typSicher);
   book.set(c.id, c);
   searchText.set(
     c.id,
@@ -222,6 +234,8 @@ function remember(c: Coin) {
         locationText(c),
         title(c),
         year(c),
+        issue.text,
+        ...issue.links.map(({ id }) => (id ? 'Numista #' + id + ' ' + id : 'Numista')),
         t?.motiv,
         t?.material,
         c.erhaltung,
@@ -238,9 +252,7 @@ function remember(c: Coin) {
   );
 }
 
-function reference(type: Partial<CoinType> | undefined) {
-  return type && /^\d+$/.test(String(type.katalog)) ? 'https://de.numista.com/' + type.katalog : '';
-}
+const coinSeries = (c: Coin) => seriesLine(types.get(c.typ), c.typSicher);
 
 function source(value: string, caption = value) {
   try {
@@ -376,12 +388,17 @@ function row(c: Coin) {
     { class: 'line' },
     picker(c),
     pictureButton(c),
-    button(
-      'entry',
-      ref,
-      span('id', c.id),
-      node('strong', {}, label(c)),
-      span('place', [c.land, locationText(c)].filter(Boolean).join(' · ')),
+    node(
+      'div',
+      { class: 'entry' },
+      button(
+        '',
+        ref,
+        span('id', c.id),
+        node('strong', {}, label(c)),
+        span('place', [c.land, locationText(c)].filter(Boolean).join(' · ')),
+      ),
+      coinSeries(c),
     ),
     button(
       'observ',
@@ -419,6 +436,7 @@ function card(c: Coin) {
       span('cond', c.erhaltung),
       span('badges', rating(c), span('arrow', 'Details ↗')),
     ),
+    coinSeries(c),
     picker(c),
   );
 }
@@ -650,6 +668,17 @@ function renderSheet(i: number) {
       }),
   );
   results = [...coins].sort(seat);
+  if (results.length) {
+    $('album').append(
+      node(
+        'ul',
+        { class: 'sheet-index' },
+        results.map((c) =>
+          node('li', {}, button('link', { 'data-id': c.id }, c.id + ' · ' + label(c)), coinSeries(c)),
+        ),
+      ),
+    );
+  }
 }
 
 function route(target: View) {
@@ -782,7 +811,7 @@ function showMap(c: Coin, side: Side) {
 
 function seriesNotes(t: CoinType, summary: string) {
   const type = seriesFor(t.katalog);
-  if (!type) return node('p', {}, source(reference(t), t.name), ' · Keine Jahrgangshinweise hinterlegt.');
+  if (!type) return null;
   return node(
     'details',
     { class: 'series' },
@@ -795,8 +824,7 @@ function seriesNotes(t: CoinType, summary: string) {
         node('li', {}, node('strong', {}, r.years.join(', ') + ' · ' + r.title + '. '), r.detail),
       ),
     ),
-    source(reference(t), 'Numista #' + t.katalog),
-    ' · ' + asOf,
+    'Stand ' + asOf,
     type.quote && node('p', {}, source(type.quote.url, 'Ankaufskonditionen'), ' · ' + type.quote.terms),
   );
 }
@@ -863,7 +891,6 @@ function valuePanel(c: Coin) {
       node('p', {}, 'Numista · ' + asOf, ' · ', source(fxUrl, 'Wechselkurs')),
     estimate != null && node('p', {}, 'Vergleich für „sehr schön“, keine Einzelbewertung.'),
   );
-  if (t && reference(t)) add('Typvergleich', source(reference(t), 'Numista #' + t.katalog));
   return node(
     'section',
     { class: 'values' },
@@ -922,6 +949,7 @@ function details(c: Coin) {
     { class: 'details' },
     node('div', { class: 'kicker' }, [c.land, albumText(c.album)].filter(Boolean).join(' · ')),
     node('h2', { id: 'name' }, label(c)),
+    coinSeries(c),
     rating(c),
     node('div', { class: 'actions' }, picker(c), button('solid', { id: 'edit' }, 'Bearbeiten')),
     valuePanel(c),
@@ -1021,9 +1049,15 @@ function edit(c: Coin) {
   certainty.add(new Option('Unsicher', 'false'));
   certainty.add(new Option('Bestätigt', 'true'));
   certainty.value = String(c.typSicher);
+  const preview = node('div', { class: 'wide', 'aria-live': 'polite' }, coinSeries(c));
+  form.append(preview);
+  const updatePreview = () =>
+    preview.replaceChildren(seriesLine(types.get(type.value), certainty.value === 'true'));
   type.onchange = () => {
     certainty.value = 'false';
+    updatePreview();
   };
+  certainty.onchange = updatePreview;
   field('land', 'Land');
   field('paarung', 'Zuordnung der Gegenansicht').required = true;
   field('einschaetzung', 'Einschätzung', priorities);
@@ -1172,6 +1206,7 @@ function renderList(slice: Coin[]) {
           { class: 'report' },
           span('id', c.id),
           node('h3', {}, label(c)),
+          coinSeries(c),
           $('includePlace').checked && span('place', locationText(c)),
           node('p', {}, c.beobachtung),
           node('label', {}, 'Frage zur Begutachtung', input),
@@ -1243,6 +1278,7 @@ async function printList() {
             { class: 'report' },
             span('id', [c.id, c.land].filter(Boolean).join(' · ')),
             node('h3', {}, label(c)),
+            coinSeries(c),
             include && span('place', locationText(c)),
             node('p', {}, [c.erhaltung, c.beobachtung].filter(Boolean).join(' · ')),
             node('p', { class: 'printq' }, question(c)),
@@ -1296,6 +1332,9 @@ async function download(expert: boolean) {
           'Nummer',
           'Land',
           'Münze',
+          'Serie',
+          'Numista',
+          'Numista Alternative',
           'Jahr',
           'Jahrstatus',
           'Prägestätte',
@@ -1334,7 +1373,9 @@ async function download(expert: boolean) {
           'Metallankauf (Beispiel oder Schwelle)',
           'Metallquelle',
           'Recherche vom',
+          'Serie',
           'Typquelle',
+          'Numista Alternative',
           'Katalog ss EUR',
           'Von EUR',
           'Bis EUR',
@@ -1348,12 +1389,15 @@ async function download(expert: boolean) {
   for (const c of items) {
     const t = types.get(c.typ);
     const info = valuation(c);
+    const issue = seriesInfo(t, c.typSicher);
+    const references = [issue.text, issue.links[0].url, issue.links[1]?.url];
     rows.push(
       expert
         ? [
             c.id,
             c.land,
             title(c),
+            ...references,
             c.jahr,
             c.jahrStatus,
             c.praegestaette,
@@ -1390,7 +1434,7 @@ async function download(expert: boolean) {
             info?.metal,
             info?.type.quote?.url,
             info && asOf,
-            reference(t),
+            ...references,
             guidePrice(c)?.toFixed(2).replace('.', ','),
             c.wertMin?.toFixed(2).replace('.', ','),
             c.wertMax?.toFixed(2).replace('.', ','),
@@ -1544,8 +1588,19 @@ async function initialize() {
   for (const value of priorities) $('rating').add(new Option(value, value));
   for (const key of albums.keys()) $('box').add(new Option(albumText(key), key));
   for (const [id, t] of types) $('typ').add(new Option(t.name, id));
-  const linked = [...types.values()].filter((t) => reference(t));
-  $('links').replaceChildren(...linked.map((t) => seriesNotes(t, t.name + ' · ' + t.material)));
+  $('links').replaceChildren(
+    ...[...types.values()]
+      .sort((a, b) => byName(a.name, b.name))
+      .map((t) =>
+        node(
+          'article',
+          {},
+          node('strong', {}, [t.name, t.material].filter(Boolean).join(' · ')),
+          seriesLine(t),
+          seriesNotes(t, 'Jahrgänge und Varianten'),
+        ),
+      ),
+  );
   $('valueSources').replaceChildren(
     'Stand ' + asOf + ' · ',
     source(bankUrl, 'OeNB'),
@@ -1553,7 +1608,6 @@ async function initialize() {
     source(fxUrl, 'EZB-Kurs vom 23.12.2026'),
     ' (11,2235 SEK je Euro). Eigene Katalogdaten haben Vorrang.',
   );
-  if (!linked.length) text('links', 'Noch keine Typquellen hinterlegt.');
   groupPhotos();
   fillSheets();
   events();

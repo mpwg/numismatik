@@ -156,9 +156,15 @@ async fn edit_count(
     .await
 }
 async fn read_draft(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
-    app.transaction(false, move |db| crate::draft::read(db, &id))
-        .await
-        .map(Json)
+    app.transaction(false, move |db| {
+        let mut data = crate::draft::read(db, &id)?;
+        if data["serie"]["status"] == "offen" {
+            data["ausgaben"] = store::issues(db)?;
+        }
+        Ok(data)
+    })
+    .await
+    .map(Json)
 }
 async fn save_draft(
     State(app): State<App>,

@@ -846,7 +846,6 @@ input[type='checkbox'] {
 .pair .crop {
   width: 47%;
 }
-.entry,
 .observ {
   display: block;
   align-self: stretch;
@@ -1181,6 +1180,7 @@ dialog,
   color: #62584f;
 }
 .card .info {
+  padding-bottom: 8px;
   text-align: left;
 }
 .card .picker {
@@ -1492,4 +1492,55 @@ textarea:focus-visible {
     align-items: center;
     width: 100%;
   }
+}
+
+.issue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  color: var(--soft);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.issue a {
+  text-wrap: balance;
+  max-width: 100%;
+  min-height: 24px;
+}
+.entry {
+  align-self: center;
+  min-width: 0;
+}
+.entry button {
+  width: 100%;
+}
+.card .issue {
+  padding: 0 17px 10px;
+}
+.details .issue {
+  margin-bottom: 8px;
+  font-size: 15px;
+}
+.sheet-index {
+  grid-column: 1 / -1;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.sheet-index li,
+#links article {
+  border-top: 1px solid var(--line);
+  padding-block: 10px;
+}
+.sheet-index button {
+  text-align: left;
+  min-height: 24px;
+}
+#links .series {
+  border: none;
+  padding: 0;
+}
+#links summary {
+  padding-block: 4px;
 }

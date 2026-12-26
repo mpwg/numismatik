@@ -25,7 +25,11 @@ docker compose up --build -d
 
 Der Filter **Prüfhinweis** zeigt unter **Zuerst ansehen** mögliche Varianten, auffällige Jahrgänge, Materialfragen und widersprüchliche Datierungen. **Bei guter Erhaltung** bündelt schwächere Hinweise, etwa auf frühe Sonderqualitäten. Auch vermutete Zuordnungen erscheinen als mögliche Treffer. **Wert & Quellen** nennt unabhängig vom einzelnen Stück alle hinterlegten Hinweise zu jedem erkannten Typ. Die Auswahl ist unvollständig. Fehlende Hinweise schließen einen Mehrwert nicht aus.
 
-Die Zuordnung verwendet die öffentliche Numista-Nummer im numerischen Feld `katalog`. Unterstützt werden österreichische Groschen und Schilling der zweiten Republik einschließlich der silbernen Fünfer und Zehner. Quellen, Stichtag und ausgewählte Referenzwerte stehen in [werte.ts](public/werte.ts). Die Auswertung läuft lokal im Browser. Es werden keine Preise automatisch aktualisiert und keine Bestandsdaten an Händler übertragen.
+Die Serienzeile zeigt die Prägeserie des Münztyps und verlinkt [Numista](https://de.numista.com/). Jahresbereiche beziehen sich auf die Jahrgänge des Typs und können Lücken enthalten. Bei einer unsicheren Zuordnung steht „Mögliche Serie“. Vergleichslinks bei offener Legierung haben keinen Einfluss auf die Bewertung. Fehlt eine passende Typnummer, führt der Link zur deutschen Startseite. Die Links enthalten keine Suchbegriffe aus dem Archiv.
+
+Für neue Ausgaben unter `ausgaben` die belegte Prägeserie optional als `praegeserie` (bis 200 Zeichen) und die Numista-Nummer als `katalog` angeben. Ohne eigene Serienangabe verwendet die Anwendung die hinterlegten öffentlichen Typdaten oder zeigt das Motiv zur weiteren Bestimmung. Das Feld `serie` der Ergebnisdatei bezeichnet weiterhin die Fotoaufnahme.
+
+Die Zuordnung der Wertangaben verwendet die öffentliche Numista-Nummer im numerischen Feld `katalog`. Unterstützt werden österreichische Groschen und Schilling der zweiten Republik einschließlich der silbernen Fünfer und Zehner. Quellen, Stichtag und ausgewählte Referenzwerte stehen in [werte.ts](public/werte.ts). Die Auswertung läuft lokal im Browser. Es werden keine Preise automatisch aktualisiert und keine Bestandsdaten an Händler übertragen.
 
 Die Details trennen den rechnerischen OeNB-Anteil, ein bedingtes Ankaufsbeispiel oder die Schwelle zum Umtausch und den Sammlerwert. Im Rechner gilt der eingegebene Preis je Kilogramm der gesamten Legierung. Die Eingabe gilt nur für die aktuelle Detailansicht. Eine Katalogangabe für „sehr schön“ setzt sichere Typ- und Jahresangaben voraus. Vorhandene Jahrgangspreise unter `vergleich` gehen ergänzenden Richtwerten vor. Die eigene belegte Spanne hat beim Sortieren weiterhin Vorrang.
 
@@ -40,6 +44,7 @@ Die folgenden Angaben sind frei erfunden. Koordinaten beziehen sich auf die ausg
     "Muster": {
       "name": "1 Musterstück",
       "motiv": "Stern",
+      "praegeserie": "Sternserie 2000–2010",
       "material": "offen",
       "grund": "Motiv und Nennwert sichtbar."
     }

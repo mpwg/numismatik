@@ -157,3 +157,5 @@ html:has(dialog:modal) {overflow:hidden}
 .coords {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px}
 #draft .coords label {margin:0; font-size:13px}
 @media (max-width:480px) {.coords {grid-template-columns:repeat(2,minmax(0,1fr))}}
+.issue {display:flex; flex-wrap:wrap; align-items:baseline; column-gap:10px; overflow-wrap:anywhere}
+.issue a { min-height:24px; max-width:100%}

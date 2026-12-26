@@ -292,6 +292,94 @@ export function seriesFor(id?: number | null) {
   return id ? series.get(id) : undefined;
 }
 
+export interface Issue {
+  name?: string;
+  motiv?: string;
+  praegeserie?: string;
+  katalog?: number | null;
+}
+
+// Öffentliche Typdaten nach https://de.numista.com/<Nummer>.
+// Die Jahrgänge beziehen sich auf den Typ, nicht auf jedes einzelne Stück.
+const historical = new Map<number, string>([
+  [4962, 'Österreichischer Gulden · 1868–1872'],
+  [7003, 'Österreichische Krone · 1912–1916'],
+  [9781, 'Erster Schilling · 1924–1926'],
+  [6223, 'Erster Schilling · 1925–1932'],
+  [1944, 'Erster Schilling · 1925–1938'],
+  [10087, 'Erster Schilling · 1934–1935'],
+  [739, 'Zweiter Schilling · 1946–1957'],
+  [2586, 'Reichsmark · Zink · 1940–1945'],
+  [1917, 'Reichsmark · Zink · 1940–1944'],
+  [1929, 'Reichsmark · Zink · 1940–1945'],
+]);
+
+function years(id: number) {
+  const series = seriesFor(id);
+  if (!series) return '';
+  return series.first === series.last ? String(series.first) : series.first + '–' + series.last;
+}
+
+function description(t: Issue | undefined, id: number | null) {
+  if (typeof t?.praegeserie === 'string' && t.praegeserie.trim()) return t.praegeserie.trim();
+  if (!id) return undefined;
+  const range = years(id);
+  return range ? 'Zweiter Schilling · ' + range : historical.get(id);
+}
+
+const numista = 'https://de.numista.com/';
+const link = (id: number, metal?: string) => ({
+  id,
+  url: numista + id,
+  label: 'Numista #' + id + (metal ? ' · ' + metal + ' ' + years(id) : ''),
+});
+
+export function seriesInfo(t?: Issue, confirmed = true) {
+  const n = t?.katalog;
+  const id = typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 10_000_000_000 ? n : null;
+  const name = description(t, id);
+  const links = id ? [link(id)] : [{ id: null, url: numista, label: 'Numista' }];
+  if (name) return { text: (confirmed ? 'Serie' : 'Mögliche Serie') + ' · ' + name, links };
+
+  // Nur Vergleichstypen, nie als Bestimmung oder zur Wertberechnung verwenden.
+  const title = typeof t?.name === 'string' ? t.name : '';
+  const motif = typeof t?.motiv === 'string' ? t.motiv.trim() : '';
+  if (!id) {
+    const five = /^5\s+Schilling\b/i.test(title) && /Lipizzaner/i.test(motif);
+    const ten = /^10\s+Schilling\b/i.test(title) && /Goldhaube/i.test(motif);
+    if (five || ten) {
+      return {
+        text: 'Mögliche Serie · Zweiter Schilling · Legierung offen',
+        links: [link(five ? 741 : 1941, 'Silber'), link(five ? 742 : 743, 'Kupfernickel')],
+      };
+    }
+    if (/Franz Joseph I\b/i.test(title)) {
+      if (/^1\s+Gulden\b/i.test(title)) return { text: 'Mögliche Serie · Österreichischer Gulden', links };
+      if (/^1\s+Forint\b/i.test(title)) return { text: 'Mögliche Serie · Ungarischer Gulden', links };
+      if (/^1\s+Korona\b/i.test(title)) return { text: 'Mögliche Serie · Ungarische Krone', links };
+    }
+  }
+  return { text: motif ? 'Serie offen · ' + motif : 'Serie offen · Münztyp prüfen', links };
+}
+
+export function seriesLine(t?: Issue, confirmed = true) {
+  const info = seriesInfo(t, confirmed);
+  const line = document.createElement('div');
+  line.className = 'issue';
+  const text = document.createElement('span');
+  text.textContent = info.text;
+  line.append(text);
+  for (const { url, label } of info.links) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.textContent = label;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    line.append(a);
+  }
+  return line;
+}
+
 export function perPiece(grams: number, rate: number) {
   return (grams / 1000) * rate;
 }

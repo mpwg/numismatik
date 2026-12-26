@@ -159,7 +159,7 @@ async fn write_boundary_upload_and_preview_rollback() {
         assert_eq!(&bytes(image).await[4..12], b"ftypavif");
     }
     let result = json!({
-        "serie":id,"ausgaben":{"TEST":{"name":"Mustermünze"}},
+        "serie":id,"ausgaben":{"TEST":{"name":"Mustermünze","praegeserie":"Sternserie","katalog":123}},
         "muenzen":[{"reihe":1,"fach":1,"typ":"TEST","vorn":[32,32,40,0]}]
     });
     let post_action = |action: &str| {
@@ -201,6 +201,7 @@ async fn write_boundary_upload_and_preview_rollback() {
         .await,
     )
     .await;
+    assert_eq!(read["ausgaben"], json!({}));
     assert_eq!(read["ergebnis"], result);
     assert_eq!(read["notiz"], "Test");
     let mut args = json!({"serie":id,"version":1});
@@ -234,6 +235,8 @@ async fn write_boundary_upload_and_preview_rollback() {
         assert_eq!(data["muenzen"].as_array().unwrap().len(), count);
         assert_eq!(data["ausgaben"].as_object().unwrap().len(), count);
         if count > 0 {
+            assert_eq!(data["ausgaben"]["TEST"]["praegeserie"], "Sternserie");
+            assert_eq!(data["ausgaben"]["TEST"]["katalog"], 123);
             assert_eq!(reply["nummern"], json!([data["muenzen"][0]["id"]]));
         }
     }

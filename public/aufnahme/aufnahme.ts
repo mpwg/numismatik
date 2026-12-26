@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { type Issue, seriesLine } from '../werte.js';
+
 type Side = 'vorn' | 'hinten' | 'detail';
 type Mode = 'umblättern' | 'wenden' | 'einseitig';
 
@@ -25,11 +27,12 @@ interface Series {
 interface DraftResult {
   serie: string;
   muenzen: Record<string, unknown>[];
-  ausgaben?: Record<string, {name?: string}>;
+  ausgaben?: Record<string, Issue>;
 }
 interface Place { reihe: number; fach: number; lage: string; id: string }
 
 interface Draft {
+  ausgaben?: Record<string, Issue>;
   vorhanden?: Place[];
   serie: Series;
   version: number;
@@ -560,6 +563,13 @@ function editDraft(data: Draft, path: string, strip: HTMLElement) {
     panel.replaceChildren();
     const coin = result.muenzen[select.selectedIndex];
     if (!coin) return;
+    const preview = element('div', '', 'wide muted');
+    preview.setAttribute('aria-live', 'polite');
+    function updateSeries() {
+      const key = String(coin.typ ?? '');
+      const type = result.ausgaben?.[key] ?? data.ausgaben?.[key];
+      preview.replaceChildren(seriesLine(type, coin.typSicher === true));
+    }
     function field(key: string, title: string, kind = 'text', wide = false) {
       const label = element('label', title, wide ? 'wide' : '');
       const input = element('input', '');
@@ -573,6 +583,7 @@ function editDraft(data: Draft, path: string, strip: HTMLElement) {
           else delete coin[key];
         } else if (input.value) coin[key] = input.value;
         else delete coin[key];
+        if (key === 'typ') updateSeries();
         changed();
         updateRaw();
       };
@@ -583,6 +594,8 @@ function editDraft(data: Draft, path: string, strip: HTMLElement) {
     field('fach', 'Fach', 'number');
     field('lage', 'Lage im Fach');
     field('typ', 'Typkennung');
+    updateSeries();
+    panel.append(preview);
     field('jahr', 'Jahr', 'number');
     const label = element('label', 'Jahrstatus');
     const status = element('select', '');

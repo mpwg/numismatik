@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from 'bun:test';
-import { assess, perPiece } from '../public/werte';
+import { assess, perPiece, seriesInfo } from '../public/werte';
 
 const known = { land: 'Österreich', jahr: 1968, typSicher: true, jahrStatus: 'abgelesen' };
 
@@ -43,4 +43,37 @@ test('kleine Beträge bleiben sichtbar, Preise beziehen sich auf das Bruttogewic
   expect(assess({ ...known, jahr: 1947 }, 746)?.bank).toContain('0,00073');
   expect(perPiece(0.9, 0.3)).toBeCloseTo(0.00027, 8);
   expect(perPiece(4.8, 0)).toBe(0);
+});
+
+test('Prägeserie und Typquelle sind unabhängig von der Bewertung', () => {
+  expect(seriesInfo({ katalog: 742 }).text).toContain('1968–2001');
+  expect(seriesInfo({ katalog: 746 }).text).toEndWith('1947');
+  const historic = seriesInfo({ katalog: 6223 }, false);
+  expect(historic.text).toBe('Mögliche Serie · Erster Schilling · 1925–1932');
+  expect(historic.links[0].url).toBe('https://de.numista.com/6223');
+  expect(assess(known, 6223)).toBeNull();
+  expect(seriesInfo({ praegeserie: 'Sternserie', katalog: 6223 }).text).toBe('Serie · Sternserie');
+  expect(seriesInfo({ katalog: 999999 }).links[0].url).toBe('https://de.numista.com/999999');
+});
+
+test('Offene Serien liefern einen Hinweis und übertragen keine Freitexte an Numista', () => {
+  expect(seriesInfo().text).toContain('Serie offen');
+  for (const katalog of [null, 0, -1, 0.1, Infinity, 10_000_000_001]) {
+    const info = seriesInfo({ katalog, motiv: 'Stern & Sonne' });
+    expect(info.text).toContain('Stern & Sonne');
+    expect(info.links.map((l) => l.url)).toEqual(['https://de.numista.com/']);
+  }
+});
+
+test('Vergleichslinks für Schillingvarianten erfordern passendes Motiv und Nominal', () => {
+  const five = { name: '5 Schilling', motiv: 'Lipizzaner' };
+  const ten = { name: '10 Schilling', motiv: 'Goldhaube' };
+  const urls = (type: typeof five) => seriesInfo(type).links.map((l) => l.url);
+  expect(urls(five)).toEqual(['https://de.numista.com/741', 'https://de.numista.com/742']);
+  expect(urls(ten)).toEqual(['https://de.numista.com/1941', 'https://de.numista.com/743']);
+  expect(urls({ ...ten, motiv: five.motiv })).toEqual(['https://de.numista.com/']);
+  expect(seriesInfo({ ...five, katalog: 741 }).links).toHaveLength(1);
+  expect(seriesInfo(five).text).toContain('Mögliche Serie');
+  expect(seriesInfo(five).links[0].label).toContain('Silber 1960–1968');
+  expect(seriesInfo(ten).links[1].label).toContain('Kupfernickel 1974–2001');
 });
