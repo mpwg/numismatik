@@ -52,3 +52,15 @@
 !.github/workflows/container.yml
 !src/access.rs
 !src/orte.rs
+!src/operations.rs
+!src/reports.rs
+!public/navigation.ts
+!public/export.ts
+!public/aufnahme/zuordnung.ts
+!public/auswertung.ts
+!tests/navigation.test.ts
+!tests/aufnahme.test.ts
+!public/orte.html
+!public/orte.css
+!public/orte.ts
+!tests/container.py

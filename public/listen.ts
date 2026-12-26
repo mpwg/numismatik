@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { button, node } from './dom.js';
+import { address } from './navigation.js';
 
 type Eintrag = { id: string; muenze: string; gefunden: boolean; version: number };
 type Liste = { id: string; name: string; version: number; eintraege: Eintrag[] };
 type Hooks = {
+  schreiben: () => boolean;
+  angezeigt: (name: string, ids: string[]) => void;
   aktualisieren: () => Promise<void>;
   zeile: (id: string) => HTMLElement;
   sortieren: (a: string, b: string) => number;
@@ -42,7 +45,7 @@ function optionen(listen: Liste[]) {
 class Konflikt extends Error {}
 
 async function api<T>(pfad = '', method = 'GET', daten?: object): Promise<T> {
-  const antwort = await fetch('/api/listen' + pfad, {
+  const antwort = await fetch('/api/v1/checklisten' + pfad, {
     method,
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json', 'X-Numismatik': '1' },
@@ -72,7 +75,10 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
   let stand = 0;
   let schreibt = 0;
   let nachladen = false;
+  let geladen = false;
 
+  const uebersicht = node('ul', { class: 'listen-links' });
+  const zurueck = node('a', { href: '/checklisten' }, 'Alle Checklisten');
   const titel = node('h2', {}, 'Checklisten');
   const neu = knopf('Neue Liste', () => bearbeiten(), 'solid');
   const auswahlfeld = node('select', {});
@@ -95,7 +101,17 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
   const fehler = node('div', { class: 'check', role: 'alert' });
   fehler.hidden = werkzeuge.hidden = status.hidden = true;
   root.classList.add('checklisten');
-  root.append(node('div', { class: 'space' }, titel, neu), werkzeuge, status, fehler, hinweis, zeilen);
+  neu.hidden = zurueck.hidden = true;
+  root.append(
+    zurueck,
+    node('div', { class: 'space' }, titel, neu),
+    uebersicht,
+    werkzeuge,
+    status,
+    fehler,
+    hinweis,
+    zeilen,
+  );
 
   function aktuell() {
     return listen.find((l) => l.id === auswahl);
@@ -107,14 +123,26 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
     box.setAttribute('aria-label', 'Gefunden · ' + id);
     const weg = button('link', { 'aria-label': 'Entfernen · ' + id }, 'Entfernen');
     const zeile = node('div', { class: 'listen-eintrag' }, label, hooks.zeile(id), weg);
-    return { zeile, box, weg };
+    if (!hooks.schreiben()) {
+      label.replaceChildren();
+      weg.remove();
+    }
+    return { zeile, label, box, weg };
   }
 
   const reihen = new Map<string, ReturnType<typeof eintrag>>();
 
   function anzeigen(bestand = false) {
     const liste = aktuell();
-    titel.textContent = liste?.name ?? 'Checklisten';
+    titel.textContent = liste?.name ?? (auswahl ? 'Checkliste nicht gefunden' : 'Checklisten');
+    zurueck.hidden = !auswahl;
+    neu.hidden = aendern.hidden = loeschen.hidden = !hooks.schreiben();
+    uebersicht.hidden = !!auswahl;
+    uebersicht.replaceChildren(
+      ...optionen(listen).map((option) =>
+        node('li', {}, node('a', { href: address('lists', {}, 0, option.value) }, option.text)),
+      ),
+    );
     listenName.textContent = liste?.name ?? '';
     werkzeuge.hidden = !liste;
     auswahlfeld.replaceChildren(...optionen(listen));
@@ -129,14 +157,21 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
     fortschritt.value = gefunden;
     hinweis.hidden = alle.length > 0 && (!nurOffen.checked || gefunden < alle.length);
     hinweis.textContent = !alle.length
-      ? 'Füge Münzen aus den Suchergebnissen oder der Detailansicht hinzu.'
+      ? hooks.schreiben()
+        ? 'Füge Münzen aus den Suchergebnissen oder der Detailansicht hinzu.'
+        : 'Diese Liste enthält noch keine Münzen.'
       : 'Alle Münzen gefunden. Deaktiviere „Nur offene“, um die Einträge zu sehen.';
+
+    if (!liste) {
+      hinweis.hidden = !!auswahl || listen.length > 0;
+      hinweis.textContent = 'Noch keine Checklisten vorhanden.';
+    }
 
     // Beim Abhaken bleibt der Fokus auf der Münze oder rückt zum nächsten offenen Eintrag.
     const fokus = document.activeElement;
     const alt = fokus?.closest<HTMLElement>('.listen-eintrag');
     const index = alt ? Array.from(zeilen.children).indexOf(alt) : -1;
-    const schalter = alt?.querySelectorAll('button, input');
+    const schalter = alt?.querySelectorAll('a, button, input');
     const position = schalter && fokus ? Array.from(schalter).indexOf(fokus) : 0;
     const sichtbar = alle
       .filter((e) => !nurOffen.checked || !e.gefunden)
@@ -155,7 +190,8 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
     for (const [i, e] of sichtbar.entries()) {
       const reihe = reihen.get(e.id) ?? eintrag(e.muenze);
       reihen.set(e.id, reihe);
-      const { zeile, box, weg } = reihe;
+      const { zeile, label, box, weg } = reihe;
+      if (!hooks.schreiben()) label.textContent = e.gefunden ? 'Gefunden' : 'Offen';
       zeile.dataset.eintrag = e.id;
       if (zeilen.children[i] !== zeile) zeilen.insertBefore(zeile, zeilen.children.item(i));
       weg.onclick = () => entfernen(liste, e);
@@ -172,9 +208,13 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
     if (alt && index >= 0 && !alt.contains(document.activeElement)) {
       const ziel =
         reihen.get(alt.dataset.eintrag!)?.zeile ?? zeilen.children[Math.min(index, sichtbar.length - 1)];
-      const feld = ziel?.querySelectorAll<HTMLElement>('button, input')[position];
+      const feld = ziel?.querySelectorAll<HTMLElement>('a, button, input')[position];
       (feld ?? (alle.length ? nurOffen : neu)).focus({ preventScroll: true });
     }
+    hooks.angezeigt(
+      titel.textContent,
+      sichtbar.map((e) => e.muenze),
+    );
   }
 
   function melden(error: unknown, id?: string) {
@@ -204,7 +244,7 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
         return;
       }
       listen = daten.listen;
-      if (!aktuell()) auswahl = listen[0]?.id ?? '';
+      geladen = true;
       if (bestand) fehler.hidden = true;
       anzeigen(bestand);
     } catch (error) {
@@ -224,10 +264,10 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
     root.setAttribute('aria-busy', 'true');
     try {
       const { id } = await api<{ id: string }>(ziel, methode, daten);
-      if (text) {
-        auswahl = id;
-        nurOffen.checked = false;
-        hooks.melden(text);
+      if (text) hooks.melden(text);
+      if (aktiv && !document.getElementById('detail')?.hasAttribute('open')) {
+        if (methode === 'POST') wechseln(id);
+        if (methode === 'DELETE' && ziel === pfad(auswahl)) wechseln('', true);
       }
       nachladen = true;
     } finally {
@@ -372,11 +412,22 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
     void laden();
   }
 
+  function wechseln(id: string, ersetzen = false) {
+    auswahl = id;
+    nurOffen.checked = false;
+    const url = address('lists', {}, 0, id);
+    if (ersetzen) history.replaceState(null, '', url);
+    else history.pushState(null, '', url);
+  }
+
   auswahlfeld.onchange = () => {
-    auswahl = auswahlfeld.value;
+    wechseln(auswahlfeld.value);
     anzeigen();
   };
-  nurOffen.onchange = () => anzeigen();
+  nurOffen.onchange = () => {
+    history.pushState(null, '', address('lists', { offen: nurOffen.checked ? '1' : '' }, 0, auswahl));
+    anzeigen();
+  };
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) void laden();
   });
@@ -388,9 +439,12 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
     true,
   );
   return {
-    oeffnen() {
+    oeffnen(id: string, offen: boolean) {
       aktiv = true;
-      void laden();
+      auswahl = id;
+      nurOffen.checked = offen;
+      if (geladen) anzeigen(true);
+      return laden(false);
     },
     schliessen() {
       aktiv = false;

@@ -72,6 +72,7 @@ button {
   padding: 0;
 }
 button:focus-visible,
+a:focus-visible,
 select:focus-visible,
 input:focus-visible,
 summary:focus-visible {
@@ -101,17 +102,26 @@ nav {
   align-self: stretch;
   gap: 26px;
 }
-nav button {
+nav a {
+  gap: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  text-align: center;
   font-size: 14px;
   color: #eddfdc;
   position: relative;
   align-self: stretch;
 }
-nav button.on {
+nav a:hover {
+  text-decoration: underline;
+}
+nav a.on {
   color: white;
   font-weight: 600;
 }
-nav button.on:after {
+nav a.on:after {
   content: '';
   position: absolute;
   inset: auto 0 0;
@@ -672,7 +682,7 @@ dd p + p {
     grid-template-columns: 1fr;
     gap: 14px;
   }
-  nav button {
+  nav a {
     font-size: 13px;
   }
   #stats {
@@ -816,7 +826,14 @@ input[type='checkbox'] {
 .line:not(.labels):hover {
   background: #f1ece2;
 }
-.line button {
+a[data-id] {
+  text-decoration: none;
+  color: inherit;
+}
+.entry a[data-id] {
+  display: block;
+}
+.line a[data-id] {
   text-align: left;
 }
 .line .picker {
@@ -879,7 +896,8 @@ input[type='checkbox'] {
 .money .muted {
   font-size: 15px;
 }
-.money button {
+.money a[data-id] {
+  width: fit-content;
   font-size: 13px;
   display: block;
   margin: 7px 0 0 auto;
@@ -1014,7 +1032,7 @@ input[type='checkbox'] {
     grid-template-columns: auto auto auto;
     gap: 0 7px;
   }
-  nav button {
+  nav a {
     padding: 9px 0;
     font-size: 13px;
   }
@@ -1033,7 +1051,7 @@ input[type='checkbox'] {
     margin-top: 9px;
     font-size: 16px;
   }
-  .line .money button {
+  .line .money a[data-id] {
     margin: 5px auto;
   }
   .entry strong {
@@ -1512,7 +1530,7 @@ textarea:focus-visible {
   align-self: center;
   min-width: 0;
 }
-.entry button {
+.entry a[data-id] {
   width: 100%;
 }
 .card .issue {
@@ -1533,7 +1551,7 @@ textarea:focus-visible {
   border-top: 1px solid var(--line);
   padding-block: 10px;
 }
-.sheet-index button {
+.sheet-index a {
   text-align: left;
   min-height: 24px;
 }
@@ -1546,10 +1564,36 @@ textarea:focus-visible {
 }
 
 /* Bestandsübersicht und Fundorte */
-header nav {
-  gap: clamp(12px, 1.45vw, 22px);
+@media (min-width: 866px) {
+  .tools {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .tools .search {
+    grid-column: 1 / -1;
+  }
 }
-header nav button {
+@media (min-width: 1280px) {
+  .tools {
+    grid-template-columns: minmax(220px, 1fr) 126px 130px 160px 146px 184px 152px;
+  }
+  .tools .search {
+    grid-column: auto;
+  }
+}
+header .wrap {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-top: 12px;
+}
+header nav {
+  order: 3;
+  width: 100%;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 clamp(10px, 1.1vw, 16px);
+}
+header nav a {
   white-space: nowrap;
   min-height: 44px;
 }
@@ -1760,15 +1804,10 @@ header nav button {
   box-shadow: inset 3px 0 var(--ruby);
 }
 @media (max-width: 1180px) {
-  header .wrap {
-    flex-wrap: wrap;
-    padding-top: 12px;
-    gap: 10px;
-  }
   header nav {
-    width: 100%;
-    order: 3;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0 6px;
   }
 }
 @media (max-width: 810px) {
@@ -1777,7 +1816,7 @@ header nav button {
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 0 6px;
   }
-  header nav button {
+  header nav a {
     white-space: normal;
     overflow-wrap: anywhere;
     padding: 6px 0;
@@ -1801,11 +1840,10 @@ header nav button {
 }
 @media (max-width: 510px) {
   header nav {
-    grid-template-columns: auto auto auto auto;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0 4px;
   }
-  header nav button {
-    overflow-wrap: normal;
+  header nav a {
     font-size: clamp(12px, 3.35vw, 14px);
   }
   #num {
@@ -1874,14 +1912,30 @@ header nav button {
   color: var(--soft);
   font-size: 14px;
 }
-@media (max-width: 370px) {
-  header nav {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+#back {
+  display: block;
+  font-size: 14px;
+}
+#missing {
+  margin-block: 36px;
+}
+#heading a {
+  color: inherit;
+  text-decoration-thickness: 1px;
+}
+@media (max-width: 390px) {
+  header .brand {
+    font-size: 20px;
+    gap: 6px;
   }
-  header nav button {
-    grid-column: span 2;
+  header .action {
+    padding: 7px;
+    font-size: 13px;
   }
-  header nav button:nth-last-child(-n + 2) {
-    grid-column: span 3;
+  header .action svg {
+    display: none;
+  }
+  .detailbar .pager {
+    gap: 6px;
   }
 }

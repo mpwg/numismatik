@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #[path = "access.rs"]
 mod access;
+#[path = "operations.rs"]
+mod operations;
+#[path = "reports.rs"]
+mod reports;
 use crate::{Error, Result, check, cli, connect, listen, photo, store};
 use access::Role;
 use axum::{
@@ -70,6 +74,7 @@ async fn boundary(
     mut req: Request,
     next: Next,
 ) -> Response {
+    let api = req.uri().path().starts_with("/api/");
     let mut res = if authorised(&state, &req, peer.ip()) {
         let local =
             state.proxy.is_none() || (req.uri().path() == "/health" && peer.ip().is_loopback());
@@ -83,6 +88,27 @@ async fn boundary(
     } else {
         Error::new(403, "Kein Zugriff.").into_response()
     };
+    // Auch Ablehnungen der Axum-Extraktoren als stabiles JSON liefern.
+    if api
+        && (res.status().is_client_error() || res.status().is_server_error())
+        && !res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|v| v == "application/json")
+    {
+        let status = res.status();
+        let allow = res.headers().get(header::ALLOW).cloned();
+        let reason = match status {
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => "Falscher Inhaltstyp.",
+            StatusCode::PAYLOAD_TOO_LARGE => "Anfrage zu groß.",
+            StatusCode::METHOD_NOT_ALLOWED => "Diese Methode ist hier nicht erlaubt.",
+            _ => "Ungültige Anfrage.",
+        };
+        res = Error::new(status.as_u16(), reason).into_response();
+        if let Some(methods) = allow {
+            res.headers_mut().insert(header::ALLOW, methods);
+        }
+    }
     for (name, value) in [
         ("cache-control", "private, no-store"),
         ("referrer-policy", "no-referrer"),
@@ -408,6 +434,44 @@ fn page(template: &str) -> axum::routing::MethodRouter<App> {
     })
 }
 
+async fn missing(uri: axum::http::Uri) -> Response {
+    if uri.path().starts_with("/api/") {
+        Error::new(404, "API-Pfad fehlt.").into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            axum::response::Html(concat!(
+                "<!doctype html><html lang=de><meta charset=utf-8><title>Seite fehlt</title>",
+                "<h1>Seite nicht gefunden</h1><a href=/vergleich>Zum Archiv</a>"
+            )),
+        )
+            .into_response()
+    }
+}
+
+async fn session(axum::Extension(role): axum::Extension<Role>) -> Json<Value> {
+    Json(json!({"rolle":role}))
+}
+
+async fn status(State(app): State<App>) -> Result<Json<Value>> {
+    app.transaction(false, cli::status).await.map(Json)
+}
+
+async fn backup(State(app): State<App>) -> Result<Json<Value>> {
+    app.transaction(true, |db| {
+        Ok(Json(json!({"sicherung":crate::draft::backup(db)?})))
+    })
+    .await
+}
+
+fn step(action: &'static str) -> axum::routing::MethodRouter<App> {
+    post(
+        move |state: State<App>, Path(id): Path<String>, data: Json<Value>| {
+            apply(state, Path((id, action.to_owned())), data)
+        },
+    )
+}
+
 pub(crate) fn router(state: App) -> Router {
     let catalog_page = page(include_str!("../public/index.html"));
     let intake_page = page(include_str!("../public/aufnahme/index.html"));
@@ -468,30 +532,80 @@ pub(crate) fn router(state: App) -> Router {
     ] {
         routes = routes.route(path, intake_page.clone());
     }
-    routes=routes
-        .route("/api/v1/sitzung",get(|axum::Extension(role):axum::Extension<Role>| async move {Json(json!({"rolle":role}))}))
+    routes = routes
+        .route("/api/v1/sitzung", get(session))
         .route("/api/v1/bestand", get(catalog))
-        .route("/api/v1/checklisten",get(lists).post(create_list))
-        .route("/api/v1/checklisten/{id}",get(one_list).patch(edit_list).delete(edit_list))
-        .route("/api/v1/checklisten/{id}/{eintrag}",patch(edit_entry).delete(edit_entry))
-        .route("/api/v1/muenzen/{id}",get(specimen).patch(edit))
-        .route("/api/v1/fotos/{id}",get(|State(a),Path(id)| image(a,id,false)))
-        .route("/api/v1/vorschau/{id}",get(|State(a),Path(id)| image(a,id,true)))
-        .route("/api/v1/aufnahmen",get(series).post(upload).layer(DefaultBodyLimit::max(120*1024*1024)))
-        .route("/api/v1/aufnahmen/{id}",get(read_draft).patch(edit_count))
-        .route("/api/v1/aufnahmen/{id}/entwurf",get(read_draft).post(save_draft))
-        .route("/api/v1/aufnahmen/{id}/export",get(export))
-        .route("/api/v1/aufnahmen/{id}/{action}",post(apply))
-        .route("/api/v1/verwaltung/integritaet", get(|State(a):State<App>|async move {a.transaction(false,cli::status).await.map(Json)}))
-        .route("/api/v1/verwaltung/sicherungen",post(|State(a):State<App>|async move {
-            a.transaction(true,|db|Ok(Json(json!({"sicherung":crate::draft::backup(db)?})))).await
-        }))
-        .fallback(|uri: axum::http::Uri| async move {
-            if uri.path().starts_with("/api/"){Error::new(404,"API-Pfad fehlt.").into_response()}else{
-                (StatusCode::NOT_FOUND,axum::response::Html("<!doctype html><html lang=de><meta charset=utf-8><title>Seite fehlt</title><h1>Seite nicht gefunden</h1><a href=/vergleich>Zum Archiv</a>")).into_response()
-            }
-        });
+        .route("/api/v1/checklisten", get(lists).post(create_list))
+        .route(
+            "/api/v1/checklisten/{id}",
+            get(one_list).patch(edit_list).delete(edit_list),
+        )
+        .route(
+            "/api/v1/checklisten/{id}/{eintrag}",
+            patch(edit_entry).delete(edit_entry),
+        )
+        .route("/api/v1/muenzen/{id}", get(specimen).patch(edit))
+        .route(
+            "/api/v1/fotos/{id}",
+            get(|State(a), Path(id)| image(a, id, false)),
+        )
+        .route(
+            "/api/v1/vorschau/{id}",
+            get(|State(a), Path(id)| image(a, id, true)),
+        )
+        .route(
+            "/api/v1/aufnahmen",
+            get(series)
+                .post(upload)
+                .layer(DefaultBodyLimit::max(120 * 1024 * 1024)),
+        )
+        .route("/api/v1/aufnahmen/{id}", get(read_draft).patch(edit_count))
+        .route(
+            "/api/v1/aufnahmen/{id}/entwurf",
+            get(read_draft).post(save_draft),
+        )
+        .route("/api/v1/aufnahmen/{id}/export", get(export))
+        .route("/api/v1/aufnahmen/{id}/pruefen", step("pruefen"))
+        .route("/api/v1/aufnahmen/{id}/uebernehmen", step("uebernehmen"))
+        .route("/api/v1/verwaltung/integritaet", get(status))
+        .route("/api/v1/verwaltung/sicherungen", post(backup))
+        .fallback(missing)
+        .merge(operations::routes())
+        .route("/api/v1/muenzen", get(reports::list))
+        .route("/api/v1/muenzen/{id}/bewertung", get(reports::value))
+        .route("/api/v1/export.csv", get(reports::csv))
+        .route("/api/v1/begutachtung", get(reports::review));
+    let place_page = page(include_str!("../public/orte.html"));
+    for path in [
+        "/aufbewahrung",
+        "/aufbewahrung/{id}",
+        "/bereiche/{id}",
+        "/fotos/{id}",
+        "/verwaltung",
+        "/verwaltung/sicherungen",
+        "/verwaltung/erstimport",
+        "/verwaltung/integritaet",
+    ] {
+        routes = routes.route(path, place_page.clone());
+    }
     let assets: &[(&str, &[u8])] = &[
+        (
+            "/navigation.js",
+            include_bytes!(concat!(env!("OUT_DIR"), "/navigation.js")),
+        ),
+        (
+            "/export.js",
+            include_bytes!(concat!(env!("OUT_DIR"), "/export.js")),
+        ),
+        (
+            "/aufnahme/zuordnung.js",
+            include_bytes!(concat!(env!("OUT_DIR"), "/aufnahme/zuordnung.js")),
+        ),
+        (
+            "/orte.js",
+            include_bytes!(concat!(env!("OUT_DIR"), "/orte.js")),
+        ),
+        ("/orte.css", include_bytes!("../public/orte.css")),
         ("/archiv.css", include_bytes!("../public/archiv.css")),
         ("/listen.css", include_bytes!("../public/listen.css")),
         (

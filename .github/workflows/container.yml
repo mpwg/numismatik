@@ -45,7 +45,7 @@ jobs:
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "candidate=$image:sha-$GITHUB_SHA-${{ matrix.arch }}" >> "$GITHUB_ENV"
-      - name: Image bauen und mit leerem Archiv starten
+      - name: Image bauen und Aufnahmen nach Containerwechsel prüfen
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
@@ -66,11 +66,13 @@ jobs:
           docker exec test-archive curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8080/health
           docker exec test-archive curl -fsS http://127.0.0.1:8080/ | grep -F "Version $VERSION"
           docker exec test-archive numismatik status
+          python3 tests/container.py create > "$RUNNER_TEMP/receipt.json"
           docker exec test-archive numismatik backup /data/check.sqlite3
           docker rm -f test-archive
           start_archive
           docker exec test-archive curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8080/health
           docker exec test-archive test -s /data/check.sqlite3
+          python3 tests/container.py verify < "$RUNNER_TEMP/receipt.json"
           docker exec test-archive numismatik status
       - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

@@ -30,16 +30,20 @@
           Münzarchiv
         </div>
         <nav aria-label="Ansicht">
-          <button data-view="compare" class="on">Vergleich</button>
-          <button data-view="series">Serien</button>
-          <button data-view="all">Fotos</button>
-          <button data-view="pages">Blätter</button>
-          <button data-view="check">Prüfliste</button>
-          <button data-view="lists">Checklisten</button>
-          <button data-view="expert">Begutachtung <span id="num">0</span></button>
-          <button data-view="values">Wert &amp; Quellen</button>
+          <a href="/vergleich" data-view="compare">Vergleich</a>
+          <a href="/muenzen" data-view="coins">Münzen</a>
+          <a href="/serien" data-view="series">Serien</a>
+          <a href="/fotos" data-view="all">Fotos</a>
+          <a href="/blaetter" data-view="pages">Blätter</a>
+          <a href="/pruefliste" data-view="check">Prüfliste</a>
+          <a href="/checklisten" data-view="lists">Checklisten</a>
+          <a href="/begutachtung" data-view="expert">Begutachtung <span id="num">0</span></a>
+          <a href="/werte" data-view="values">Wert &amp; Quellen</a>
+          <a href="/aufbewahrung">Aufbewahrung</a>
+          <a href="/aufnahmen">Aufnahmen</a>
+          <a href="/verwaltung" id="admin" hidden>Verwaltung</a>
         </nav>
-        <a class="action" href="/aufnahme">
+        <a class="action" href="/aufnahmen/neu" hidden data-write>
           <svg
             aria-hidden="true"
             width="17"
@@ -51,7 +55,7 @@
           >
             <path d="M12 3v18M3 12h18" />
           </svg>
-          Aufnahme
+          Neue Aufnahme
         </a>
       </div>
     </header>
@@ -65,22 +69,25 @@
         <span class="cover" hidden><img id="cover" alt="" fetchpriority="high" /></span>
         <div>
           <div class="kicker" id="albumName"></div>
-          <h1 id="heading"></h1>
+          <h1 id="heading" tabindex="-1"></h1>
           <p class="meta" id="meta"></p>
         </div>
         <div class="heroaside" id="summary"></div>
       </div>
+      <section id="missing" hidden>
+        <h1 tabindex="-1" id="missingTitle"></h1>
+        <a href="/muenzen">Zum Bestand</a>
+      </section>
       <section id="welcome" hidden>
-        <h2>Deine erste Aufnahme</h2>
-        <p>Beginne mit einem Blatt oder einer Schachtel und ordne die Münzen ihren Plätzen zu.</p>
-        <a class="solid" href="/aufnahme">Fotos aufnehmen</a>
+        <h2>Das Archiv enthält noch keine Münzen.</h2>
+        <a class="solid" href="/aufnahmen/neu" hidden data-write>Fotos aufnehmen</a>
       </section>
       <section id="catalog" hidden>
         <div id="intro">
           <p>
             Der Filter „Prüfhinweis“ zeigt, welche Stücke einen zweiten Blick verdienen. In den Details
             findest du Umtausch, Metallankauf und Sammlerwert.
-            <button class="link" data-view="values">Werte einordnen</button>
+            <a href="/werte" data-view="values" class="link">Werte einordnen</a>
           </p>
         </div>
         <p id="checktext" class="note" hidden>
@@ -103,11 +110,14 @@
             ><input id="q" type="search" aria-label="Suche" placeholder="5S 1960, Serie, Motiv, Fach …"
           /></label>
           <button id="filters" aria-expanded="false" class="link">Filter</button>
-          <select id="box" aria-label="Album oder Schachtel">
-            <option value="">Alle Behälter</option>
+          <select id="box" aria-label="Aufbewahrung">
+            <option value="">Alle Orte</option>
           </select>
           <select id="blatt" aria-label="Blatt">
             <option value="">Alle Blätter</option>
+          </select>
+          <select id="area" aria-label="Bereich">
+            <option value="">Alle Bereiche</option>
           </select>
           <select id="typ" aria-label="Münztyp">
             <option value="">Alle Münztypen</option>
@@ -130,7 +140,7 @@
           <div class="find-actions">
             <button id="everywhere" class="link" hidden>Im ganzen Bestand suchen</button>
             <button id="export" class="link">Treffer als CSV</button>
-            <button id="addMatches" class="outline">Zur Liste hinzufügen</button>
+            <button id="addMatches" hidden data-write class="outline">Zur Liste hinzufügen</button>
             <button id="locations" class="solid">Standorte anzeigen</button>
           </div>
         </div>
@@ -139,25 +149,27 @@
           <label
             >Sortieren
             <select id="sort">
-              <option value="focus">Besonderheiten zuerst</option>
-              <option value="high">Höchster Wert</option>
-              <option value="low">Niedrigster Wert</option>
-              <option value="year">Ältester Jahrgang</option>
-              <option value="seat">Platz in der Sammlung</option>
+              <option value="">Besonderheiten zuerst</option>
+              <option value="hoch">Höchster Wert</option>
+              <option value="niedrig">Niedrigster Wert</option>
+              <option value="jahr">Ältester Jahrgang</option>
+              <option value="platz">Platz in der Sammlung</option>
             </select></label
           >
           <label
             >Prüfhinweis
             <select id="rarity">
               <option value="">Alle Stücke</option>
-              <option value="first">Zuerst ansehen</option>
-              <option value="other">Bei guter Erhaltung</option>
-              <option value="any">Alle Werthinweise</option>
+              <option value="zuerst">Zuerst ansehen</option>
+              <option value="weitere">Bei guter Erhaltung</option>
+              <option value="alle">Alle Werthinweise</option>
             </select>
           </label>
           <label class="picker"><input type="checkbox" id="priced" /> Nur mit Sammlerwert</label>
-          <button id="pickall" class="link">Treffer vormerken</button
-          ><button class="solid" data-view="expert">Zur Begutachtung <span id="num2"></span></button>
+          <button id="pickall" hidden data-write class="link">Treffer vormerken</button
+          ><a href="/begutachtung" data-view="expert" class="solid"
+            >Zur Begutachtung <span id="num2"></span
+          ></a>
         </div>
         <div id="comparison"></div>
         <div id="grid"></div>
@@ -187,13 +199,13 @@
         </div>
         <p class="note" id="selectionInfo"></p>
         <div class="picktools">
-          <button class="link" data-view="compare">Zum Vergleich</button>
-          <button class="link" id="suggest">Auffällige Stücke hinzufügen</button>
+          <a href="/vergleich" data-view="compare" class="link">Zum Vergleich</a>
+          <button class="link" id="suggest" hidden data-write>Auffällige Stücke hinzufügen</button>
           <label
             ><input id="includePlace" type="checkbox" autocomplete="off" /> Standort in PDF und CSV
             zeigen</label
           >
-          <button class="link" id="clearPicks">Auswahl leeren</button>
+          <button class="link" id="clearPicks" hidden data-write>Auswahl leeren</button>
         </div>
         <p id="privacy" class="note">
           Fragen und Auswahl werden in der Sammlung gespeichert. PDF und CSV enthalten keine Wertfelder. Prüfe
@@ -204,8 +216,7 @@
       <section id="sheets" hidden>
         <h2>Blattansicht</h2>
         <p class="note">
-          Öffne eine Münze direkt im Foto. Die Fachnummer gilt immer von vorn. Die Markierungen zeigen die im
-          Katalog erfassten Stücke.
+          Die Fotos zeigen die Lage bei der Aufnahme. Öffne eine markierte Münze für ihren heutigen Standort.
         </p>
         <div class="pager">
           <select id="sheetId" aria-label="Blatt auswählen"></select>
@@ -267,13 +278,15 @@
       <footer class="space">
         <span>Die Erhaltung beschreibt den Fotoeindruck. Echtheit und Material am Original prüfen.</span>
         <a href="https://de.numista.com/" target="_blank" rel="noopener noreferrer">Numista</a>
+        <a href="/api/v1/bestand" download="Münzbestand.json">Bestand als JSON</a>
+        <a href="/api/v1/openapi.json">REST-API</a>
         <span>Münzarchiv · Version {{version}}</span>
         <a href="{{repository}}" target="_blank" rel="noopener noreferrer">Quellcode auf GitHub · AGPLv3+</a>
       </footer>
     </main>
     <dialog id="detail" aria-labelledby="name" closedby="any">
       <div class="detailbar">
-        <span id="did" class="id"></span>
+        <div><span id="did" class="id"></span><a id="back" href="/muenzen">Zum Bestand</a></div>
         <div class="pager">
           <button class="icon" id="prev" aria-label="Vorige Münze">‹</button
           ><span class="count" id="counter"></span

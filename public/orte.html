@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="de-AT">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Münzarchiv</title>
+    <link rel="stylesheet" href="/archiv.css" />
+    <link rel="stylesheet" href="/orte.css" />
+    <script type="module" src="/orte.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <a class="brand" href="/vergleich">
+          <svg
+            aria-hidden="true"
+            width="36"
+            height="36"
+            viewBox="0 0 40 40"
+            fill="none"
+            stroke="currentColor"
+          >
+            <circle cx="20" cy="20" r="18" />
+            <circle cx="20" cy="20" r="15" stroke-dasharray="1 2" />
+            <path d="M20 9 23 17 31 20 23 23 20 31 17 23 9 20 17 17Z" /></svg
+          >Münzarchiv
+        </a>
+        <nav aria-label="Archiv">
+          <a href="/muenzen">Münzen</a><a href="/fotos">Fotos</a> <a href="/aufbewahrung">Aufbewahrung</a
+          ><a href="/aufnahmen">Aufnahmen</a>
+          <a href="/verwaltung" hidden id="admin">Verwaltung</a>
+        </nav>
+        <a href="/aufnahmen/neu" class="action" id="new" hidden>Neue Aufnahme</a>
+      </div>
+    </header>
+    <main class="wrap" id="workspace">
+      <div id="trail" aria-label="Pfad"></div>
+      <h1 id="heading">Archiv wird geladen …</h1>
+      <div id="content"></div>
+      <noscript>Für die interaktiven Funktionen wird JavaScript benötigt.</noscript>
+      <footer class="space">
+        <a href="/vergleich">Zum Katalog</a>
+        <a href="/api/v1/openapi.json">OpenAPI</a>
+        <span>Münzarchiv · Version {{version}}</span>
+        <a href="{{repository}}" rel="noopener noreferrer">Quellcode auf GitHub · AGPLv3+</a>
+      </footer>
+    </main>
+  </body>
+</html>

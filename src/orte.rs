@@ -116,7 +116,7 @@ pub fn save_box(db: &Connection, id: Option<&str>, data: &Value) -> Result<Value
         check(
             matches!(
                 kind,
-                "Album" | "Dose" | "Schachtel" | "Tablett" | "Etui" | "Sonstiges"
+                "Album" | "Dose" | "Kiste" | "Schachtel" | "Tablett" | "Etui" | "Sonstiges"
             ),
             "Unbekannte Behälterart.",
         )?;

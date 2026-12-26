@@ -1,39 +1,51 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { type Issue, seriesLine } from '../werte.js';
 
+import {
+  type KnownCoin, type Location, type Piece, coinText, identify, kindOf, legacyTarget,
+  locationText, pieceText, positionText, queuePage
+} from './zuordnung.js';
+
 type Side = 'vorn' | 'hinten' | 'detail';
 type Mode = 'umblättern' | 'wenden' | 'einseitig';
 
 interface Container {
   id: string;
   name: string;
-  art: 'Album' | 'Schachtel' | 'Tablett' | 'Etui' | 'Sonstiges';
+  art: 'Album' | 'Dose' | 'Kiste' | 'Schachtel' | 'Tablett' | 'Etui' | 'Sonstiges';
 }
 
 interface Series {
   id: string;
-  album: string;
-  art: Container['art'];
+  album: string | null;
+  art: Container['art'] | null;
+  bereich: string | null;
+  belege: Receipt[];
   bestand: number;
-  name: string;
-  blatt: number;
+  erstellt: string;
+  name: string | null;
+  blatt: number | null;
   modus: Mode;
   status: 'offen' | 'erfasst';
   anzahl: number | null;
   notiz: string;
-  fotos: {seite: Side; url: string; vorschau?: string}[];
+  fotos: {id: string; seite: Side; url: string; vorschau?: string}[];
 }
 
 interface DraftResult {
   serie: string;
-  muenzen: Record<string, unknown>[];
+  muenzen: Piece[];
   ausgaben?: Record<string, Issue>;
 }
-interface Place { reihe: number; fach: number; lage: string; id: string }
+interface Catalog {
+  muenzen: KnownCoin[];
+  alben: Record<string, Container>;
+  bereiche: Record<string, {id: string; album: string; blatt: number; name: string}>;
+}
 
 interface Draft {
   ausgaben?: Record<string, Issue>;
-  vorhanden?: Place[];
+  vorhanden?: (Location & {id: string})[];
   serie: Series;
   version: number;
   ergebnis: DraftResult;
@@ -41,11 +53,21 @@ interface Draft {
 }
 
 interface Assignment {
-  neu?: number;
-  vorhanden?: Place[];
+  neu: number;
+  bekannt: number;
   vorschau: string;
   anzahl: number;
-  plaetze: {reihe: number; fach: number; anzahl: number}[];
+  zuordnungen: {id: string | null; neu: boolean; ort: Location | null}[];
+}
+
+interface Receipt extends Partial<Omit<Assignment, 'vorschau'>> {
+  id: string;
+  serie: string;
+  erstellt: string;
+  nummern?: string[];
+  sicherung?: string;
+  unvollstaendig?: boolean;
+  plaetze?: {reihe: number; fach: number; anzahl: number}[];
 }
 
 interface Slot {
@@ -58,16 +80,18 @@ interface Slot {
 const tags = {
   resume:'dialog', resumeTitle:'h2', resumeInfo:'p', resumeForm:'form', dismissResume:'button',
   resumeError:'p', resumeStatus:'p', occupied:'p',
-  draft:'dialog', draftTitle:'h2', draftForm:'form', draftFields:'fieldset', closeDraft:'button',
+  heading:'h1', section:'p', create:'a', inbox:'a', object:'div', eingang:'section', guide:'aside',
+  draft:'section', draftInfo:'span', draftForm:'form', draftFields:'fieldset', toSeries:'a',
+  types:'datalist', removePiece:'button', sheet:'label', pager:'nav',
   draftNote:'textarea', draftPhotos:'div', draftStatus:'p', draftError:'p', piece:'select',
   pieceFields:'div', addPiece:'button', checkDraft:'button', advanced:'details', rawDraft:'textarea',
   resultFile:'input', applyRaw:'button', compare:'div', serverDraft:'textarea', reconcile:'button',
   aufnahme: 'form', fields: 'fieldset', album: 'input', name: 'input', blatt: 'input',
   choice: 'select', art: 'select', modus: 'select', existing: 'label', kind: 'label',
   new: 'div', front: 'div', back: 'div', details: 'div', list: 'div',
-  slot: 'template', countEditor: 'template', review: 'dialog', places: 'ul', counter: 'span',
-  submit: 'button', reload: 'button', more: 'button', confirm: 'button', cancel: 'button',
-  hint: 'p', error: 'p', saved: 'p', duplicate: 'p', loadStatus: 'p', reviewCount: 'p', importError: 'p',
+  slot: 'template', countEditor: 'template', review: 'dialog', places: 'ol', counter: 'p',
+  submit: 'button', reload: 'button', confirm: 'button', cancel: 'button',
+  hint: 'p', error: 'p', saved: 'p', loadStatus: 'p', reviewCount: 'p', importError: 'p',
 } as const;
 
 function find<K extends keyof HTMLElementTagNameMap>(root: ParentNode, tag: K, selector = '') {
@@ -81,15 +105,15 @@ function $<K extends keyof typeof tags>(id: K) {
 }
 
 const form = $('aufnahme');
+const base = '/api/v1/aufnahmen';
+let canEdit = false;
 const headers = {'X-Numismatik': '1'};
 const hints: Record<Mode, string> = {
   'umblättern': 'Fotografiere zuerst die Vorderseite. Blättere dann wie in einem Buch um. Die Fächer liegen jetzt spiegelverkehrt.',
   'wenden': 'Drehe jede Münze einzeln um. Lass sie dabei an ihrem Platz und behalte die Blickrichtung bei.',
-  'einseitig': 'Fotografiere das ganze Blatt oder die Einlage von oben. Die Rückseite bleibt offen.'
+  'einseitig': 'Fotografiere alle Münzen von oben. Die Rückseite bleibt offen.'
 };
-let series: Series[] = [];
 let containers: Container[] = [];
-let visible = 8;
 let pending: {path: string; body: string} | undefined;
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, text: string, className?: string) {
@@ -119,7 +143,7 @@ function errorText(error: unknown) {
 async function request<T extends object>(path: string, options?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch('/api/serien' + path, options);
+    response = await fetch(path, options);
   } catch {
     throw new Error('Das Archiv ist nicht erreichbar. Prüfe die Verbindung und versuche es erneut.');
   }
@@ -133,7 +157,7 @@ async function request<T extends object>(path: string, options?: RequestInit): P
   return result;
 }
 
-function photo(url: string, label: string, full = url) {
+function photo(url: string, label: string, full = url, first = false) {
   const link = element('a', '');
   link.href = full;
   link.target = '_blank';
@@ -141,9 +165,9 @@ function photo(url: string, label: string, full = url) {
   const frame = element('span', '', 'image');
   const img = new Image();
   img.alt = label + ' vergrößern';
-  img.loading = 'lazy';
+  if (first) img.fetchPriority = 'high';
+  else img.loading = 'lazy';
   img.decoding = 'async';
-  img.fetchPriority = 'low';
   img.onerror = () => { frame.textContent = 'Vorschau nicht verfügbar'; };
   img.src = url;
   frame.append(img);
@@ -225,27 +249,35 @@ function updateMode() {
   notice($('error'), sizeError());
 }
 
-function checkDuplicate() {
-  const exists = series.some(s => s.album === $('album').value.trim() && s.blatt === Number($('blatt').value));
-  const warning = exists ? 'Für dieses Blatt gibt es bereits eine Serie. Öffne die Serie im Eingang.' : '';
-  $('blatt').setCustomValidity(warning);
-  notice($('duplicate'), warning);
-}
-
 function selectContainer(keepMode = false) {
-  const selected = containers.find(c => c.id === $('choice').value);
-  $('new').hidden = $('kind').hidden = !!selected;
-  $('album').value = selected?.id || '';
-  $('name').value = selected?.name || '';
-  $('art').value = selected?.art || 'Album';
-  const last = series.filter(s => s.album === selected?.id).reduce((max, s) => Math.max(max, s.blatt), 0);
-  $('blatt').value = String(Math.min(99999, last + 1));
-  if (!keepMode) $('modus').value = $('art').value === 'Album' ? 'umblättern' : 'wenden';
+  const value = $('choice').value;
+  const selected = containers.find(c => c.id === value);
+  const loose = !value;
+  $('new').hidden = $('kind').hidden = value !== '$new';
+  $('sheet').hidden = loose;
+  $('album').disabled = $('name').disabled = $('art').disabled = $('blatt').disabled = loose;
+  $('album').value = selected?.id ?? '';
+  $('name').value = selected?.name ?? '';
+  $('art').value = selected?.art ?? 'Album';
+  if (!keepMode) {
+    $('blatt').value = '';
+    $('modus').value = !loose && $('art').value === 'Album' ? 'umblättern' : 'wenden';
+  }
   updateMode();
-  checkDuplicate();
 }
 
-function countEditor(s: Series, path: string, info: HTMLParagraphElement, importButton: HTMLButtonElement) {
+function setContainers(items: Container[], current = '') {
+  containers = items;
+  $('choice').replaceChildren(
+    new Option('Ohne Behälter', ''),
+    ...items.map(c => new Option(c.id + ' · ' + c.name, c.id)),
+    new Option('Neuer Behälter …', '$new')
+  );
+  $('choice').value = current;
+  selectContainer(!!current);
+}
+
+function countEditor(s: Series, path: string, info: HTMLParagraphElement) {
   const fragment = document.importNode($('countEditor').content, true);
   const panel = find(fragment, 'details');
   const summary = find(panel, 'summary');
@@ -272,9 +304,9 @@ function countEditor(s: Series, path: string, info: HTMLParagraphElement, import
   };
   editor.onsubmit = async event => {
     event.preventDefault();
-    if (fields.disabled || importButton.disabled) return;
+    if (fields.disabled) return;
     const anzahl = input.value ? input.valueAsNumber : null;
-    fields.disabled = importButton.disabled = true;
+    fields.disabled = true;
     notice(failure);
     try {
       const {serie} = await request<{serie: Series}>(path, {
@@ -291,21 +323,21 @@ function countEditor(s: Series, path: string, info: HTMLParagraphElement, import
       panel.open = true;
       notice(failure, errorText(error));
       if (error instanceof RequestError && (error.status === 409 || error.status === 404)) {
-        const reload = element('button', 'Eingang aktualisieren', 'link');
+        const reload = element('button', 'Seite aktualisieren', 'link');
         reload.type = 'button';
-        reload.onclick = () => load();
+        reload.onclick = () => location.reload();
         failure.append(' ', reload);
         reload.focus({preventScroll:true});
       }
     } finally {
-      fields.disabled = importButton.disabled = false;
+      fields.disabled = false;
     }
   };
   return fragment;
 }
 
 function seriesInfo(s: Series) {
-  return [s.name, s.modus, s.anzahl && s.anzahl + ' Stück'].filter(Boolean).join(' · ');
+  return [s.name, s.erstellt, s.modus, s.anzahl && s.anzahl + ' Stück'].filter(Boolean).join(' · ');
 }
 
 function resumeSeries({serie:s, version}: Draft) {
@@ -317,11 +349,11 @@ function resumeSeries({serie:s, version}: Draft) {
   const back = find(editor, 'input', '[name=hinten]');
   const count = find(editor, 'input', '[name=anzahl]');
   editor.reset();
-  count.min = String(Math.max(1, s.bestand));
   mode.replaceChildren(...Array.from($('modus').options, option => option.cloneNode(true)));
   mode.value = s.modus;
   function update() {
     mode.disabled = !front.files?.length;
+    count.min = mode.disabled ? String(Math.max(1, s.bestand)) : '1';
     if (mode.disabled) mode.value = s.modus;
     back.disabled = mode.disabled || mode.value === 'einseitig';
     back.required = !back.disabled;
@@ -329,8 +361,8 @@ function resumeSeries({serie:s, version}: Draft) {
   }
   front.onchange = mode.onchange = update;
   update();
-  $('resumeTitle').textContent = s.album + ' · Blatt ' + s.blatt;
-  $('resumeInfo').textContent = s.bestand + ' Stück bleiben im Katalog. Nach der Sicherung kannst du weitere Stücke in einem neuen Entwurf hinzufügen.';
+  $('resumeTitle').textContent = 'Wieder öffnen · ' + seriesTitle(s);
+  $('resumeInfo').textContent = 'Serie ' + s.id + ' · ' + s.bestand + ' Stück bleiben im Katalog. Nach der Sicherung kannst du weitere Stücke in einem neuen Entwurf hinzufügen.';
   notice($('resumeError'));
   notice($('resumeStatus'));
   $('dismissResume').onclick = () => dialog.close();
@@ -341,7 +373,7 @@ function resumeSeries({serie:s, version}: Draft) {
     const body = new FormData();
     for (const [key, value] of Object.entries({wiederaufnahme:s.id, version, album:s.album,
       name:s.name, art:s.art, blatt:s.blatt, notiz:s.notiz, modus:mode.value})) {
-      body.set(key, String(value));
+      if (value != null) body.set(key, String(value));
     }
     if (count.value) body.set('anzahl', String(count.valueAsNumber));
     for (const input of [front, back]) {
@@ -352,11 +384,9 @@ function resumeSeries({serie:s, version}: Draft) {
     notice($('resumeError'));
     notice($('resumeStatus'), 'Sicherung und Entwurf werden angelegt …');
     try {
-      await request('', {method:'POST', headers, body});
+      await request(base, {method:'POST', headers, body});
       dialog.close();
-      await load(null, s.album + ' · Blatt ' + s.blatt + ' ist wieder offen. Ergänze nur neue Stücke.');
-      $('loadStatus').tabIndex = -1;
-      $('loadStatus').focus();
+      location.assign(seriesUrl(s.id) + '/entwurf');
     } catch (error) {
       notice($('resumeError'), errorText(error));
     } finally {
@@ -367,98 +397,237 @@ function resumeSeries({serie:s, version}: Draft) {
   dialog.showModal();
 }
 
-function showSeries(s: Series) {
-  const path = '/' + encodeURIComponent(s.id);
+function anchor(label: string, href: string) {
+  const link = element('a', label);
+  link.href = href;
+  return link;
+}
+
+const seriesUrl = (id: string) => '/aufnahmen/' + encodeURIComponent(id);
+const receiptUrl = (id: string) => '/belege/' + encodeURIComponent(id);
+const coinUrl = (id: string) => '/muenzen/' + encodeURIComponent(id);
+
+function seriesTitle(s: Series) {
+  return [s.album || 'Ohne Behälter', s.blatt && 'Blatt ' + s.blatt].filter(Boolean).join(' · ');
+}
+
+function title(text: string, section = 'Fotoaufnahme') {
+  document.title = text + ' · ' + section + ' · Münzarchiv';
+  $('section').textContent = section;
+  $('heading').textContent = text;
+}
+
+function photoStrip(s: Series, first: boolean) {
+  let detail = 0;
+  return s.fotos.map((f, index) => {
+    const label = f.seite === 'vorn' ? 'Vorderseite' : f.seite === 'hinten' ? 'Rückseite' : 'Detail ' + (++detail);
+    return photo(f.vorschau || f.url, label, f.url, first && index === 0);
+  });
+}
+
+function seriesCard(s: Series, first: boolean, data?: Draft) {
+  const url = seriesUrl(s.id);
   const card = element('article', '');
   const line = element('div', '', 'row');
   const open = s.status === 'offen';
-  line.append(element('strong', s.album + ' · Blatt ' + s.blatt),
-    element('span', open ? 'Offen' : 'Erfasst', open ? 'status open' : 'status'));
+  const heading = element('h2', '');
+  heading.append(data ? 'Serie ' + s.id : anchor(seriesTitle(s), url));
+  line.append(heading, element('span', open ? 'Offen' : 'Erfasst', open ? 'status open' : 'status'));
   const info = element('p', seriesInfo(s), 'muted');
-  card.append(line, info, element('p', 'Serie ' + s.id, 'muted'));
+  card.append(line, info);
+  if (!data) card.append(anchor('Serie ' + s.id, url));
   if (s.notiz) card.append(element('p', s.notiz, 'note'));
   const strip = element('div', '', 'strip');
-  let detail = 0;
-  for (const f of s.fotos) {
-    const label = f.seite === 'vorn' ? 'Vorderseite' : f.seite === 'hinten' ? 'Rückseite' : 'Detail ' + (++detail);
-    strip.append(photo(f.vorschau || f.url, label, f.url));
-  }
+  strip.append(...photoStrip(s, first));
+  card.append(strip);
   const actions = element('div', '', 'actions');
-  const button = element('button', open ? 'Entwurf bearbeiten' : 'Wieder öffnen', 'link');
-  button.type = 'button';
-  button.onclick = async () => {
-    button.disabled = true;
-    try {
-      const data = await request<Draft>(path + '/entwurf');
-      button.disabled = false;
-      if (data.serie.status !== s.status || data.serie.bestand !== s.bestand) {
-        return await load(null, 'Serie geändert. Bitte prüfe den aktuellen Stand.');
-      }
-      if (open) editDraft(data, path, strip);
-      else resumeSeries(data);
-    } catch (error) {
-      notice($('loadStatus'), errorText(error));
-    } finally {
-      button.disabled = false;
+  actions.append(anchor(!open ? 'Abschluss ansehen' : canEdit ? 'Entwurf bearbeiten' : 'Entwurf ansehen', url + '/entwurf'));
+  if (data && canEdit) {
+    if (open) card.append(countEditor(s, base + '/' + encodeURIComponent(s.id), info));
+    else {
+      const resume = element('button', 'Wieder öffnen', 'link');
+      resume.type = 'button';
+      resume.onclick = () => resumeSeries(data);
+      actions.append(resume);
     }
-  };
-  actions.append(button);
-  if (open) card.append(countEditor(s, path, info, button));
-  const link = element('a', 'AVIF-Fotos laden (.tar.gz)', 'download');
-  link.href = '/api/serien' + path + '/export';
+  }
+  const link = anchor('AVIF-Fotos laden (.tar.gz)', '/api/v1' + url + '/export');
   link.download = '';
   actions.append(link);
-  card.append(strip, actions);
+  card.append(actions);
+  if (data) {
+    if (s.bereich) card.append(anchor('Bereich ' + s.bereich, '/bereiche/' + encodeURIComponent(s.bereich)));
+    else if (s.album) card.append(anchor('Behälter ' + s.album, '/aufbewahrung/' + encodeURIComponent(s.album)));
+    if (data.vorhanden?.length) {
+      card.append(element('h3', 'Bereits erfasst'));
+      const list = element('ul', '');
+      for (const place of data.vorhanden) {
+        const item = element('li', '');
+        item.append(anchor(place.id, coinUrl(place.id)), ' ', positionText(place));
+        list.append(item);
+      }
+      card.append(list);
+    }
+  }
   return card;
 }
 
-function postAssignment(path: string, body: string) {
-  return request<Assignment>(path, {method:'POST', headers:{...headers, 'Content-Type':'application/json'}, body});
+function showQueue(series: Series[], url: URL) {
+  $('eingang').hidden = false;
+  $('inbox').setAttribute('aria-current', 'page');
+  const page = queuePage(url, series.length);
+  $('counter').textContent = series.length ?
+    series.filter(s => s.status === 'offen').length + ' offen · ' + series.length + ' insgesamt' : 'Noch keine Aufnahmen.';
+  $('list').replaceChildren(...series.slice(page.offset, page.offset + 8).map((s, i) => seriesCard(s, i === 0)));
+  const pager = $('pager');
+  pager.hidden = page.last === 1;
+  if (page.previous) pager.append(anchor('Zurück', page.previous));
+  pager.append(element('span', 'Seite ' + page.current + ' von ' + page.last));
+  if (page.next) pager.append(anchor('Weiter', page.next));
 }
 
+function showSeries(data: Draft, draft: boolean) {
+  const s = data.serie;
+  const closed = s.status === 'erfasst';
+  const view = $('object');
+  view.hidden = false;
+  title(seriesTitle(s), draft ? (closed ? 'Abgeschlossener Entwurf' : 'Gespeicherter Entwurf') : 'Aufnahmeserie');
+  if (draft) {
+    view.append(anchor('Zur Serie ' + s.id, seriesUrl(s.id)));
+    if (closed) view.append(element('p', 'Diese Serie ist abgeschlossen.'));
+    else {
+      view.append(element('p', data.version ? 'Version ' + data.version : 'Noch kein Entwurf gespeichert.'));
+      const strip = element('div', '', 'strip');
+      strip.append(...photoStrip(s, true));
+      view.append(strip);
+      if (data.notiz) view.append(element('p', data.notiz, 'note'));
+      const items = element('ol', '');
+      for (const [i, piece] of data.ergebnis.muenzen.entries()) {
+        const item = element('li', pieceText(piece, i));
+        if (piece.bestand) item.append(' ', anchor('Exemplar ansehen', coinUrl(piece.bestand)));
+        if (piece.ort !== undefined) item.append(' · Ziel ' + locationText(piece.ort));
+        items.append(item);
+      }
+      const details = element('details', '');
+      details.append(element('summary', 'Alle Angaben als JSON'), element('pre', JSON.stringify(data.ergebnis, null, 2)));
+      view.append(items, details);
+    }
+  } else {
+    view.append(seriesCard(s, true, data));
+    if (!closed) view.append(element('p', data.version ?
+      'Entwurf · Version ' + data.version + ' · ' + data.ergebnis.muenzen.length + ' Stück' : 'Noch kein Entwurf gespeichert.'));
+  }
+  if (s.belege?.length || closed) {
+    view.append(element('h2', 'Übernahmebelege'));
+    if (!s.belege?.length) view.append(element('p', 'Zu diesem Abschluss ist kein Beleg überliefert.'));
+    for (const receipt of s.belege ?? []) {
+      const entry = element('p', '');
+      entry.append(anchor('Beleg ' + receipt.id, receiptUrl(receipt.id)), ' · ' + receipt.erstellt);
+      view.append(entry);
+    }
+  }
+}
+
+function assignmentList(stats: Pick<Assignment, 'zuordnungen'>, draft?: Piece[]) {
+  return stats.zuordnungen.map((entry, index) => {
+    const piece = draft?.[index];
+    const row = element('li', entry.neu ? 'Neu' : 'Zusätzliche Fotos');
+    if (entry.id && (!draft || !entry.neu)) row.append(' ', anchor(entry.id, coinUrl(entry.id)));
+    if (piece) {
+      const details = [piece.typ, piece.jahr, piece.jahrStatus, positionText(piece)].filter(Boolean);
+      if (details.length) row.append(' · ' + details.join(' · '));
+    }
+    const action = piece && !entry.neu && piece.ort === undefined ? 'Ort bleibt' : 'Ziel';
+    row.append(element('div', action + ' · ' + locationText(entry.ort), 'muted'));
+    return row;
+  });
+}
+
+function showReceipt(receipt: Receipt) {
+  const view = $('object');
+  title('Beleg ' + receipt.id, 'Übernahme');
+  view.hidden = false;
+  view.append(element('p', receipt.erstellt), anchor('Serie ' + receipt.serie, seriesUrl(receipt.serie)));
+  if (receipt.sicherung) view.append(element('p', 'Vor der Übernahme wurde eine Sicherung erstellt.'));
+  if (receipt.unvollstaendig) view.append(element('p', 'Dieser ältere Beleg ist nur teilweise erhalten.', 'warn'));
+  if (receipt.anzahl != null) view.append(element('p', receipt.anzahl + ' Stück in der Serie'));
+  if (receipt.neu != null) view.append(element('p', receipt.neu + ' neue Stücke'));
+  if (receipt.bekannt != null) view.append(element('p', receipt.bekannt + ' bekannte Stücke mit zusätzlichen Fotos'));
+  const rows = element('ol', '');
+  if (receipt.zuordnungen?.length) {
+    rows.append(...assignmentList({zuordnungen: receipt.zuordnungen}));
+  } else {
+    for (const id of receipt.nummern ?? []) {
+      const item = element('li', '');
+      item.append(anchor(id, coinUrl(id)));
+      rows.append(item);
+    }
+    for (const place of receipt.plaetze ?? []) rows.append(element('li', positionText(place) + ' · ' + place.anzahl + ' Stück'));
+  }
+  if (rows.children.length) view.append(element('h2', 'Zuordnung bei der Übernahme'), rows);
+}
+
+async function start(url: URL) {
+  const redirect = legacyTarget(url);
+  if (redirect) return location.replace(redirect);
+  const {rolle} = await request<{rolle: 'lesen' | 'bearbeiten' | 'verwalten'}>('/api/v1/sitzung');
+  canEdit = rolle === 'bearbeiten' || rolle === 'verwalten';
+  $('create').hidden = !canEdit;
+  notice($('loadStatus'));
+  if (url.pathname === '/aufnahmen') {
+    title('Eingang');
+    return showQueue((await request<{serien: Series[]}>(base)).serien, url);
+  }
+  if (url.pathname === '/aufnahmen/neu') {
+    title('Fotos aufnehmen', 'Neue Serie');
+    if (!canEdit) throw new Error('Zum Aufnehmen von Fotos brauchst du Bearbeitungsrechte.');
+    $('create').setAttribute('aria-current', 'page');
+    setContainers((await request<{alben: Container[]}>(base)).alben);
+    form.hidden = $('guide').hidden = false;
+    return;
+  }
+  const receipt = /^\/belege\/([^/]+)$/.exec(url.pathname);
+  if (receipt) {
+    const value = await request<Receipt>('/api/v1' + url.pathname);
+    if (value.id !== decodeURIComponent(receipt[1])) throw new Error('Beleg nicht gefunden.');
+    return showReceipt(value);
+  }
+  const match = /^\/aufnahmen\/([^/]+)(\/entwurf)?$/.exec(url.pathname);
+  if (!match) throw new Error('Aufnahme nicht gefunden.');
+  const data = await request<Draft>('/api/v1' + url.pathname);
+  if (data.serie.id !== decodeURIComponent(match[1])) throw new Error('Serie nicht gefunden.');
+  if (match[2] && canEdit && data.serie.status === 'offen') {
+    const catalog = await request<Catalog>('/api/v1/bestand');
+    return editDraft(data, base + '/' + match[1], catalog);
+  }
+  showSeries(data, !!match[2]);
+}
+
+function postAssignment<T extends Assignment | Receipt>(path: string, body: string) {
+  return request<T>(path, {method:'POST', headers:{...headers, 'Content-Type':'application/json'}, body});
+}
+
+$('review').onclose = () => { pending = undefined; };
 $('cancel').onclick = () => $('review').close();
-$('review').oncancel = event => { if ($('confirm').disabled) event.preventDefault(); };
+$('review').oncancel = event => { if ($('cancel').disabled) event.preventDefault(); };
 $('confirm').onclick = async () => {
-  if (!pending) return;
+  if (!pending || $('confirm').disabled) return;
   $('cancel').disabled = $('confirm').disabled = true;
   try {
-    const result = await postAssignment(pending.path + '/uebernehmen', pending.body);
+    const result = await postAssignment<Receipt>(pending.path + '/uebernehmen', pending.body);
     $('review').close();
-    $('draft').close();
-    await load(null, (result.neu ?? result.anzahl) + ' neue Stücke im Katalog.');
+    location.replace(receiptUrl(result.id));
   } catch (error) {
     notice($('importError'), errorText(error));
+    if (error instanceof RequestError && error.status === 409) {
+      pending = undefined;
+      notice($('importError'), errorText(error) + ' Schließe die Vorschau und prüfe den Entwurf erneut.');
+    }
   } finally {
-    $('cancel').disabled = $('confirm').disabled = false;
+    $('cancel').disabled = false;
+    $('confirm').disabled = !pending;
   }
 };
-
-function renderList() {
-  $('list').replaceChildren(...series.slice(0,visible).map(showSeries));
-  $('more').hidden = series.length <= visible;
-  $('counter').textContent = String(series.filter(s => s.status === 'offen').length);
-}
-
-async function load(preferred?: string | null, message?: string) {
-  $('reload').disabled = true;
-  try {
-    const data = await request<{serien: Series[]; alben: Container[]}>('');
-    series = data.serien;
-    containers = Object.values(data.alben);
-    const selected = preferred ?? $('choice').value;
-    $('choice').replaceChildren(...containers.map(c => new Option(c.id + ' · ' + c.name, c.id)), new Option('Neuer Behälter …', ''));
-    $('existing').hidden = containers.length === 0;
-    $('choice').value = selected;
-    if (preferred || (selected && !$('choice').value)) selectContainer(!!preferred);
-    checkDuplicate();
-    renderList();
-    notice($('loadStatus'), message || (series.length ? '' : 'Noch keine Aufnahmen. Speichere die erste Serie.'));
-  } catch (error) {
-    notice($('loadStatus'), [message, errorText(error)].filter(Boolean).join(' '));
-  } finally {
-    $('reload').disabled = false;
-  }
-}
 
 form.onsubmit = async event => {
   event.preventDefault();
@@ -483,7 +652,7 @@ form.onsubmit = async event => {
   // Das Zahlenfeld erlaubt auch Exponenten. Die API erwartet ganze Dezimalzahlen.
   for (const key of ['blatt','anzahl']) {
     const field = find(form, 'input', '[name="' + key + '"]');
-    if (field.value) data.set(key, String(field.valueAsNumber));
+    if (!field.disabled && field.value) data.set(key, String(field.valueAsNumber));
     else data.delete(key);
   }
   for (const [name, slot] of Object.entries(slots)) {
@@ -495,17 +664,22 @@ form.onsubmit = async event => {
   $('fields').disabled = true;
   $('submit').textContent = 'Fotos werden gespeichert …';
   try {
-    const {serie} = await request<{serie: Series}>('', {method:'POST', headers, body:data});
+    const {serie} = await request<{serie: Series}>(base, {method:'POST', headers, body:data});
     for (const slot of Object.values(slots)) {
       slot.files = [];
       slot.render();
     }
     find(form, 'input', '[name="anzahl"]').value = '';
     find(form, 'textarea', '[name="notiz"]').value = '';
-    $('blatt').value = String(Math.min(99999, serie.blatt + 1));
-    notice($('saved'), serie.album + ' · Blatt ' + serie.blatt + ' liegt im Eingang. Du kannst jetzt das nächste Blatt aufnehmen.');
-    $('saved').scrollIntoView({block:'center'});
-    await load(serie.album);
+    if (serie.album && serie.name && serie.art && !containers.some(c => c.id === serie.album)) {
+      containers.push({id: serie.album, name: serie.name, art: serie.art});
+    }
+    setContainers(containers, serie.album ?? '');
+    $('blatt').value = serie.blatt ? String(Math.min(99999, serie.blatt + 1)) : '';
+    notice($('saved'), 'Serie gespeichert. ');
+    $('saved').append(anchor('Serie ansehen', seriesUrl(serie.id)), ' · ',
+      anchor('Entwurf bearbeiten', seriesUrl(serie.id) + '/entwurf'));
+    $('saved').focus();
   } catch (error) {
     notice($('error'), errorText(error));
   } finally {
@@ -525,64 +699,168 @@ $('art').onchange = () => {
   updateMode();
 };
 $('choice').onchange = () => selectContainer();
-$('album').oninput = $('blatt').oninput = checkDuplicate;
-$('reload').onclick = () => load();
-$('more').onclick = () => { visible += 8; renderList(); };
-updateMode();
-load();
+$('reload').onclick = () => location.reload();
 
-function editDraft(data: Draft, path: string, strip: HTMLElement) {
-  const dialog = $('draft');
+function editDraft(data: Draft, path: string, catalog: Catalog) {
   const select = $('piece');
   const raw = $('rawDraft');
   const fields = $('draftFields');
   const id = data.serie.id;
+  const known = new Map(catalog.muenzen.map(c => [c.id, c]));
+  const knownOptions = element('optgroup', '');
+  knownOptions.label = 'Vorhandenes Exemplar · Fotos ergänzen';
+  for (const c of catalog.muenzen) knownOptions.append(new Option(coinText(c), c.id));
+  const places = element('optgroup', '');
+  places.label = 'Behälter und Bereiche';
+  for (const c of Object.values(catalog.alben)) {
+    places.append(new Option(c.id + ' · ' + c.name, 'album:' + c.id));
+    for (const area of Object.values(catalog.bereiche).filter(b => b.album === c.id)) {
+      places.append(new Option([c.id, 'Blatt ' + area.blatt, area.name, area.id].filter(Boolean).join(' · '),
+        'bereich:' + area.id));
+    }
+  }
   if (data.serie.status !== 'offen') throw new Error('Serie bereits erfasst. Eingang aktualisieren.');
   let result = data.ergebnis;
+  const newTypes = new Set<string>();
   let version = data.version;
   let dirty = false;
   let rawChanged = false;
   const message = (text: string) => notice($('draftStatus'), text);
   const failure = (text = '') => notice($('draftError'), text);
-  const changed = () => { dirty = true; message('Noch nicht gespeichert'); };
+  const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+  const changed = () => {
+    if (!dirty) window.addEventListener('beforeunload', warn);
+    dirty = true;
+    message('Noch nicht gespeichert');
+  };
   const clean = () => {
     dirty = false;
+    window.removeEventListener('beforeunload', warn);
     message('Version ' + version + ' · ' + result.muenzen.length + ' Stück im Entwurf');
   };
 
   function updateRaw() {
+    // Nur in diesem Formular angelegte, verwaiste Typen entfernen.
+    for (const key of newTypes) {
+      if (!result.muenzen.some(piece => piece.typ === key)) {
+        delete result.ausgaben?.[key];
+        newTypes.delete(key);
+        refreshTypes();
+      }
+    }
     raw.value = JSON.stringify(result, null, 2);
     rawChanged = false;
     $('pieceFields').inert = false;
-    select.disabled = !result.muenzen.length;
+    select.disabled = $('removePiece').disabled = !result.muenzen.length;
+    const i = select.selectedIndex;
+    if (i !== -1) select.options[i].text = pieceText(result.muenzen[i], i);
     $('addPiece').disabled = false;
   }
 
   function showPiece() {
     const panel = $('pieceFields');
     panel.replaceChildren();
-    const coin = result.muenzen[select.selectedIndex];
-    if (!coin) return;
+    const index = select.selectedIndex;
+    const coin = result.muenzen[index];
+    if (!coin) {
+      panel.append(element('p', 'Füge ein Stück hinzu oder lies eine Ergebnisdatei ein.', 'wide muted'));
+      return;
+    }
+    const kind = kindOf(coin);
+    const current = coin.bestand ? known.get(coin.bestand) : undefined;
+    const identity = element('select', '');
+    identity.id = 'identify';
+    identity.name = 'zuordnung';
+    identity.append(new Option('Ungeklärt', 'offen'), new Option('Neues Stück', 'neu'), knownOptions);
+    if (coin.bestand && !current) identity.add(new Option('Unbekannte Nummer · ' + coin.bestand, coin.bestand));
+    const selected = coin.bestand || kind;
+    identity.value = selected;
+    const label = element('label', 'Zuordnung', 'wide');
+    label.append(identity);
+    panel.append(label);
+    const choose = () => {
+      const value = identity.value;
+      const next = value === 'offen' || value === 'neu' ? value : 'bestand';
+      const other = identify(coin, next, known.get(value));
+      const losing = Object.keys(coin).some(key => !['bestand', 'version'].includes(key) && !Object.hasOwn(other, key));
+      if (losing && !confirm('Zuordnung ändern? Abweichende Katalogangaben und das gewählte Ziel werden zurückgesetzt.')) {
+        identity.value = selected;
+        return;
+      }
+      result.muenzen[index] = other;
+      changed();
+      render(index);
+      find(panel, 'select', '#identify').focus();
+    };
+    identity.onchange = choose;
+    if (current) {
+      const info = element('p', '', 'wide muted');
+      const detail = anchor('Exemplar ansehen', coinUrl(current.id));
+      detail.target = '_blank';
+      detail.rel = 'noopener';
+      info.append(detail, ' · ' + coinText(current));
+      panel.append(info);
+      if (current.version !== coin.version) {
+        const refresh = element('button', 'Aktuelle Fassung zuordnen', 'link');
+        refresh.type = 'button';
+        refresh.onclick = choose;
+        panel.append(element('p', 'Dieses Exemplar wurde geändert. Prüfe die Zuordnung.', 'wide warn'), refresh);
+      }
+    }
+    if (kind === 'offen') panel.append(element('p', 'Lege vor der Übernahme fest, ob dieses Stück schon im Katalog ist.', 'wide muted'));
     const preview = element('div', '', 'wide muted');
     preview.setAttribute('aria-live', 'polite');
+    const typeLabel = element('label', 'Name des neuen Münztyps', 'wide');
+    const typeName = element('input', '');
+    typeName.name = 'typName';
+    typeName.maxLength = 2000;
+    typeLabel.append(typeName);
     function updateSeries() {
       const key = String(coin.typ ?? '');
-      const type = result.ausgaben?.[key] ?? data.ausgaben?.[key];
-      preview.replaceChildren(seriesLine(type, coin.typSicher === true));
+      const inDraft = Object.hasOwn(result.ausgaben ?? {}, key);
+      const inCatalog = Object.hasOwn(data.ausgaben ?? {}, key);
+      const type = inDraft ? result.ausgaben?.[key] : inCatalog ? data.ausgaben?.[key] : undefined;
+      typeLabel.hidden = inCatalog || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(key) ||
+        key === 'constructor' || key === 'prototype';
+      typeName.value = type?.name ?? '';
+      if (type) preview.replaceChildren(type.name || key, seriesLine(type, coin.typSicher === true));
+      else preview.textContent = 'Wähle einen Typ oder vergib eine neue Kennung mit bis zu 40 Zeichen (A–Z, a–z, 0–9, Bindestrich, Unterstrich).';
     }
-    function field(key: string, title: string, kind = 'text', wide = false) {
+    typeName.oninput = () => {
+      if (typeLabel.hidden) return;
+      const key = String(coin.typ);
+      const definitions = result.ausgaben ??= {};
+      if (!Object.hasOwn(definitions, key)) newTypes.add(key);
+      if (newTypes.has(key) && !typeName.value) delete definitions[key];
+      else definitions[key] = {...definitions[key], name: typeName.value};
+      changed();
+      updateRaw();
+    };
+    typeName.onchange = () => { refreshTypes(); updateSeries(); };
+    function field(key: string, title: string, kind = 'text', wide = false, target?: Location) {
+      const source: Record<string, unknown> = target ? target as Record<string, unknown> : coin;
       const label = element('label', title, wide ? 'wide' : '');
       const input = element('input', '');
       input.type = kind;
-      if (kind === 'number') { input.min = '1'; input.max = key === 'jahr' ? '3000' : '99999'; }
-      input.value = String(coin[key] ?? '');
+      input.name = (target ? 'ort-' : '') + key;
+      if (kind === 'number') {
+        input.min = '1';
+        input.max = key === 'jahr' ? '3000' : '99999';
+        input.inputMode = 'numeric';
+      }
+      if (key === 'typ') {
+        input.setAttribute('list', 'types');
+        input.spellcheck = false;
+        input.autocapitalize = 'none';
+      }
+      input.value = String(source[key] ?? '');
       input.oninput = () => {
         if (kind === 'number') {
-          if (input.value) coin[key] = input.valueAsNumber;
-          else if (key === 'jahr') coin[key] = null;
-          else delete coin[key];
-        } else if (input.value) coin[key] = input.value;
-        else delete coin[key];
+          if (input.value) source[key] = input.valueAsNumber;
+          else if (key === 'jahr') source[key] = null;
+          else delete source[key];
+        } else if (input.value) source[key] = input.value;
+        else delete source[key];
         if (key === 'typ') updateSeries();
         changed();
         updateRaw();
@@ -590,33 +868,76 @@ function editDraft(data: Draft, path: string, strip: HTMLElement) {
       label.append(input);
       panel.append(label);
     }
+    panel.append(element('h2', 'Bildlage', 'wide'),
+      element('p', 'Reihe und Fach sind optional. Verwende die Zählung auf dem Foto.', 'wide muted'));
     field('reihe', 'Reihe', 'number');
     field('fach', 'Fach', 'number');
-    field('lage', 'Lage im Fach');
-    field('typ', 'Typkennung');
-    updateSeries();
-    panel.append(preview);
-    field('jahr', 'Jahr', 'number');
-    const label = element('label', 'Jahrstatus');
-    const status = element('select', '');
-    for (const value of ['offen', 'vermutet', 'abgelesen']) status.add(new Option(value, value));
-    status.value = String(coin.jahrStatus ?? 'offen');
-    status.onchange = () => { coin.jahrStatus = status.value; changed(); updateRaw(); };
-    label.append(status);
-    panel.append(label);
-    field('beobachtung', 'Beobachtung', 'text', true);
-    field('pruefen', 'Zu prüfen', 'text', true);
+    field('lage', 'Lage im Fach', 'text', true);
+    if (kind === 'neu') {
+      panel.append(element('h2', 'Neues Stück', 'wide'));
+      field('typ', 'Typkennung', 'text', true);
+      updateSeries();
+      panel.append(preview, typeLabel);
+      field('jahr', 'Jahr', 'number');
+      const label = element('label', 'Jahrstatus');
+      const status = element('select', '');
+      status.name = 'jahrStatus';
+      for (const value of ['offen', 'vermutet', 'abgelesen']) status.add(new Option(value, value));
+      status.value = String(coin.jahrStatus ?? 'offen');
+      status.onchange = () => { coin.jahrStatus = status.value; changed(); updateRaw(); };
+      label.append(status);
+      panel.append(label);
+      field('beobachtung', 'Beobachtung', 'text', true);
+      field('pruefen', 'Zu prüfen', 'text', true);
+    }
+    if (kind !== 'offen') {
+      const destination = element('select', '');
+      destination.id = 'destination';
+      destination.name = 'ort';
+      destination.append(new Option(kind === 'bestand' ? 'Bisherigen Ort beibehalten' :
+        (data.serie.album ? 'Aufnahmeort und Bildlage verwenden' : 'Lose wie bei der Aufnahme'), ''),
+        new Option('Lose aufbewahren', 'lose'), places);
+      const target = coin.ort;
+      const value = target === undefined ? '' : target === null ? 'lose' :
+        target.bereich ? 'bereich:' + target.bereich : 'album:' + target.album;
+      destination.value = value;
+      if (destination.selectedIndex === -1) {
+        destination.add(new Option('Unbekanntes Ziel · ' + value, value));
+        destination.value = value;
+      }
+      destination.onchange = () => {
+        const [type, to] = destination.value.split(':');
+        if (type === 'album') coin.ort = {album: to};
+        else if (type === 'bereich') coin.ort = {bereich: to};
+        else if (type === 'lose') coin.ort = null;
+        else delete coin.ort;
+        changed();
+        updateRaw();
+        showPiece();
+        find(panel, 'select', '#destination').focus();
+      };
+      const label = element('label', 'Aufbewahrung nach der Übernahme', 'wide');
+      label.append(destination);
+      panel.append(label);
+      if (target && typeof target === 'object') {
+        field('reihe', 'Zielreihe (optional)', 'number', false, target);
+        field('fach', 'Zielfach (optional)', 'number', false, target);
+        field('lage', 'Lage im Zielfach (optional)', 'text', true, target);
+      }
+    }
+    panel.append(element('h2', 'Bildausschnitte', 'wide'));
     for (const key of data.serie.modus === 'einseitig' ? ['vorn'] : ['vorn', 'hinten']) {
-      const group = element('div', '', 'wide');
-      group.append(element('p', (key === 'vorn' ? 'Vorderseite' : 'Rückseite') + ' · Originalpixel', 'muted'));
+      const group = element('fieldset', '', 'wide');
+      group.append(element('legend', (key === 'vorn' ? 'Vorderseite' : 'Rückseite') + ' · Originalpixel', 'muted'));
       const coords = element('div', '', 'coords');
       const current = coin[key];
       const values: unknown[] = Array.isArray(current) ? [...current] : [null, null, null, 0];
-      ['Mitte X', 'Mitte Y', 'Breite', 'Winkel °'].forEach((name, i) => {
+      ['Mitte X', 'Mitte Y', 'Durchmesser', 'Winkel °'].forEach((name, i) => {
         const label = element('label', name);
         const input = element('input', '');
         input.type = 'number';
         input.step = 'any';
+        input.name = key + i;
         input.value = String(values[i] ?? '');
         input.oninput = () => {
           values[i] = input.value ? input.valueAsNumber : null;
@@ -632,10 +953,14 @@ function editDraft(data: Draft, path: string, strip: HTMLElement) {
     }
   }
 
+  function refreshTypes() {
+    $('types').replaceChildren(...Object.entries({...data.ausgaben, ...result.ausgaben})
+      .map(([key, issue]) => new Option(issue?.name || key, key)));
+  }
+
   function render(index = 0) {
-    select.replaceChildren(...result.muenzen.map((coin, i) =>
-      new Option((i + 1) + ' · Reihe ' + (coin.reihe ?? '–') + ', Fach ' + (coin.fach ?? '–') +
-        ' · ' + (coin.typ ?? 'offen'), String(i))));
+    select.replaceChildren(...result.muenzen.map((coin, i) => new Option(pieceText(coin, i), String(i))));
+    refreshTypes();
     select.selectedIndex = index;
     updateRaw();
     showPiece();
@@ -648,18 +973,23 @@ function editDraft(data: Draft, path: string, strip: HTMLElement) {
         !candidate.muenzen.every((c: unknown) => c && typeof c === 'object' && !Array.isArray(c))) {
       throw new Error('Die Ergebnisdatei passt nicht zu dieser Serie.');
     }
+    newTypes.clear();
     result = candidate as DraftResult;
     render();
     changed();
     failure();
   }
 
-  $('draftTitle').textContent = data.serie.album + ' · Blatt ' + data.serie.blatt;
-  notice($('occupied'), data.vorhanden?.length ? 'Schon erfasst, bitte auslassen · ' +
-    data.vorhanden.map(p => p.id + ' (Reihe ' + p.reihe + ', Fach ' + p.fach + ', ' + p.lage + ')').join(', ') : '');
+  title(seriesTitle(data.serie), 'Entwurf');
+  $('draft').hidden = false;
+  $('toSeries').href = seriesUrl(id);
+  $('toSeries').textContent = 'Zur Serie ' + id;
+  $('draftInfo').textContent = seriesInfo(data.serie);
+  notice($('occupied'), data.vorhanden?.length ? 'Bereits in dieser Serie erfasst · ' +
+    data.vorhanden.map(p => [p.id, positionText(p)].filter(Boolean).join(' · ')).join(', ') : '');
   $('draftNote').value = data.notiz;
   $('draftNote').oninput = changed;
-  $('draftPhotos').replaceChildren(...Array.from(strip.children, el => el.cloneNode(true)));
+  $('draftPhotos').replaceChildren(...photoStrip(data.serie, true));
   $('advanced').open = false;
   $('compare').hidden = true;
   $('resultFile').value = '';
@@ -668,15 +998,23 @@ function editDraft(data: Draft, path: string, strip: HTMLElement) {
   clean();
   select.onchange = showPiece;
   $('addPiece').onclick = () => {
-    result.muenzen.push({});
+    result.muenzen.push({bestand: null});
     render(result.muenzen.length - 1);
     changed();
-    find($('pieceFields'), 'input').focus();
+    find($('pieceFields'), 'select').focus();
+  };
+  $('removePiece').onclick = () => {
+    const index = select.selectedIndex;
+    if (index < 0 || !confirm('Dieses Stück aus dem Entwurf entfernen?')) return;
+    result.muenzen.splice(index, 1);
+    render(Math.min(index, result.muenzen.length - 1));
+    changed();
+    (select.disabled ? $('addPiece') : select).focus();
   };
   raw.oninput = () => {
     rawChanged = true;
     $('pieceFields').inert = true;
-    select.disabled = $('addPiece').disabled = true;
+    select.disabled = $('addPiece').disabled = $('removePiece').disabled = true;
     changed();
   };
   $('applyRaw').onclick = () => {
@@ -694,9 +1032,6 @@ function editDraft(data: Draft, path: string, strip: HTMLElement) {
     } catch (error) { failure(errorText(error)); }
     finally { fields.disabled = false; }
   };
-  const canClose = () => !fields.disabled && (!dirty || confirm('Ungespeicherte Eingaben verwerfen?'));
-  dialog.oncancel = event => { if (!canClose()) event.preventDefault(); };
-  $('closeDraft').onclick = () => { if (canClose()) dialog.close(); };
   $('draftForm').onsubmit = async event => {
     event.preventDefault();
     if (fields.disabled) return;
@@ -715,13 +1050,16 @@ function editDraft(data: Draft, path: string, strip: HTMLElement) {
         clean();
       }
       if (!review) return;
-      const stats = await postAssignment(path + '/pruefen', JSON.stringify({serie:id, version}));
+      const stats = await postAssignment<Assignment>(path + '/pruefen', JSON.stringify({serie:id, version}));
+      if (!stats.vorschau || stats.zuordnungen?.length !== result.muenzen.length) {
+        throw new Error('Die Vorschau ist unvollständig. Bitte prüfe den Entwurf erneut.');
+      }
+      $('reviewCount').textContent = 'Serie ' + id + ' · ' + seriesTitle(data.serie) + ' · ' + stats.neu + ' neu, ' +
+        stats.bekannt + ' bekannt, insgesamt ' + stats.anzahl + ' Stück in der Serie. ' +
+        'Vor der Übernahme wird automatisch eine Sicherung erstellt.';
+      $('places').replaceChildren(...assignmentList(stats, result.muenzen));
       pending = {path, body:JSON.stringify({serie:id, version, vorschau:stats.vorschau})};
-      $('reviewCount').textContent = data.serie.album + ' · Blatt ' + data.serie.blatt + ' · ' +
-        (stats.neu === undefined ? '' : stats.neu + ' neu, ' + stats.vorhanden?.length + ' vorhanden, insgesamt ') +
-        stats.anzahl + ' Stück. Vor der Übernahme wird automatisch eine Sicherung erstellt.';
-      $('places').replaceChildren(...stats.plaetze.map(p =>
-        element('li', 'Reihe ' + p.reihe + ' · Fach ' + p.fach + ' · ' + p.anzahl + ' Stück')));
+      $('confirm').disabled = false;
       notice($('importError'));
       fields.disabled = false;
       $('review').showModal();
@@ -745,5 +1083,9 @@ function editDraft(data: Draft, path: string, strip: HTMLElement) {
       }
     } finally { fields.disabled = false; }
   };
-  dialog.showModal();
 }
+
+start(new URL(location.href)).catch(error => {
+  title('Ansicht nicht verfügbar');
+  notice($('loadStatus'), errorText(error));
+});
