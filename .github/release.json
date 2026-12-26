@@ -1,0 +1,11 @@
+{
+  "version": "0.5.0",
+  "revision": "8dcd81a4c8a278eef3120fdd150524c0cd3c1516",
+  "notes": [
+    "Dauerhafte Links für Münzen, Suchergebnisse, Aufbewahrung, Aufnahmen und Belege.",
+    "Flexible Aufbewahrung und gemischte Fotoaufnahmen mit neuen und bereits inventarisierten Stücken.",
+    "REST-API mit OpenAPI 3.1 und den Rollen Lesen, Bearbeiten und Verwalten.",
+    "**Vor dem Update** die Datenbank sichern und die Rückkehr zur vorherigen Version testen. Schema 6 trennt Aufbewahrung, Bildlagen und Belege. Offene Entwürfe müssen erneut geprüft werden.",
+    "Bei Proxybetrieb müssen die bestätigten Header `X-Authentik-Uid` und `X-Archiv-Rolle` übermittelt werden. Die Anleitung zur Rollenzuordnung steht in der README."
+  ]
+}

@@ -65,3 +65,4 @@
 !/public/orte.ts
 !/tests/container.py
 !/src/openapi.rs
+!/.github/release.json
