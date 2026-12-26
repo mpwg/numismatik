@@ -10,7 +10,6 @@ import {
   frage,
   imageSides,
   katalogpreis,
-  normalize,
   ortFilter,
   priorities,
   pruefen,
@@ -278,29 +277,17 @@ function addToList(a: Auswahl) {
 }
 
 function renderSeries() {
-  const { filter: query, rest } = search.suchanfrage($('seriesSearch').value);
-  const words = normalize(rest).split(/\s+/);
-  const groups = Map.groupBy(getAll(), (c) => search.index.get(c.id)!.serie);
-  const rows = [];
-  for (const [serie, coins] of [...groups].sort(([x], [y]) => byName(x, y))) {
-    if (!serie || (query.serie && query.serie !== serie)) continue;
-    const matches = coins.filter((c) => {
-      const t = types.get(c.typ);
-      const data = normalize(
-        [serie, t?.name, t?.motiv, t?.material, c.land, search.index.get(c.id)?.nennwert].join(' '),
-      );
-      return words.every((w) => data.includes(w));
-    });
-    const aus = finder.auswahl({ ...query, serie }, matches);
-    if (aus.sicher.length || aus.moeglich.length) rows.push(finder.uebersicht(serie, aus));
-  }
+  const groups = search.serien($('seriesSearch').value);
+  const rows = groups
+    .filter((g) => g.serie)
+    .sort((a, b) => byName(a.serie, b.serie))
+    .map((g) => finder.uebersicht(g.serie, g));
   text(
     'seriesCount',
     (rows.length === 1 ? '1 Serie' : rows.length + ' Serien') + ' · Die Jahrgänge öffnen die Fundorte.',
   );
-  const unknown = groups.get('') ?? [];
-  if (unknown.length && !$('seriesSearch').value.trim())
-    rows.push(finder.uebersicht('Serie noch unbestimmt', { sicher: [], moeglich: unknown }));
+  const unknown = groups.find((g) => !g.serie);
+  if (unknown) rows.push(finder.uebersicht('Serie noch unbestimmt', unknown));
   $('seriesResults').replaceChildren(...rows);
 }
 

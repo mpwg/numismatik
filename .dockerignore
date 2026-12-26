@@ -64,3 +64,4 @@
 !public/orte.css
 !public/orte.ts
 !tests/container.py
+!src/openapi.rs

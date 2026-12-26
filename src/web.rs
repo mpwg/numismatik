@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #[path = "access.rs"]
 mod access;
+#[path = "openapi.rs"]
+mod openapi;
 #[path = "operations.rs"]
 mod operations;
 #[path = "reports.rs"]
@@ -233,10 +235,12 @@ async fn edit_entry(
     .map(Json)
 }
 async fn series(State(app): State<App>) -> Result<Json<Value>> {
-    app.transaction(false,|db|{
-        let boxes=store::boxes(db)?;
-        Ok(Json(json!({"serien":store::batches(db,None)?,"alben":boxes.as_object().into_iter().flat_map(|m|m.values()).collect::<Vec<_>>()})))
-    }).await
+    app.transaction(false, |db| {
+        let series = store::batches(db, None)?;
+        let boxes = store::box_rows(db, None)?;
+        Ok(Json(json!({"serien": series, "alben": boxes})))
+    })
+    .await
 }
 async fn edit(
     State(app): State<App>,
@@ -533,6 +537,7 @@ pub(crate) fn router(state: App) -> Router {
         routes = routes.route(path, intake_page.clone());
     }
     routes = routes
+        .route("/api/v1/openapi.json", get(openapi::document))
         .route("/api/v1/sitzung", get(session))
         .route("/api/v1/bestand", get(catalog))
         .route("/api/v1/checklisten", get(lists).post(create_list))
@@ -571,6 +576,8 @@ pub(crate) fn router(state: App) -> Router {
         .route("/api/v1/verwaltung/sicherungen", post(backup))
         .fallback(missing)
         .merge(operations::routes())
+        .route("/api/v1/serien", get(reports::series))
+        .route("/api/v1/werte", get(reports::sources))
         .route("/api/v1/muenzen", get(reports::list))
         .route("/api/v1/muenzen/{id}/bewertung", get(reports::value))
         .route("/api/v1/export.csv", get(reports::csv))

@@ -1247,3 +1247,185 @@ fn schema_five_fails_atomically_on_ambiguous_locations() -> crate::Result<()> {
     assert_eq!(crate::cli::status(&old)?["muenzen"], 2);
     Ok(())
 }
+
+fn authenticated(role: &str, method: &str, path: &str) -> Builder {
+    let peer = SocketAddr::new(PROXY.parse().unwrap(), 4321);
+    Request::builder()
+        .uri(path)
+        .method(method)
+        .extension(ConnectInfo(peer))
+        .header("host", HOST)
+        .header("origin", ORIGIN)
+        .header("content-type", "application/json")
+        .header("x-numismatik", "1")
+        .header("x-authentik-uid", "test")
+        .header("x-archiv-rolle", role)
+}
+
+#[tokio::test]
+async fn contract_matches_routes_methods_and_effective_roles() {
+    use std::collections::BTreeSet;
+    let (_dir, app) = fixture();
+    let spec = json_body(
+        send(
+            &app,
+            authenticated("lesen", "GET", "/api/v1/openapi.json"),
+            Body::empty(),
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(spec["openapi"], "3.1.0");
+    let paths = spec["paths"].as_object().unwrap();
+    // Nach beiden Richtungen prüfen. Axum nennt die erlaubten Methoden
+    // für jeden Pfad, der Quelltextvergleich findet vergessene neue Pfade.
+    let mut ids = BTreeSet::new();
+    for code in [include_str!("web.rs"), include_str!("operations.rs")] {
+        for rest in code.split("\"/api/v1/").skip(1) {
+            let suffix = rest.split('"').next().unwrap();
+            if !suffix.is_empty() {
+                assert!(
+                    paths.contains_key(&format!("/api/v1/{suffix}")),
+                    "Vertrag fehlt für {suffix}"
+                );
+            }
+        }
+    }
+    for (path, routes) in paths {
+        let target = path.replace("{id}", "TEST").replace("{eintrag}", "M0001");
+        let probe = send(
+            &app,
+            authenticated("verwalten", "OPTIONS", &target),
+            Body::empty(),
+            StatusCode::METHOD_NOT_ALLOWED,
+        )
+        .await;
+        let methods: BTreeSet<_> = probe.headers()["allow"]
+            .to_str()
+            .unwrap()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| *s != "HEAD")
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let routes = routes.as_object().unwrap();
+        assert_eq!(methods, routes.keys().cloned().collect(), "{path}");
+        for (verb, op) in routes {
+            let method = verb.to_ascii_uppercase();
+            assert!(ids.insert(op["operationId"].as_str().unwrap()));
+            let minimum = match (path.starts_with("/api/v1/verwaltung/"), verb.as_str()) {
+                (true, _) => "verwalten",
+                (false, "get") => "lesen",
+                _ => "bearbeiten",
+            };
+            assert_eq!(op["x-required-role"], minimum, "{method} {path}");
+            assert!(op["responses"]["403"].is_object());
+            if verb != "get" {
+                assert!(
+                    op["parameters"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|p| p["name"] == "X-Numismatik" && p["required"] == true)
+                );
+            }
+            for role in ["lesen", "bearbeiten"] {
+                if minimum == "verwalten" || (minimum == "bearbeiten" && role == "lesen") {
+                    let denied = send(
+                        &app,
+                        authenticated(role, &method, &target),
+                        "{}",
+                        StatusCode::FORBIDDEN,
+                    )
+                    .await;
+                    assert!(json_body(denied).await["error"].is_string());
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn api_transactions_validate_payloads_versions_and_location_links() {
+    let (_dir, app) = fixture();
+    let invoke = async |method: &str, path: &str, data: Value, code: StatusCode| {
+        json_body(
+            send(
+                &app,
+                authenticated("bearbeiten", method, path),
+                data.to_string(),
+                code,
+            )
+            .await,
+        )
+        .await
+    };
+    let ok = StatusCode::OK;
+    for id in ["A", "B"] {
+        let result = invoke(
+            "POST",
+            "/api/v1/aufbewahrung",
+            json!({"id":id,"name":"Probe","art":"Kiste"}),
+            ok,
+        )
+        .await;
+        assert_eq!(result["id"], id);
+    }
+    let area = invoke(
+        "POST",
+        "/api/v1/bereiche",
+        json!({"album":"A","blatt":2,"name":"Einlage"}),
+        ok,
+    )
+    .await;
+    let url = format!("/api/v1/bereiche/{}", area["id"].as_str().unwrap());
+    let saved = invoke(
+        "PATCH",
+        &url,
+        json!({"album":"B","blatt":3,"version":1}),
+        ok,
+    )
+    .await;
+    assert_eq!(saved["id"], area["id"]);
+    assert_eq!(saved["version"], 2);
+    invoke(
+        "PATCH",
+        &url,
+        json!({"name":"Veraltet","version":1}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(invoke("GET", &url, Value::Null, ok).await, saved);
+    for (path, status) in [
+        ("/api/v1/muenzen?seite=0", 400),
+        ("/api/v1/fotos/TEST/ausschnitt?x=-1", 400),
+        ("/api/v1/fehlend", 404),
+    ] {
+        let data = invoke(
+            "GET",
+            path,
+            Value::Null,
+            StatusCode::from_u16(status).unwrap(),
+        )
+        .await;
+        assert!(data["error"].is_string());
+    }
+    for path in [
+        "/verwaltung",
+        "/verwaltung/integritaet",
+        "/verwaltung/erstimport",
+        "/verwaltung/sicherungen",
+    ] {
+        send(
+            &app,
+            authenticated("bearbeiten", "GET", path),
+            Body::empty(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    let dup = authenticated("lesen", "POST", "/api/v1/aufbewahrung")
+        .header("x-archiv-rolle", "verwalten");
+    send(&app, dup, "{}", StatusCode::FORBIDDEN).await;
+}

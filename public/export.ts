@@ -285,8 +285,28 @@ export function suchindex(daten: Collection) {
     return { sicher, moeglich };
   }
 
+  function serien(text: string) {
+    const { filter, rest } = suchanfrage(text);
+    const words = normalize(rest).split(/\s+/);
+    const groups = new Map<string, { serie: string; sicher: Coin[]; moeglich: Coin[] }>();
+    for (const c of daten.muenzen) {
+      const features = index.get(c.id)!;
+      const { serie, nennwert } = features;
+      if ((!serie && text.trim()) || (filter.serie && filter.serie !== serie)) continue;
+      const t = daten.ausgaben[c.typ];
+      const data = normalize([serie, t?.name, t?.motiv, t?.material, c.land, nennwert].join(' '));
+      if (!words.every((w) => data.includes(w))) continue;
+      const status = serie ? treffer(features, { ...filter, serie }) : 'moeglich';
+      if (status === 'nein') continue;
+      const group = groups.get(serie) ?? { serie, sicher: [] as Coin[], moeglich: [] as Coin[] };
+      group[status].push(c);
+      groups.set(serie, group);
+    }
+    return [...groups.values()];
+  }
+
   for (const c of daten.muenzen) remember(c);
-  return { filtern, index, remember, suchanfrage };
+  return { filtern, index, remember, suchanfrage, serien };
 }
 
 export function suchen(daten: Collection, parameter: Record<string, string>) {

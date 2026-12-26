@@ -73,7 +73,20 @@ async fn report(
     mut filter: Filters,
     id: Option<String>,
 ) -> Result<Response> {
-    validate(&filter)?;
+    match mode {
+        "bewertung" => check(
+            filter.iter().all(|(k, v)| {
+                k == "kilopreis" && v.parse::<f64>().is_ok_and(|n| (0.0..=1e12).contains(&n))
+            }),
+            "Ungültiger Kilopreis.",
+        )?,
+        "serien" => check(
+            filter.iter().all(|(k, v)| k == "q" && v.len() <= 2048),
+            "Ungültige Seriensuche.",
+        )?,
+        "werte" => check(filter.is_empty(), "Unerwartete Suchparameter.")?,
+        _ => validate(&filter)?,
+    }
     if mode == "bericht" {
         filter.insert("begutachtung".into(), "1".into());
     }
@@ -84,6 +97,9 @@ async fn report(
         .map_err(|_| Error::new(503, "Auswertung belegt."))?;
     let data = a
         .transaction(false, move |db| {
+            if mode == "werte" {
+                return Ok(json!({"ausgaben":store::issues(db)?}));
+            }
             if let Some(id) = id {
                 let coin = crate::orte::coin(db, &id)?;
                 return Ok(json!({"muenzen":[coin],"ausgaben":store::issues(db)?}));
@@ -121,8 +137,18 @@ pub(super) async fn csv(State(a): State<App>, Query(f): Query<Filters>) -> Resul
 pub(super) async fn review(State(a): State<App>, Query(f): Query<Filters>) -> Result<Response> {
     report(a, "bericht", f, None).await
 }
-pub(super) async fn value(State(a): State<App>, Path(id): Path<String>) -> Result<Response> {
-    report(a, "bewertung", Filters::new(), Some(id)).await
+pub(super) async fn series(State(a): State<App>, Query(f): Query<Filters>) -> Result<Response> {
+    report(a, "serien", f, None).await
+}
+pub(super) async fn sources(State(a): State<App>, Query(f): Query<Filters>) -> Result<Response> {
+    report(a, "werte", f, None).await
+}
+pub(super) async fn value(
+    State(a): State<App>,
+    Path(id): Path<String>,
+    Query(f): Query<Filters>,
+) -> Result<Response> {
+    report(a, "bewertung", f, Some(id)).await
 }
 
 #[test]
@@ -137,4 +163,10 @@ fn same_search_and_prices_as_browser() {
     assert_eq!(data("liste")["sicher"][0]["id"], "M0001");
     assert_eq!(data("bewertung")["merkmale"]["nennwert"], "5 Schilling");
     assert!(evaluate(input("csv")).unwrap().contains("M0001"));
+    assert_eq!(data("serien")["serien"][0]["sicher"][0], "M0001");
+    assert_eq!(data("werte")["ausgaben"][0]["typ"], "t");
+    let priced = input("bewertung").replace(r#""q":"5S 1960""#, r#""kilopreis":"1000""#);
+    let price: Value = serde_json::from_str(&evaluate(priced).unwrap()).unwrap();
+    assert!(price["angebot"].is_number());
+    assert_eq!(price["angebot"], price["bewertung"]["type"]["grams"]);
 }
