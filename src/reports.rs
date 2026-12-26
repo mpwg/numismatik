@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Dieselben reinen TypeScript-Regeln wie im Browser. Keine Daten als Code,
+//! keine Dateisystem-, Netzwerk- oder Laufzeitmodule im JS-Kontext.
+use super::{App, blocking};
+use crate::{Error, Result, check, store};
+use axum::{
+    extract::{Path, Query, State},
+    http::header,
+    response::{IntoResponse, Response},
+};
+use rquickjs::{Context, Function, Runtime};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+type Filters = BTreeMap<String, String>;
+fn evaluate(input: String) -> Result<String> {
+    let failure = |_| Error::new(500, "Auswertung konnte nicht abgeschlossen werden.");
+    let rt = Runtime::new().map_err(failure)?;
+    rt.set_memory_limit(192 * 1024 * 1024);
+    let start = Instant::now();
+    rt.set_interrupt_handler(Some(Box::new(move || {
+        start.elapsed() > Duration::from_secs(10)
+    })));
+    let ctx = Context::full(&rt).map_err(failure)?;
+    ctx.with(|ctx| {
+        let run: Function = ctx
+            .eval(concat!(
+                "(function(){const module={exports:{}}; const exports=module.exports;\n",
+                include_str!(concat!(env!("OUT_DIR"), "/auswertung.cjs")),
+                "\nreturn module.exports.auswertung;})()"
+            ))
+            .map_err(failure)?;
+        run.call((input,)).map_err(failure)
+    })
+}
+pub(super) const FILTERS: &[&str] = &[
+    "q",
+    "jahrstatus",
+    "typ",
+    "aufbewahrung",
+    "bereich",
+    "blatt",
+    "einschaetzung",
+    "hinweis",
+    "wert",
+    "sortierung",
+    "seite",
+    "pruefliste",
+    "begutachtung",
+    "standort",
+];
+fn validate(filters: &Filters) -> Result<()> {
+    for (key, value) in filters {
+        let v = value.as_str();
+        check(
+            match key.as_str() {
+                "seite" | "blatt" => v.parse::<u32>().is_ok_and(|n| n > 0),
+                "pruefliste" | "begutachtung" | "wert" | "standort" => matches!(v, "0" | "1"),
+                "sortierung" => matches!(v, "platz" | "jahr" | "hoch" | "niedrig"),
+                "jahrstatus" => matches!(v, "abgelesen" | "vermutet" | "offen"),
+                "hinweis" => matches!(v, "zuerst" | "weitere" | "alle"),
+                k => FILTERS.contains(&k) && v.len() <= 2048,
+            },
+            "Ungültiger Suchparameter.",
+        )?;
+    }
+    Ok(())
+}
+async fn report(
+    a: App,
+    mode: &'static str,
+    mut filter: Filters,
+    id: Option<String>,
+) -> Result<Response> {
+    match mode {
+        "bewertung" => check(
+            filter.iter().all(|(k, v)| {
+                k == "kilopreis" && v.parse::<f64>().is_ok_and(|n| (0.0..=1e12).contains(&n))
+            }),
+            "Ungültiger Kilopreis.",
+        )?,
+        "serien" => check(
+            filter.iter().all(|(k, v)| k == "q" && v.len() <= 2048),
+            "Ungültige Seriensuche.",
+        )?,
+        "werte" => check(filter.is_empty(), "Unerwartete Suchparameter.")?,
+        _ => validate(&filter)?,
+    }
+    if mode == "bericht" {
+        filter.insert("begutachtung".into(), "1".into());
+    }
+    let _permit = a
+        .processing
+        .acquire()
+        .await
+        .map_err(|_| Error::new(503, "Auswertung belegt."))?;
+    let data = a
+        .transaction(false, move |db| {
+            if mode == "werte" {
+                return Ok(json!({"ausgaben":store::issues(db)?}));
+            }
+            if let Some(id) = id {
+                let coin = crate::orte::coin(db, &id)?;
+                return Ok(json!({"muenzen":[coin],"ausgaben":store::issues(db)?}));
+            }
+            let mut data = store::collection(db)?;
+            data["fotos"] = Value::Null;
+            Ok(data)
+        })
+        .await?;
+    let body =
+        blocking(move || evaluate(json!({"daten":data,"filter":filter,"format":mode}).to_string()))
+            .await?;
+    if mode == "csv" {
+        Ok((
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=archiv.csv",
+                ),
+            ],
+            body,
+        )
+            .into_response())
+    } else {
+        Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+    }
+}
+pub(super) async fn list(State(a): State<App>, Query(f): Query<Filters>) -> Result<Response> {
+    report(a, "liste", f, None).await
+}
+pub(super) async fn csv(State(a): State<App>, Query(f): Query<Filters>) -> Result<Response> {
+    report(a, "csv", f, None).await
+}
+pub(super) async fn review(State(a): State<App>, Query(f): Query<Filters>) -> Result<Response> {
+    report(a, "bericht", f, None).await
+}
+pub(super) async fn series(State(a): State<App>, Query(f): Query<Filters>) -> Result<Response> {
+    report(a, "serien", f, None).await
+}
+pub(super) async fn sources(State(a): State<App>, Query(f): Query<Filters>) -> Result<Response> {
+    report(a, "werte", f, None).await
+}
+pub(super) async fn value(
+    State(a): State<App>,
+    Path(id): Path<String>,
+    Query(f): Query<Filters>,
+) -> Result<Response> {
+    report(a, "bewertung", f, Some(id)).await
+}
+
+#[test]
+fn same_search_and_prices_as_browser() {
+    let input = |format: &str| {
+        json!({"format":format,"filter":{"q":"5S 1960"},"daten":{
+        "alben":{},"bereiche":{},"ausgaben":{"t":{"name":"5 Schilling","katalog":741}},
+        "muenzen":[{"id":"M0001","typ":"t","typSicher":true,"jahr":1960,"jahrStatus":"abgelesen","land":"AT","aufnahmen":[]}]
+    }}).to_string()
+    };
+    let data = |mode| serde_json::from_str::<Value>(&evaluate(input(mode)).unwrap()).unwrap();
+    assert_eq!(data("liste")["sicher"][0]["id"], "M0001");
+    assert_eq!(data("bewertung")["merkmale"]["nennwert"], "5 Schilling");
+    assert!(evaluate(input("csv")).unwrap().contains("M0001"));
+    assert_eq!(data("serien")["serien"][0]["sicher"][0], "M0001");
+    assert_eq!(data("werte")["ausgaben"][0]["typ"], "t");
+    let priced = input("bewertung").replace(r#""q":"5S 1960""#, r#""kilopreis":"1000""#);
+    let price: Value = serde_json::from_str(&evaluate(priced).unwrap()).unwrap();
+    assert!(price["angebot"].is_number());
+    assert_eq!(price["angebot"], price["bewertung"]["type"]["grams"]);
+}

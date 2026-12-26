@@ -390,7 +390,11 @@ export function perPiece(grams: number, rate: number) {
   return (grams / 1000) * rate;
 }
 
-const euros = new Intl.NumberFormat('de-AT', { maximumFractionDigits: 5, minimumFractionDigits: 2 });
+// Der eingebettete JS-Interpreter hat kein Intl. Für die wenigen festen
+// Preisformate dieselbe Dezimaldarstellung wie in der Webansicht verwenden.
+const euros = typeof Intl === 'undefined'
+  ? {format: (n: number) => n.toFixed(5).replace(/(\.\d{2}.*?)0+$/, '$1').replace('.', ',')}
+  : new Intl.NumberFormat('de-AT', { maximumFractionDigits: 5, minimumFractionDigits: 2 });
 export const amount = (value: number) => euros.format(value) + ' €';
 
 interface Specimen {

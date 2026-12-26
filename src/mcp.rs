@@ -36,9 +36,10 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     let id = json!({"id":text});
     let version = json!({"type":"integer","minimum":0});
     let count = json!({"type":["integer","null"],"minimum":1,"maximum":1000});
-    let mut search = json!({"bereich":{"type":"string","enum":["muenzen","serien","alben","ausgaben"]},
+    let mut search = json!({"bereich":{"type":"string","enum":["muenzen","serien","alben","bereiche","ausgaben"]},
         "suche":text,"limit":{"type":"integer","minimum":1,"maximum":100},"offset":version});
-    search["album"] = text.clone();
+    search["album"] = json!({"type":["string","null"]});
+    search["bereichId"] = text.clone();
     search["status"] = json!({"enum":["offen","erfasst"],"type":"string"});
     search["ausgewaehlt"] = json!({"type":"boolean"});
     search["jahrStatus"] = json!({"type":"string","enum":["offen","vermutet","abgelesen"]});
@@ -79,7 +80,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         ),
         tool(
             "suchen",
-            "Seitenweise suchen (Standard 20). album/blatt für Serien oder Münzen, status für Serien, typ/jahr/jahrStatus/ausgewaehlt für Münzen. Weitere Seiten über offset.",
+            "Seitenweise suchen (Standard 20). album/blatt für Serien, Bereiche oder aktuelle Münzorte, album null für lose Münzen, bereichId für Münzen, status für Serien, typ/jahr/jahrStatus/ausgewaehlt für Münzen. Weitere Seiten über offset.",
             search,
             &["bereich"],
             false,
@@ -114,12 +115,12 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         ),
         tool(
             "umsortieren",
-            "Einzeln belegte Fächer derselben erfassten Reihe tauschen. Je Stück id, version und Zielfach fach. Erst ohne vorschau prüfen, dann mit der zurückgegebenen Kennung unverändert bestätigen. Für neue Bildpaare import.py --paar verwenden.",
-            json!({"serie":text,"reihe":{"type":"integer","minimum":1,"maximum":99999},"plaetze":{
+            "Einzeln belegte Fächer derselben Reihe tauschen. Genau eine Angabe aus serie, bereich oder album. Je Stück id, version und Zielfach fach. Erst ohne vorschau prüfen, dann mit der zurückgegebenen Kennung unverändert bestätigen. Für neue Bildpaare import.py --paar verwenden.",
+            json!({"serie":text,"bereich":text,"album":text,"reihe":{"type":"integer","minimum":1,"maximum":99999},"plaetze":{
                 "type":"array","minItems":2,"maxItems":1000,"items":{"type":"object","additionalProperties":false,
                 "required":["id","version","fach"],"properties":{"id":text,"version":version,"fach":{"type":"integer","minimum":1,"maximum":99999}}}},
                 "vorschau":text}),
-            &["serie", "reihe", "plaetze"],
+            &["reihe", "plaetze"],
             true,
         ),
         tool(
@@ -138,7 +139,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         ),
         tool(
             "entwurf_speichern",
-            "Vollständigen Zwischenstand ersetzen. Notiz mit offenen Fragen beibehalten. Je Münze reihe, fach, typ, vorn und ggf. hinten als [x,y,Durchmesser,Winkel] in Originalpixeln. Neue Typen unter ausgaben nach Kennung mit name.",
+            "Vollständigen Zwischenstand ersetzen. Notiz mit offenen Fragen beibehalten. Je Münze vorn und ggf. hinten als [x,y,Durchmesser,Winkel] in Originalpixeln. Bildlage optional mit reihe, fach, lage. Bekannte Stücke mit bestand (Inventarnummer) und version, ungeklärt mit bestand null. Neue Stücke ohne bestand mit typ. ort optional (null für lose, sonst Objekt mit album oder bereich und optional reihe, fach und lage), sonst bekannte unverändert, neue am Aufnahmeort. Neue Typen unter ausgaben nach Kennung mit name.",
             json!({"serie":text,"version":version,"notiz":{"type":"string"},"ergebnis":{"type":"object","properties":{"serie":text,"ausgaben":{"type":"object"},"muenzen":{"type":"array","items":{"type":"object"}}},"required":["serie","muenzen"]}}),
             &["serie", "version", "ergebnis", "notiz"],
             true,
@@ -181,22 +182,23 @@ fn search(db: &Connection, a: &Value) -> Result<Value> {
     let sql = match area {
         "muenzen" => {
             "SELECT json_object('id',printf('M%04d',m.num),'version',m.version,
-                'album',b.box,'blatt',b.sheet,'serie',b.id,'reihe',m.row_no,'fach',m.pocket,
+                'album',coalesce(m.box,a.box),'blatt',a.sheet,'bereichId',m.area,'serie',m.batch,'reihe',m.row_no,'fach',m.pocket,'lage',m.position,
                 'typ',m.type_id,'name',t.details->>'name','jahr',m.details->>'jahr',
                 'jahrStatus',m.details->>'jahrStatus','land',m.details->>'land',
                 'einschaetzung',m.details->>'einschaetzung','ausgewaehlt',m.details->'ausgewaehlt',
                 'wertMin',m.details->>'wertMin','wertMax',m.details->>'wertMax'),m.details||t.details
-                 FROM coins m JOIN types t ON m.type_id=t.id JOIN batches b ON m.batch=b.id ORDER BY m.num"
+                 FROM coins m JOIN types t ON m.type_id=t.id LEFT JOIN areas a ON m.area=a.id ORDER BY m.num"
         }
         "serien" => {
             "SELECT json_object('id',b.id,
                 'album',b.box,'blatt',b.sheet,'name',c.name,'modus',b.mode,
                 'anzahl',b.expected,'status',iif(b.finished IS NULL,'offen','erfasst'),
                 'version',coalesce(d.version,0),'bearbeitet',json_array_length(d.body,'$.ergebnis.muenzen')),b.notes
-                 FROM batches b JOIN containers c ON b.box=c.id LEFT JOIN drafts d ON d.batch=b.id ORDER BY b.finished IS NULL DESC,b.rowid DESC"
+                 FROM batches b LEFT JOIN containers c ON b.box=c.id LEFT JOIN drafts d ON d.batch=b.id ORDER BY b.finished IS NULL DESC,b.rowid DESC"
         }
+        "bereiche"=>"SELECT json_object('id',id,'album',box,'blatt',sheet,'name',name,'version',version),'' FROM areas ORDER BY box,sheet",
         "alben" => {
-            "SELECT json_object('id',id,'name',name,'art',kind,'land',country,'einband',
+            "SELECT json_object('id',id,'name',name,'version',version,'art',kind,'land',country,'einband',
                  (SELECT id FROM pictures WHERE box=containers.id AND side='einband')),'' FROM containers ORDER BY id"
         }
         "ausgaben" => "SELECT json_set(details,'$.id',id),'' FROM types ORDER BY id",
@@ -227,6 +229,7 @@ fn search(db: &Connection, a: &Value) -> Result<Value> {
         "status",
         "album",
         "blatt",
+        "bereichId",
         "jahrStatus",
     ];
     for field in filters {
@@ -235,14 +238,17 @@ fn search(db: &Connection, a: &Value) -> Result<Value> {
                 match field {
                     "status" => area == "serien" && matches!(v.as_str(), Some("offen" | "erfasst")),
                     "blatt" => {
-                        matches!(area, "serien" | "muenzen")
+                        matches!(area, "serien" | "muenzen" | "bereiche")
                             && v.as_u64().is_some_and(|n| (1..=99999).contains(&n))
                     }
                     "jahrStatus" => {
                         area == "muenzen"
                             && matches!(v.as_str(), Some("offen" | "vermutet" | "abgelesen"))
                     }
-                    "album" => matches!(area, "serien" | "muenzen") && v.is_string(),
+                    "album" => {
+                        (matches!(area, "serien" | "muenzen" | "bereiche") && v.is_string())
+                            || (area == "muenzen" && v.is_null())
+                    }
                     "jahr" => {
                         area == "muenzen" && v.as_u64().is_some_and(|n| (1..=3000).contains(&n))
                     }

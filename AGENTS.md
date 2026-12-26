@@ -10,3 +10,10 @@ Quellcode und private Daten müssen in getrennten Verzeichnisbäumen liegen. Nie
 - Bei der Fotoerfassung im privaten Bestand Serienkennung, Bildlage, Fachzählung und Jahrgangssicherheit abgleichen. Nur neue physische Stücke erfassen. Vor Übernahme eine Vorschau und Sicherung anlegen. Auswertungen und Sicherungen gehören ausschließlich in private Datenverzeichnisse.
 - Bei Webänderungen Modern Web Guidance berücksichtigen. Formulare, Bilddarstellung und Tastaturbedienung auf Desktop und Mobilgeräten prüfen.
 - Bun als Paketmanager und für den Web-Build verwenden. Die Weboberfläche ausschließlich in streng typisiertem TypeScript pflegen. Vor jeder Änderung die neueste stabile TypeScript-Version mit `bun info typescript version` prüfen, einschließlich neuer Hauptversionen. Bei Abweichung `bun add --dev --exact typescript@latest` ausführen und die Lockdatei mitführen. Keine Vorabversionen. `target`, `module` und ECMAScript-Bibliothek auf `ESNext` belassen. Browserunterstützung in WebKit und Chromium prüfen. Generiertes JavaScript gehört nur in das Build-Verzeichnis.
+
+## Architektur und Prüfung
+
+- Rust mit Axum und SQLite, striktes TypeScript mit Bun, selbst gehosteter Docker-Dienst. Änderungen am HTTP-Vertrag gemeinsam in Router, `src/openapi.rs`, Rollenprüfung, Browser und Tests pflegen. Die Weboberfläche greift ausschließlich über `/api/v1` auf das Archiv zu.
+- Such- und Wertregeln werden in Browser und eingebettetem QuickJS ausgeführt. Die gemeinsamen TypeScript-Module müssen ohne DOM, Netzwerk und Dateisystem auswertbar bleiben.
+- Lokal mit `bun install --frozen-lockfile --ignore-scripts`, `bun run check`, `bun test`, `bun run build`, `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`, `cargo test --locked --all-features` und `cargo build --locked --release` prüfen. Für manuelle Tests `ARCHIVE_DIR` immer auf ein neues externes Verzeichnis setzen.
+- Containerprüfungen im Pull Request testen beide Linux-Architekturen und die Wiederverwendung des Volumes. Die Veröffentlichung eines Images ist ein eigener, ausdrücklich beauftragter Vorgang.

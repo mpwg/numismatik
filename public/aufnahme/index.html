@@ -5,14 +5,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Fotos aufnehmen · Münzarchiv</title>
+  <title>Fotoaufnahme · Münzarchiv</title>
   <link rel="stylesheet" href="/aufnahme/aufnahme.css">
   <script type="module" src="/aufnahme/aufnahme.js"></script>
 </head>
 <body>
+  <a class="skip" href="#main">Zum Inhalt</a>
   <header>
     <div class="wrap row">
-      <a class="brand" href="/">
+      <a class="brand" href="/vergleich">
         <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
           <circle cx="20" cy="20" r="18"/><circle cx="20" cy="20" r="15.5" stroke-dasharray="1 2"/>
           <g id="petals"><ellipse cx="20" cy="12" rx="3" ry="5.5"/><ellipse cx="20" cy="28" rx="3" ry="5.5"/></g>
@@ -20,38 +21,43 @@
           <use href="#petals" transform="rotate(135 20 20)"/><circle cx="20" cy="20" r="2.5"/>
         </svg>Münzarchiv
       </a>
-      <a class="back" href="/">← Zum Katalog</a>
+      <a class="back" href="/vergleich">← Zum Katalog</a>
     </div>
   </header>
-  <main class="wrap">
+  <main class="wrap" id="main">
     <div class="hero row">
       <div>
-        <p class="kicker">Neue Serie</p>
-        <h1>Fotos aufnehmen</h1>
+        <p class="kicker" id="section">Fotoaufnahme</p>
+        <h1 id="heading">Aufnahmen</h1>
       </div>
-      <a href="#eingang" class="jump">Eingang <span id="counter"></span> ↓</a>
+      <nav aria-label="Fotoaufnahme">
+        <a id="inbox" href="/aufnahmen">Eingang</a>
+        <a id="create" href="/aufnahmen/neu" hidden>Fotos aufnehmen</a>
+      </nav>
     </div>
     <noscript>Bitte aktiviere JavaScript, um Fotos zu speichern und den Eingang anzusehen.</noscript>
+    <p id="loadStatus" role="status">Aufnahmen werden geladen …</p>
+    <div id="object" hidden></div>
     <div class="layout">
-      <form id="aufnahme" method="post" enctype="multipart/form-data">
-        <p id="saved" role="status" hidden></p>
+      <form id="aufnahme" aria-labelledby="heading" method="post" hidden enctype="multipart/form-data">
+        <p id="saved" tabindex="-1" role="status" hidden></p>
         <fieldset id="fields">
           <legend class="sr">Neue Aufnahmeserie</legend>
           <div class="pair">
-            <label id="existing" hidden>Behälter
+            <label id="existing" class="wide">Ort der Aufnahme
               <select id="choice"></select>
             </label>
-            <label id="kind">Art des Behälters
+            <label id="kind" hidden>Art des Behälters
               <select id="art" name="art">
                 <option>Album</option><option>Schachtel</option><option>Tablett</option>
-                <option>Etui</option><option>Sonstiges</option>
+                <option>Dose</option><option>Kiste</option><option>Etui</option><option>Sonstiges</option>
               </select>
             </label>
-            <label>Blatt / Einlage
-              <input id="blatt" name="blatt" type="number" inputmode="numeric" min="1" max="99999" value="1" required>
+            <label id="sheet" hidden>Blatt / Einlage <span>optional</span>
+              <input id="blatt" name="blatt" type="number" inputmode="numeric" min="1" max="99999">
             </label>
           </div>
-          <div id="new" class="pair new">
+          <div id="new" class="pair new" hidden>
             <label>Kennung
               <input id="album" name="album" required maxlength="40" autocapitalize="characters" spellcheck="false"
                 pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,39}" title="Mit Buchstabe oder Ziffer beginnen. Erlaubt sind A–Z, a–z, 0–9, Bindestrich und Unterstrich." placeholder="Kürzel">
@@ -60,7 +66,7 @@
               <input id="name" name="name" maxlength="120" required placeholder="Kurze Beschreibung">
             </label>
           </div>
-          <p id="duplicate" class="warn" hidden></p>
+          <p class="muted">Der Aufnahmeort bleibt beim Foto gespeichert. Wo die Münzen künftig liegen, legst du im Entwurf fest.</p>
           <div class="photos">
             <label>Wie zeigst du die Rückseite?
               <select name="modus" id="modus" aria-describedby="hint">
@@ -80,8 +86,8 @@
             <details class="tips">
               <summary>Tipps für gut lesbare Fotos</summary>
               <ul>
-                <li>Eine Serie pro Blatt oder Einlage. Fotografiere senkrecht von oben, mit allen Rändern und bei weichem Licht.</li>
-                <li>Halte bei beiden Bildern dieselbe Kante oben. Lege eine Karte mit Kennung und Blattnummer neben die Münzen.</li>
+                <li>Fotografiere senkrecht von oben, mit allen Rändern und bei weichem Licht.</li>
+                <li>Halte bei beiden Bildern dieselbe Kante oben. Bei einem Album hilft eine Karte mit Kennung und Blattnummer im Bild.</li>
                 <li>Prüfe Jahreszahlen und Münzzeichen. Fotografiere bei Bedarf einzelne Fächer zusätzlich und nenne Reihe und Fach in der Notiz.</li>
               </ul>
             </details>
@@ -98,24 +104,62 @@
           <button type="submit" class="primary" id="submit">Serie speichern</button>
         </fieldset>
       </form>
-      <aside aria-labelledby="queueTitle" id="eingang">
-        <div class="row">
-          <h2 id="queueTitle">Eingang</h2>
-          <button type="button" class="link" id="reload">Aktualisieren</button>
-        </div>
+      <aside id="guide" hidden aria-label="Hinweise zur Aufnahme">
         <div class="guide">
-          <h3>Vom Foto zum Katalog</h3>
+          <h2>Vom Foto zum Katalog</h2>
           <p>Die Serie bleibt offen, bis die Münzen erfasst sind. Es startet keine automatische KI-Auswertung.</p>
           <p>Vergleiche Münztypen und Jahrgänge auf <a href="https://de.numista.com/" target="_blank" rel="noopener noreferrer">Numista</a>.</p>
           <p>Mit dieser Bitte kannst du die Auswertung im Codex-Projektchat auf dem Mac starten.</p>
           <blockquote>„Bitte werte die offenen Serien aus und nimm die Münzen in den Katalog auf. Markiere unsichere Zuordnungen.“</blockquote>
-          <p>Codex und du könnt denselben Entwurf bearbeiten. Öffne eine Serie, um den Zwischenstand zu prüfen, zu ergänzen oder eine Ergebnisdatei einzulesen.</p>
+          <p>Codex und du könnt denselben Entwurf bearbeiten. Öffne im <a href="/aufnahmen">Eingang</a> eine Serie, um den Zwischenstand zu prüfen, zu ergänzen oder eine Ergebnisdatei einzulesen.</p>
         </div>
-        <p id="loadStatus" role="status">Serien werden geladen …</p>
-        <div id="list"></div>
-        <button id="more" class="link" type="button" hidden>Weitere Serien anzeigen</button>
       </aside>
     </div>
+    <section aria-labelledby="heading" id="eingang" hidden>
+      <div class="row">
+        <p id="counter"></p>
+        <button type="button" class="link" id="reload">Aktualisieren</button>
+      </div>
+      <div id="list"></div>
+      <nav id="pager" aria-label="Serien durchblättern"></nav>
+    </section>
+    <section id="draft" hidden aria-labelledby="heading">
+      <form id="draftForm" method="post" aria-labelledby="heading">
+        <fieldset id="draftFields">
+          <legend class="sr">Gemeinsamer Entwurf</legend>
+          <div class="row">
+            <a id="toSeries">Zur Aufnahmeserie</a>
+            <span id="draftInfo"></span>
+          </div>
+          <div class="strip" id="draftPhotos"></div>
+          <p class="note" id="occupied" hidden></p>
+          <label>Notizen und offene Fragen<textarea id="draftNote" rows="2" maxlength="8000"></textarea></label>
+          <div class="row">
+            <label>Stück<select id="piece"></select></label>
+            <button type="button" class="link" id="removePiece">Entfernen</button>
+            <button type="button" class="link" id="addPiece">+ Stück</button>
+          </div>
+          <datalist id="types"></datalist>
+          <div id="pieceFields"></div>
+          <details id="advanced">
+            <summary>Alle Felder und Münztypen als JSON</summary>
+            <label>Ergebnis<textarea id="rawDraft" rows="9" spellcheck="false"></textarea></label>
+            <button type="button" class="link" id="applyRaw">Änderungen anzeigen</button>
+          </details>
+          <label>Ergebnisdatei einlesen<input type="file" id="resultFile" accept=".json,application/json"></label>
+          <p id="draftStatus" role="status"></p>
+          <p id="draftError" class="failure" role="alert" hidden></p>
+          <div id="compare" hidden>
+            <label>Aktuelle Serverfassung zum Abgleich<textarea readonly rows="6" id="serverDraft"></textarea></label>
+            <button id="reconcile" type="button" class="link">Meine Eingaben mit der neuen Version weiterbearbeiten</button>
+          </div>
+          <div class="row">
+            <button type="submit" class="link" id="saveDraft">Entwurf speichern</button>
+            <button type="submit" class="primary" id="checkDraft">Speichern und prüfen</button>
+          </div>
+        </fieldset>
+      </form>
+    </section>
   </main>
   <footer class="wrap row">
     <span>Münzarchiv · Version {{version}}</span>
@@ -123,8 +167,9 @@
   </footer>
 
   <dialog id="resume" aria-labelledby="resumeTitle">
-    <form id="resumeForm">
+    <form id="resumeForm" method="post" aria-labelledby="resumeTitle">
       <fieldset>
+        <legend class="sr">Nachtrag</legend>
         <h2 id="resumeTitle" tabindex="-1" autofocus>Serie wieder öffnen</h2>
         <p id="resumeInfo"></p>
         <label>Gesamtzahl einschließlich vorhandener Stücke
@@ -144,44 +189,10 @@
     </form>
   </dialog>
 
-  <dialog id="draft" aria-labelledby="draftTitle">
-    <form id="draftForm">
-      <fieldset id="draftFields">
-        <div class="row"><span class="kicker">Gemeinsamer Entwurf</span>
-          <button type="button" class="link" id="closeDraft">Schließen</button></div>
-        <h2 id="draftTitle" tabindex="-1" autofocus>Serie bearbeiten</h2>
-        <div class="strip" id="draftPhotos"></div>
-        <p class="note" id="occupied" hidden></p>
-        <label>Notizen und offene Fragen<textarea id="draftNote" rows="2" maxlength="8000"></textarea></label>
-        <div class="row">
-          <label>Stück<select id="piece"></select></label>
-          <button type="button" class="link" id="addPiece">+ Stück</button>
-        </div>
-        <div id="pieceFields"></div>
-        <details id="advanced">
-          <summary>Alle Felder und Münztypen als JSON</summary>
-          <label>Ergebnis<textarea id="rawDraft" rows="9" spellcheck="false"></textarea></label>
-          <button type="button" class="link" id="applyRaw">Änderungen anzeigen</button>
-        </details>
-        <label>Ergebnisdatei einlesen<input type="file" id="resultFile" accept=".json,application/json"></label>
-        <p id="draftStatus" role="status"></p>
-        <p id="draftError" class="failure" role="alert" hidden></p>
-        <div id="compare" hidden>
-          <label>Aktuelle Serverfassung zum Abgleich<textarea readonly rows="6" id="serverDraft"></textarea></label>
-          <button id="reconcile" type="button" class="link">Meine Eingaben mit der neuen Version weiterbearbeiten</button>
-        </div>
-        <div class="row">
-          <button type="submit" class="link" id="saveDraft">Entwurf speichern</button>
-          <button type="submit" class="primary" id="checkDraft">Speichern und prüfen</button>
-        </div>
-      </fieldset>
-    </form>
-  </dialog>
-
   <dialog id="review" aria-labelledby="reviewTitle" aria-describedby="reviewCount">
     <h2 id="reviewTitle">Zuordnung prüfen</h2>
     <p id="reviewCount"></p>
-    <ul id="places"></ul>
+    <ol id="places" tabindex="0" aria-label="Zuordnungen"></ol>
     <p role="alert" id="importError" hidden></p>
     <div class="row">
       <button type="button" class="link" id="cancel" autofocus>Abbrechen</button>
@@ -192,8 +203,9 @@
   <template id="countEditor">
     <details class="count-editor">
       <summary>Kontrollzahl ändern</summary>
-      <form>
+      <form method="post" aria-label="Kontrollzahl">
         <fieldset>
+          <legend class="sr">Kontrollzahl</legend>
           <label>Stückzahl
             <input name="anzahl" type="number" inputmode="numeric" min="1" max="1000" step="1" autocomplete="off" placeholder="Offen">
           </label>

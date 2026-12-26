@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import type { Coin, CoinType, Photo, Side } from './archiv.js';
+import type { Coin, CoinType, Photo, Side } from './export.js';
+import { coinPath } from './navigation.js';
 import { button, node, span } from './dom.js';
 import { treffer, type Merkmale, type Suchfilter } from './suche.js';
 
@@ -13,13 +14,14 @@ interface Archiv {
   index: Map<string, Merkmale>;
   types: Map<string, CoinType>;
   seat: (a: Coin, b: Coin) => number;
-  albumText: (key: string) => string;
+  albumText: (key: string | null) => string;
   locationText: (c: Coin) => string;
   label: (c: Coin) => string;
   photoFor: (c: Coin, side: Side) => Photo | null;
   image: (p: Photo, alt: string, large: boolean) => HTMLImageElement;
   crop: (c: Coin, side: Side) => HTMLElement;
   pin: (c: Coin, side: Side) => HTMLElement | null;
+  schreiben: () => boolean;
   add: (a: Auswahl) => void;
   open: (c: Coin, coins: Coin[]) => void;
 }
@@ -111,14 +113,21 @@ export function katalog(a: Archiv) {
               node(
                 'figcaption',
                 {},
-                abweichend ? 'Frühere Aufnahme · ' + p.album + ' · Blatt ' + p.blatt : alt,
+                node(
+                  'a',
+                  { href: '/fotos/' + encodeURIComponent(p.id) },
+                  abweichend
+                    ? [alt, p.album, p.blatt && 'Blatt ' + p.blatt].filter(Boolean).join(' · ')
+                    : alt,
+                ),
               ),
             ),
           );
         }
         // In der Übersicht wählt der Bildpunkt zuerst die passende Zeile aus.
         delete pin.dataset.id;
-        pin.onclick = () => {
+        pin.onclick = (event) => {
+          event.preventDefault();
           markieren(c);
           platz.focus();
         };
@@ -130,14 +139,13 @@ export function katalog(a: Archiv) {
         markieren(c);
         pins[0]?.scrollIntoView({ block: 'center' });
       };
-      liste.append(
-        node(
-          'div',
-          { class: 'fundort-eintrag' },
-          platz,
-          aktion('Details', () => a.open(c, coins)),
-        ),
-      );
+      const link = node('a', { href: coinPath(c.id), 'aria-label': 'Details zu ' + c.id }, 'Details');
+      link.onclick = (event) => {
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        event.preventDefault();
+        a.open(c, coins);
+      };
+      liste.append(node('div', { class: 'fundort-eintrag' }, platz, link));
     }
     markieren(coins[0]);
     root.append(bilder, liste);
@@ -159,7 +167,7 @@ export function katalog(a: Archiv) {
         'div',
         { class: 'space' },
         node('strong', {}, summe(aus)),
-        anzahl(aus) > 0 && aktion('Zur Liste hinzufügen', () => a.add(aus), 'outline'),
+        a.schreiben() && anzahl(aus) > 0 && aktion('Zur Liste hinzufügen', () => a.add(aus), 'outline'),
       ),
     );
     if (anzahl(aus))
@@ -176,7 +184,11 @@ export function katalog(a: Archiv) {
       for (const [album, alle] of Map.groupBy([...gruppeCoins].sort(a.seat), (c) => c.album)) {
         body.append(node('h3', {}, a.albumText(album) + ' · ' + alle.length + ' Stück'));
         for (const [nr, coins] of Map.groupBy(alle, (c) => c.blatt)) {
-          const d = gruppe('Blatt ' + nr, coins.length + ' Stück', () => blatt(coins));
+          const d = gruppe(
+            nr ? 'Blatt ' + nr : album ? 'Direkt im Behälter' : 'Lose',
+            coins.length + ' Stück',
+            () => blatt(coins),
+          );
           d.open = !body.querySelector('details');
           body.append(d);
         }
@@ -220,7 +232,7 @@ export function katalog(a: Archiv) {
           'div',
           { class: 'find-actions' },
           aktion('Alle Standorte', () => orte(titel, aus)),
-          aktion('Zur Liste hinzufügen', () => a.add(aus)),
+          a.schreiben() && aktion('Zur Liste hinzufügen', () => a.add(aus)),
         ),
       );
     else inhalt.append(node('p', {}, 'Kein bestätigtes Stück'));

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Ein Längenpräfix (u32, Netzwerkreihenfolge), JSON und die Bilddaten in Reihenfolge.
-use crate::{Error, Result, check, connect, photo, store};
+use crate::{Error, Result, check, connect, orte, photo, store};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -74,7 +74,9 @@ pub fn receive(path: &Path) -> Result<()> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Order {
-    serie: String,
+    serie: Option<String>,
+    bereich: Option<String>,
+    album: Option<String>,
     reihe: i64,
     plaetze: Vec<Seat>,
     #[serde(default)]
@@ -116,11 +118,38 @@ pub(crate) fn reorder(
         .remove("vorschau");
     let plan: Order = serde_json::from_value(request.clone())
         .map_err(|_| Error::bad("Ungültige Fachzuordnung."))?;
-    let batch = store::one_batch(db, store::key(&plan.serie)?)?;
-    check(
-        batch["status"] == "erfasst" && (1..=99999).contains(&plan.reihe),
-        "Abgeschlossene Serie und gültige Reihe erforderlich.",
-    )?;
+    let mut batch = match (&plan.serie, &plan.bereich, &plan.album) {
+        (Some(id), None, None) => {
+            let batch = store::one_batch(db, store::key(id)?)?;
+            check(
+                batch["status"] == "erfasst",
+                "Abgeschlossene Serie erforderlich.",
+            )?;
+            batch
+        }
+        (None, Some(id), None) => json!({"bereich":id}),
+        (None, None, Some(id)) => {
+            orte::box_info(db, id)?;
+            json!({"album":id})
+        }
+        _ => {
+            return Err(Error::bad(
+                "Genau eine Serie, einen Bereich oder Behälter angeben.",
+            ));
+        }
+    };
+    if let Some(id) = batch["bereich"].as_str() {
+        let area = orte::area(db, id)?;
+        if area["album"] != batch["album"] || area["blatt"] != batch["blatt"] {
+            batch["id"] = Value::Null;
+        }
+        batch["album"] = area["album"].clone();
+        batch["blatt"] = area["blatt"].clone();
+    }
+    let album = batch["album"]
+        .as_str()
+        .ok_or_else(|| Error::bad("Behälter fehlt."))?;
+    check((1..=99999).contains(&plan.reihe), "Ungültige Reihe.")?;
     let with_images = !photos.is_empty();
     let count = plan.plaetze.len();
     check(
@@ -144,23 +173,35 @@ pub(crate) fn reorder(
     let mut used = BTreeSet::new();
     let mut lookup = db.prepare(
         "SELECT pocket,type_id,front,back,details,version FROM coins c
-         WHERE num=? AND batch=? AND row_no=? AND position='einzeln'
-         AND (SELECT count(*) FROM coins d WHERE d.batch=c.batch
+         WHERE num=? AND area IS ? AND box IS ? AND row_no=? AND position='einzeln'
+         AND (SELECT count(*) FROM coins d WHERE d.area IS c.area AND d.box IS c.box
               AND d.row_no=c.row_no AND d.pocket=c.pocket)=1",
     )?;
     for (i, p) in plan.plaetze.iter().enumerate() {
         let num = store::coin_number(&p.id)?;
         let (old, typ, front, back, raw, version) = lookup
-            .query_row(params![num, plan.serie, plan.reihe], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)?,
-                ))
-            })
+            .query_row(
+                params![
+                    num,
+                    batch["bereich"].as_str(),
+                    if batch["bereich"].is_null() {
+                        batch["album"].as_str()
+                    } else {
+                        None
+                    },
+                    plan.reihe
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                },
+            )
             .optional()?
             .ok_or_else(|| Error::bad("Kein Einzelstück in dieser Reihe."))?;
         if version != p.version {
@@ -251,11 +292,29 @@ pub(crate) fn reorder(
     }
     db.execute_batch("SAVEPOINT tausch")?;
     store::add_types(db, &Value::Object(plan.ausgaben))?;
-    let album = batch["album"]
-        .as_str()
-        .ok_or_else(|| Error::bad("Album fehlt."))?;
-    for (_, pic) in photos {
-        store::save_pic(db, album, Some(&plan.serie), "detail", pic)?;
+    let mut series = batch["id"].as_str().map(str::to_owned);
+    let mut created = false;
+    if with_images && series.is_none() {
+        series=db.query_row("SELECT id FROM batches WHERE box=? AND sheet IS ? AND area IS ? AND finished IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+            params![album,batch["blatt"].as_i64(),batch["bereich"].as_str()],|r|r.get(0)).optional()?;
+        if series.is_none() {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            db.execute("INSERT INTO batches(id,box,sheet,area,mode,notes,finished) VALUES(?,?,?,?,'wenden','Nahaufnahmen',CURRENT_TIMESTAMP)",
+                params![id,album,batch["blatt"].as_i64(),batch["bereich"].as_str()])?;
+            series = Some(id);
+            created = true;
+        }
+    }
+    for (i, (side, pic)) in photos.iter().enumerate() {
+        let side = if created && i < 2 {
+            side.as_str()
+        } else {
+            "detail"
+        };
+        store::save_pic(db, Some(album), series.as_deref(), side, pic)?;
+    }
+    if with_images && approval.is_some() {
+        result["serie"] = json!(series);
     }
     // Negative Fächer sind ausschließlich innerhalb dieser Transaktion sichtbar.
     for change in &writes {
@@ -266,6 +325,11 @@ pub(crate) fn reorder(
             "INSERT INTO changes(num,version,previous) VALUES(?,?,?)",
             params![change.num, p.version, change.previous.to_string()],
         )?;
+        if with_images {
+            db.execute("INSERT INTO captures(num,batch,front,back,front_region,back_region,row_no,pocket,position)
+                VALUES(?,?,?,?,?,?,?,?,'einzeln')",params![change.num,series,change.front,change.back,
+                change.details["vorn"].to_string(),change.details["hinten"].to_string(),plan.reihe,p.fach])?;
+        }
         db.execute("UPDATE coins SET pocket=?,type_id=?,front=?,back=?,details=?,version=version+1 WHERE num=?",
             params![p.fach,change.typ,change.front,change.back,change.details.to_string(),change.num])?;
     }

@@ -107,7 +107,7 @@
   color: var(--ruby);
   font-weight: 600;
 }
-.listen-eintrag :is(button, input),
+.listen-eintrag :is(a, button, input),
 .checklisten .check {
   scroll-margin-top: 120px;
 }
@@ -148,4 +148,14 @@
   .listen-status > div {
     flex-basis: 152px;
   }
+}
+
+.listen-links {
+  list-style: none;
+  padding: 0;
+}
+.listen-links a {
+  display: block;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
 }

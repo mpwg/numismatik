@@ -4,6 +4,7 @@ mod draft;
 mod intake;
 mod listen;
 mod mcp;
+mod orte;
 mod photo;
 mod store;
 #[cfg(test)]
@@ -132,12 +133,12 @@ fn connect(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 fn schema_version(db: &Connection) -> Result<i64> {
     let version = db.query_one("PRAGMA user_version", [], |r| r.get(0))?;
     check(
-        matches!(version, 0 | 3 | 4 | SCHEMA_VERSION),
+        matches!(version, 0 | 3 | 4 | 5 | SCHEMA_VERSION),
         if matches!(version, 1 | 2) {
             "Älterer Bestand. Eine externe Sicherung erstellen und die Kopie mit upgrade umstellen."
         } else {
@@ -148,6 +149,9 @@ fn schema_version(db: &Connection) -> Result<i64> {
 }
 
 fn migrate_schema(db: &mut Connection) -> Result<()> {
+    // Fremdschlüssel in unveränderten Tabellen behalten beim Austausch der
+    // alten Tabellen ihre Namen. Vor dem Commit alle Verweise prüfen.
+    db.execute_batch("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;")?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     // Ein parallel gestarteter Dienst kann die Umstellung inzwischen erledigt haben.
     let version = schema_version(&tx)?;
@@ -155,16 +159,31 @@ fn migrate_schema(db: &mut Connection) -> Result<()> {
         if version != 0 || tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? {
             draft::backup(&tx)?;
         }
-        if version == 0 {
-            tx.execute_batch(include_str!("schema.sql"))?;
-        }
         if version < 4 {
             tx.execute_batch(draft::SCHEMA)?;
         }
-        tx.execute_batch(listen::SCHEMA)?;
+        if version < 5 {
+            tx.execute_batch(listen::SCHEMA)?;
+        }
+        if tx
+            .prepare("SELECT 1 FROM sqlite_schema WHERE name='coins'")?
+            .exists([])?
+        {
+            orte::migrate(&tx)?;
+        } else {
+            check(version == 0, "Ungültiges Datenbankschema.")?;
+            tx.execute_batch(include_str!("schema.sql"))?;
+        }
+        check(
+            !tx.prepare("PRAGMA foreign_key_check")?.exists([])?
+                && tx.query_one("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))?
+                    == "ok",
+            "Integritätsprüfung nach Umstellung fehlgeschlagen.",
+        )?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     tx.commit()?;
+    db.execute_batch("PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON;")?;
     Ok(())
 }
 
@@ -195,6 +214,7 @@ fn upgrade(path: &Path) -> Result<()> {
         v == 1 || v == 2,
         "Nur Datenbankversionen 1 und 2 benötigen ein Upgrade.",
     )?;
+    draft::backup(&tx)?;
     tx.execute_batch("CREATE TABLE new_files(id TEXT PRIMARY KEY REFERENCES pictures(id), avif BLOB NOT NULL) STRICT;
        CREATE TABLE new_previews(id TEXT PRIMARY KEY REFERENCES pictures(id), avif BLOB NOT NULL) STRICT;")?;
     let ids = tx

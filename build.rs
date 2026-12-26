@@ -25,4 +25,21 @@ fn main() {
         status.success(),
         "TypeScript-Build fehlgeschlagen. Abhängigkeiten mit bun install --frozen-lockfile installieren und bun run check ausführen."
     );
+
+    let out = env::var_os("OUT_DIR").expect("Cargo-Ausgabeverzeichnis fehlt");
+    let status = Command::new("bun")
+        .args([
+            "build",
+            "public/auswertung.ts",
+            "--target=browser",
+            "--format=cjs",
+            "--outfile",
+        ])
+        .arg(std::path::Path::new(&out).join("auswertung.cjs"))
+        .status()
+        .expect("Bun fehlt.");
+    assert!(
+        status.success(),
+        "Auswertungsmodul konnte nicht gebaut werden."
+    );
 }

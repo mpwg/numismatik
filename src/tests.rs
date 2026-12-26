@@ -16,6 +16,50 @@ use tempfile::TempDir;
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
+const PREVIOUS_SCHEMA: &str = r#"CREATE TABLE IF NOT EXISTS containers (
+ id TEXT PRIMARY KEY COLLATE NOCASE,
+ name TEXT NOT NULL, kind TEXT NOT NULL, country TEXT NOT NULL DEFAULT '',
+ updated TEXT NOT NULL DEFAULT (date('now'))
+) STRICT;
+CREATE TABLE IF NOT EXISTS batches (
+ id TEXT PRIMARY KEY, box TEXT NOT NULL REFERENCES containers(id),
+ sheet INTEGER NOT NULL CHECK(sheet>=1), mode TEXT NOT NULL, notes TEXT NOT NULL,
+ expected INTEGER, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ finished TEXT, receipt TEXT UNIQUE,
+ UNIQUE(box,sheet)
+) STRICT;
+CREATE TABLE IF NOT EXISTS pictures (
+ id TEXT PRIMARY KEY, box TEXT NOT NULL REFERENCES containers(id),
+ batch TEXT REFERENCES batches(id), side TEXT NOT NULL,
+ width INTEGER NOT NULL, height INTEGER NOT NULL,
+ digest TEXT NOT NULL UNIQUE, extension TEXT NOT NULL, provenance TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS files (
+ id TEXT PRIMARY KEY REFERENCES pictures(id), avif BLOB NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS types (
+ id TEXT PRIMARY KEY, details TEXT NOT NULL CHECK(json_valid(details))
+) STRICT;
+CREATE TABLE IF NOT EXISTS coins (
+ num INTEGER PRIMARY KEY AUTOINCREMENT, batch TEXT NOT NULL REFERENCES batches(id),
+ row_no INTEGER NOT NULL, pocket INTEGER NOT NULL, position TEXT NOT NULL,
+ type_id TEXT NOT NULL REFERENCES types(id),
+ front TEXT NOT NULL REFERENCES pictures(id), back TEXT REFERENCES pictures(id),
+ details TEXT NOT NULL CHECK(json_valid(details)), version INTEGER NOT NULL DEFAULT 1,
+ UNIQUE(batch,row_no,pocket,position)
+) STRICT;
+CREATE INDEX IF NOT EXISTS coins_type ON coins(type_id);
+CREATE TABLE IF NOT EXISTS changes (
+ num INTEGER NOT NULL REFERENCES coins(num), version INTEGER NOT NULL,
+ previous TEXT NOT NULL CHECK(json_valid(previous)),
+ changed TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(num,version)
+) STRICT;
+CREATE TABLE IF NOT EXISTS previews (
+ id TEXT PRIMARY KEY REFERENCES pictures(id), avif BLOB NOT NULL
+) STRICT;
+"#;
+
 const PROXY: &str = "192.0.2.1";
 const HOST: &str = "test.example";
 const ORIGIN: &str = "https://test.example";
@@ -38,6 +82,8 @@ fn request(peer: &str, host: &str, path: &str) -> Builder {
     Request::builder()
         .uri(path)
         .header("host", host)
+        .header("x-authentik-uid", "test")
+        .header("x-archiv-rolle", "verwalten")
         .extension(ConnectInfo(addr))
 }
 
@@ -373,10 +419,15 @@ async fn web_pages_show_package_version_and_public_repository() {
             footer.contains(concat!("Version ", env!("CARGO_PKG_VERSION"))),
             "{path}"
         );
-        assert!(footer.contains(&format!("href=\"{repo}\"")), "{path}");
-        assert!(footer.contains("Quellcode auf GitHub"), "{path}");
+        let source = footer
+            .split("<a ")
+            .find(|link| link.starts_with(&format!("href=\"{repo}\"")))
+            .and_then(|link| link.split_once("</a>"))
+            .unwrap()
+            .0;
+        assert!(source.contains("Quellcode auf GitHub"), "{path}");
         assert!(
-            !footer.contains("download") && !footer.contains("{{"),
+            !source.contains("download") && !footer.contains("{{"),
             "{path}"
         );
     }
@@ -411,7 +462,7 @@ fn verify_upgrade(version: i64) -> crate::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("test.sqlite3");
     let db = rusqlite::Connection::open(&path)?;
-    db.execute_batch(include_str!("schema.sql"))?;
+    db.execute_batch(PREVIOUS_SCHEMA)?;
     db.execute_batch(
         "DROP TABLE files; DROP TABLE previews;
         CREATE TABLE files(id TEXT PRIMARY KEY, original BLOB NOT NULL, jpeg BLOB NOT NULL) STRICT;
@@ -443,7 +494,7 @@ fn verify_upgrade(version: i64) -> crate::Result<()> {
     let db = crate::init(&path)?;
     assert_eq!(
         db.query_one("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        5
+        6
     );
     for table in ["files", "previews"] {
         let mut stmt = db.prepare(&format!("SELECT * FROM {table}"))?;
@@ -619,7 +670,7 @@ fn reopen_preserves_catalogue_and_only_books_additions() -> crate::Result<()> {
     assert_eq!(opened["notiz"], "merken");
     assert_eq!(opened["ergebnis"]["muenzen"], json!([]));
     assert!(opened.get("beleg").is_none());
-    assert!(action(&mut db, "uebernehmen", old).is_err());
+    assert_eq!(action(&mut db, "uebernehmen", old)?, first);
     assert_eq!(
         store::collection(&db)?["fotos"][before["fotoVorn"].as_str().unwrap()]["seite"],
         "detail"
@@ -776,7 +827,7 @@ fn checklist_migration_backs_up_existing_catalog_once() -> crate::Result<()> {
         let path = dir.path().join("test.sqlite3");
         let old = rusqlite::Connection::open(&path)?;
         old.execute_batch("PRAGMA journal_mode=WAL;")?;
-        old.execute_batch(include_str!("schema.sql"))?;
+        old.execute_batch(PREVIOUS_SCHEMA)?;
         checklist_coins(&old)?;
         if version == 4 {
             old.execute_batch(crate::draft::SCHEMA)?;
@@ -786,11 +837,14 @@ fn checklist_migration_backs_up_existing_catalog_once() -> crate::Result<()> {
             )?;
         }
         old.pragma_update(None, "user_version", version)?;
-        let before = crate::store::collection(&old)?;
+        let mut before = None;
         for _ in 0..2 {
             let upgraded = crate::init(&path)?;
-            assert_eq!(crate::schema_version(&upgraded)?, 5);
-            assert_eq!(crate::store::collection(&upgraded)?, before);
+            assert_eq!(crate::schema_version(&upgraded)?, 6);
+            let catalog = crate::store::collection(&upgraded)?;
+            assert_eq!(catalog["muenzen"][0]["id"], "M9876");
+            assert_eq!(catalog["muenzen"][1]["fach"], 2);
+            assert_eq!(before.get_or_insert(catalog.clone()), &catalog);
             assert_eq!(crate::listen::all(&upgraded)?, json!({"listen":[]}));
             let draft_version: Option<i64> =
                 upgraded.query_one("SELECT max(version) FROM drafts", [], |r| r.get(0))?;
@@ -809,7 +863,8 @@ fn checklist_migration_backs_up_existing_catalog_once() -> crate::Result<()> {
         let copy = crate::connect(&copies[0])?;
         assert_eq!(crate::schema_version(&copy)?, version);
         assert!(copy.prepare("SELECT * FROM checklists").is_err());
-        assert_eq!(crate::store::collection(&copy)?, before);
+        assert_eq!(crate::cli::status(&copy)?["muenzen"], 2);
+        assert!(copy.prepare("SELECT * FROM areas").is_err());
     }
     Ok(())
 }
@@ -819,7 +874,7 @@ fn checklist_migration_aborts_on_invalid_backup_or_schema() -> crate::Result<()>
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("test.sqlite3");
     let db = rusqlite::Connection::open(&path)?;
-    db.execute_batch(include_str!("schema.sql"))?;
+    db.execute_batch(PREVIOUS_SCHEMA)?;
     db.execute_batch(
         "PRAGMA user_version=3; PRAGMA foreign_keys=OFF;
          INSERT INTO files VALUES('missing',X'00');",
@@ -832,11 +887,11 @@ fn checklist_migration_aborts_on_invalid_backup_or_schema() -> crate::Result<()>
     assert_eq!(crate::schema_version(&db)?, 3);
     assert!(db.prepare("SELECT * FROM drafts").is_err());
     assert!(db.prepare("SELECT * FROM checklists").is_err());
-    db.execute_batch("PRAGMA user_version=6")?;
+    db.execute_batch("PRAGMA user_version=7")?;
     assert!(crate::init(&path).is_err());
     assert_eq!(
         db.query_one("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        6
+        7
     );
     Ok(())
 }
@@ -1082,4 +1137,295 @@ async fn checklist_invalid_requests_leave_no_partial_writes() -> crate::Result<(
     }
     assert_eq!(lists(&app).await, before);
     Ok(())
+}
+
+#[test]
+fn schema_five_keeps_drafts_pictures_lists_and_historical_receipts() -> crate::Result<()> {
+    use crate::{draft, listen, orte, store};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.sqlite3");
+    let old = rusqlite::Connection::open(&path)?;
+    old.execute_batch(PREVIOUS_SCHEMA)?;
+    old.execute_batch(draft::SCHEMA)?;
+    old.execute_batch(listen::SCHEMA)?;
+    checklist_coins(&old)?;
+    old.execute_batch(r#"
+        PRAGMA user_version=5;
+        INSERT INTO checklists(id,name) VALUES('list','Test');
+        INSERT INTO checklist_entries(id,list_id,num) VALUES('entry','list',9876);
+        INSERT INTO batches(id,box,sheet,mode,notes) VALUES('pending','TEST',2,'einseitig','');
+        INSERT INTO pictures VALUES('new','TEST','sheet','detail',64,64,'other','png','');
+        INSERT INTO files VALUES('pic',X'0001'),('new',X'0203');
+        INSERT INTO previews VALUES('pic',X'04'),('new',X'05');
+        INSERT INTO drafts VALUES('pending',4,'{"ergebnis":{"serie":"pending","muenzen":[{"typ":"A"}]},"notiz":"Prüfen"}','stale',NULL);
+        INSERT INTO drafts VALUES('sheet',3,'{"ergebnis":{"serie":"sheet","muenzen":[]},"notiz":"OK"}','old',
+            '{"serie":"sheet","nummern":["M9876","M10000"],"anzahl":2,"sicherung":"test.sqlite3"}');
+        UPDATE coins SET position='einzeln', details='{"vorn":[1,2,3,4],"hinten":null}';
+        INSERT INTO changes(num,version,previous) VALUES(9876,1,
+            '{"reihe":1,"fach":3,"fotoVorn":"pic","fotoHinten":null,"vorn":[10,11,12,13]}');
+        UPDATE coins SET version=2,front='new' WHERE num=9876;
+    "#)?;
+    let expected_list = listen::all(&old)?;
+    let original = "SELECT num,batch,row_no,pocket,position,front,back,type_id,details,version FROM coins ORDER BY num";
+    let rows = |db: &rusqlite::Connection| -> crate::Result<Vec<Vec<rusqlite::types::Value>>> {
+        Ok(db
+            .prepare(original)?
+            .query_map([], |row| (0..10).map(|i| row.get(i)).collect())?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let before = rows(&old)?;
+    drop(old);
+    for _ in 0..2 {
+        let db = crate::init(&path)?;
+        assert_eq!(rows(&db)?, before);
+        assert_eq!(listen::all(&db)?, expected_list);
+        let catalog = store::collection(&db)?;
+        assert_eq!(catalog["bereiche"].as_object().unwrap().len(), 2);
+        let coin = &catalog["muenzen"][0];
+        assert_eq!(coin["bereich"], "B1");
+        assert_eq!(coin["fach"], 1);
+        assert_eq!(coin["aufnahmen"][0]["fach"], 3);
+        assert_eq!(coin["aufnahmen"][0]["vorn"], json!([10, 11, 12, 13]));
+        assert_eq!(coin["aufnahmen"][1]["fotoVorn"], "new");
+        assert_eq!(
+            db.query_one("SELECT avif FROM files WHERE id='pic'", [], |r| r
+                .get::<_, Vec<u8>>(0))?,
+            vec![0, 1]
+        );
+        let open = draft::read(&db, "pending")?;
+        assert_eq!(open["version"], 4);
+        assert_eq!(open["notiz"], "Prüfen");
+        assert_eq!(open["ergebnis"]["muenzen"][0]["typ"], "A");
+        assert!(open["vorschau"].is_null());
+        let receipt = orte::receipt(&db, "R1")?;
+        assert_eq!(receipt["nummern"], json!(["M9876", "M10000"]));
+        assert_eq!(receipt["sicherung"], "test.sqlite3");
+        assert_eq!(draft::read(&db, "sheet")?["beleg"], receipt);
+        assert_eq!(orte::receipts(&db)?, json!([receipt]));
+        assert_eq!(
+            draft::run(
+                &db,
+                "sheet",
+                "uebernehmen",
+                &json!({"serie":"sheet","version":3,"vorschau":"old"})
+            )?,
+            receipt
+        );
+        assert_eq!(crate::cli::status(&db)?["verweise"], 0);
+    }
+    let backups = std::fs::read_dir(dir.path())?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("sicherung-"))
+        .collect::<Vec<_>>();
+    assert_eq!(backups.len(), 1);
+    let restored = crate::connect(&backups[0].path())?;
+    assert_eq!(crate::schema_version(&restored)?, 5);
+    assert_eq!(rows(&restored)?, before);
+    assert_eq!(listen::all(&restored)?, expected_list);
+    assert!(restored.prepare("SELECT * FROM areas").is_err());
+    Ok(())
+}
+
+#[test]
+fn schema_five_fails_atomically_on_ambiguous_locations() -> crate::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("original.sqlite3");
+    let old = rusqlite::Connection::open(&path)?;
+    old.execute_batch(PREVIOUS_SCHEMA)?;
+    old.execute_batch(crate::draft::SCHEMA)?;
+    old.execute_batch(crate::listen::SCHEMA)?;
+    checklist_coins(&old)?;
+    old.execute_batch(
+        "PRAGMA user_version=5;
+        UPDATE coins SET position='oben' WHERE num=9876;
+        UPDATE coins SET pocket=1,position='OBEN' WHERE num=10000;",
+    )?;
+    assert!(crate::init(&path).is_err());
+    assert_eq!(crate::schema_version(&old)?, 5);
+    assert!(old.prepare("SELECT * FROM areas").is_err());
+    assert!(old.prepare("SELECT * FROM old_coins").is_err());
+    assert_eq!(crate::cli::status(&old)?["muenzen"], 2);
+    Ok(())
+}
+
+fn authenticated(role: &str, method: &str, path: &str) -> Builder {
+    let peer = SocketAddr::new(PROXY.parse().unwrap(), 4321);
+    Request::builder()
+        .uri(path)
+        .method(method)
+        .extension(ConnectInfo(peer))
+        .header("host", HOST)
+        .header("origin", ORIGIN)
+        .header("content-type", "application/json")
+        .header("x-numismatik", "1")
+        .header("x-authentik-uid", "test")
+        .header("x-archiv-rolle", role)
+}
+
+#[tokio::test]
+async fn contract_matches_routes_methods_and_effective_roles() {
+    use std::collections::BTreeSet;
+    let (_dir, app) = fixture();
+    let spec = json_body(
+        send(
+            &app,
+            authenticated("lesen", "GET", "/api/v1/openapi.json"),
+            Body::empty(),
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(spec["openapi"], "3.1.0");
+    let paths = spec["paths"].as_object().unwrap();
+    // Nach beiden Richtungen prüfen. Axum nennt die erlaubten Methoden
+    // für jeden Pfad, der Quelltextvergleich findet vergessene neue Pfade.
+    let mut ids = BTreeSet::new();
+    for code in [include_str!("web.rs"), include_str!("operations.rs")] {
+        for rest in code.split("\"/api/v1/").skip(1) {
+            let suffix = rest.split('"').next().unwrap();
+            if !suffix.is_empty() {
+                assert!(
+                    paths.contains_key(&format!("/api/v1/{suffix}")),
+                    "Vertrag fehlt für {suffix}"
+                );
+            }
+        }
+    }
+    for (path, routes) in paths {
+        let target = path.replace("{id}", "TEST").replace("{eintrag}", "M0001");
+        let probe = send(
+            &app,
+            authenticated("verwalten", "OPTIONS", &target),
+            Body::empty(),
+            StatusCode::METHOD_NOT_ALLOWED,
+        )
+        .await;
+        let methods: BTreeSet<_> = probe.headers()["allow"]
+            .to_str()
+            .unwrap()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| *s != "HEAD")
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let routes = routes.as_object().unwrap();
+        assert_eq!(methods, routes.keys().cloned().collect(), "{path}");
+        for (verb, op) in routes {
+            let method = verb.to_ascii_uppercase();
+            assert!(ids.insert(op["operationId"].as_str().unwrap()));
+            let minimum = match (path.starts_with("/api/v1/verwaltung/"), verb.as_str()) {
+                (true, _) => "verwalten",
+                (false, "get") => "lesen",
+                _ => "bearbeiten",
+            };
+            assert_eq!(op["x-required-role"], minimum, "{method} {path}");
+            assert!(op["responses"]["403"].is_object());
+            if verb != "get" {
+                assert!(
+                    op["parameters"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|p| p["name"] == "X-Numismatik" && p["required"] == true)
+                );
+            }
+            for role in ["lesen", "bearbeiten"] {
+                if minimum == "verwalten" || (minimum == "bearbeiten" && role == "lesen") {
+                    let denied = send(
+                        &app,
+                        authenticated(role, &method, &target),
+                        "{}",
+                        StatusCode::FORBIDDEN,
+                    )
+                    .await;
+                    assert!(json_body(denied).await["error"].is_string());
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn api_transactions_validate_payloads_versions_and_location_links() {
+    let (_dir, app) = fixture();
+    let invoke = async |method: &str, path: &str, data: Value, code: StatusCode| {
+        json_body(
+            send(
+                &app,
+                authenticated("bearbeiten", method, path),
+                data.to_string(),
+                code,
+            )
+            .await,
+        )
+        .await
+    };
+    let ok = StatusCode::OK;
+    for id in ["A", "B"] {
+        let result = invoke(
+            "POST",
+            "/api/v1/aufbewahrung",
+            json!({"id":id,"name":"Probe","art":"Kiste"}),
+            ok,
+        )
+        .await;
+        assert_eq!(result["id"], id);
+    }
+    let area = invoke(
+        "POST",
+        "/api/v1/bereiche",
+        json!({"album":"A","blatt":2,"name":"Einlage"}),
+        ok,
+    )
+    .await;
+    let url = format!("/api/v1/bereiche/{}", area["id"].as_str().unwrap());
+    let saved = invoke(
+        "PATCH",
+        &url,
+        json!({"album":"B","blatt":3,"version":1}),
+        ok,
+    )
+    .await;
+    assert_eq!(saved["id"], area["id"]);
+    assert_eq!(saved["version"], 2);
+    invoke(
+        "PATCH",
+        &url,
+        json!({"name":"Veraltet","version":1}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(invoke("GET", &url, Value::Null, ok).await, saved);
+    for (path, status) in [
+        ("/api/v1/muenzen?seite=0", 400),
+        ("/api/v1/fotos/TEST/ausschnitt?x=-1", 400),
+        ("/api/v1/fehlend", 404),
+    ] {
+        let data = invoke(
+            "GET",
+            path,
+            Value::Null,
+            StatusCode::from_u16(status).unwrap(),
+        )
+        .await;
+        assert!(data["error"].is_string());
+    }
+    for path in [
+        "/verwaltung",
+        "/verwaltung/integritaet",
+        "/verwaltung/erstimport",
+        "/verwaltung/sicherungen",
+    ] {
+        send(
+            &app,
+            authenticated("bearbeiten", "GET", path),
+            Body::empty(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    let dup = authenticated("lesen", "POST", "/api/v1/aufbewahrung")
+        .header("x-archiv-rolle", "verwalten");
+    send(&app, dup, "{}", StatusCode::FORBIDDEN).await;
 }

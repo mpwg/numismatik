@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Dieselben Regeln für Browser und REST-API. Kein DOM oder gebietsschemaabhängiger Vergleich.
+import { merkmale, treffer, zerlegen, type Merkmale } from './suche.js';
+import { asOf, assess, seriesInfo, type Issue } from './werte.js';
+
+export const priorities = ['Potenziell wertvoll', 'Interessant', 'Offen', 'Keine Besonderheit'] as const;
+export const yearStates = ['abgelesen', 'vermutet', 'offen'] as const;
+export const imageSides = ['vorn', 'hinten'] as const;
+export type Side = (typeof imageSides)[number];
+type Region = [x: number, y: number, diameter: number, angle: number];
+
+export interface Editable {
+  typ: string;
+  typSicher: boolean;
+  paarung: string;
+  land: string;
+  jahr: number | null;
+  jahrStatus: (typeof yearStates)[number];
+  erhaltung: string;
+  beobachtung: string;
+  pruefen: string;
+  praegequalitaet: string;
+  einschaetzung: (typeof priorities)[number];
+  praegestaette: string;
+  frage: string;
+  ausgewaehlt: boolean;
+  wertMin: number | null;
+  wertMax: number | null;
+  wertQuelle: string;
+  wertStand: string;
+}
+
+interface Aufnahme {
+  album: string | null;
+  blatt: number | null;
+  reihe: number | null;
+  fach: number | null;
+  lage: string | null;
+  fotoVorn: string;
+  fotoHinten: string | null;
+  vorn: Region;
+  hinten: Region | null;
+}
+
+export interface Coin extends Editable, Aufnahme {
+  id: string;
+  version: number;
+  bereich: string | null;
+  aufnahmen: (Aufnahme & { serie: string })[];
+}
+
+export interface Album {
+  version: number;
+  id: string;
+  name: string;
+  art: string;
+  land: string;
+  einband: string | null;
+}
+
+export interface CoinType extends Issue {
+  wert?: number | null;
+  name: string;
+  motiv: string;
+  material: string;
+  masse: string;
+  durchmesser: string;
+  rand: string;
+  grund: string;
+  katalog: number | null;
+  vergleich: Record<string, string>;
+}
+
+export interface Photo {
+  id: string;
+  serie: string | null;
+  album: string | null;
+  blatt: number | null;
+  seite: Side | 'detail' | 'einband';
+  breite: number;
+  hoehe: number;
+  url: string;
+  vorschau: string;
+}
+
+export interface Bereich {
+  id: string;
+  album: string;
+  blatt: number;
+  name: string;
+  version: number;
+}
+
+export interface Collection {
+  bereiche: Record<string, Bereich>;
+  muenzen: Coin[];
+  alben: Record<string, Album>;
+  ausgaben: Record<string, CoinType>;
+  fotos: Record<string, Photo>;
+}
+
+type CsvCell = string | number | null | undefined;
+
+export const titel = (c: Coin, t?: CoinType) => (t?.name || 'Unbestimmt') + (c.typSicher ? '' : ' ?');
+export const year = (c: Coin) => (c.jahr ? c.jahr + (c.jahrStatus === 'vermutet' ? ' ?' : '') : 'Jahr offen');
+
+// Ein Behälter darf selbst „lose“ heißen. Der Doppelpunkt kommt in Kennungen nicht vor.
+export const ortFilter = (id: string | null) => (id === 'lose' ? ':lose' : (id ?? 'lose'));
+
+export function standort(c: Pick<Aufnahme, 'album' | 'blatt' | 'reihe' | 'fach' | 'lage'>) {
+  if (!c.album) return 'Lose';
+  return [
+    c.album,
+    c.blatt != null && 'Blatt ' + c.blatt,
+    c.reihe != null && 'Reihe ' + c.reihe,
+    c.fach != null && 'Fach ' + c.fach,
+    c.lage === 'einzeln' ? '' : c.lage,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function kennung(a: string, b: string) {
+  const x = a.match(/\d+|\D+/g) ?? [];
+  const y = b.match(/\d+|\D+/g) ?? [];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    if (x[i] !== y[i]) return Number(x[i]) - Number(y[i]) || (x[i] < y[i] ? -1 : 1);
+  }
+  return x.length - y.length;
+}
+
+export const seat = (a: Coin, b: Coin) =>
+  kennung(a.album ?? '', b.album ?? '') ||
+  (a.blatt ?? 0) - (b.blatt ?? 0) ||
+  (a.reihe ?? 0) - (b.reihe ?? 0) ||
+  (a.fach ?? 0) - (b.fach ?? 0) ||
+  kennung(a.id, b.id);
+
+export function katalogpreis(c: Coin, t?: CoinType) {
+  if (!c.typSicher || c.jahrStatus !== 'abgelesen' || !c.jahr) return null;
+  const info = assess(c, t?.katalog);
+  if (info?.conflict) return null;
+  const raw = t?.vergleich?.[c.jahr] ?? info?.ss;
+  if (raw === null || raw === undefined || raw === '') return null;
+  const value = Number(String(raw).replace(',', '.'));
+  return Number.isFinite(value) ? value : null;
+}
+
+export function frage(c: Coin) {
+  return (
+    c.frage?.trim() ||
+    (c.typSicher && c.jahrStatus === 'abgelesen'
+      ? 'Wie sind Erhaltung und Besonderheiten einzuschätzen? Welche Verkaufsspanne ist für vergleichbare Stücke belegt?'
+      : 'Welcher Typ und Jahrgang lassen sich am Original bestätigen? Gibt es Hinweise auf eine seltene Variante?')
+  );
+}
+
+export const normalize = (value: string) =>
+  String(value)
+    .toLowerCase()
+    .replaceAll('ß', 'ss')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[,·/]+/g, ' ')
+    .replace(/\bseite\b/g, 'blatt')
+    .replace(/\b(blatt|reihe|fach)\s*0*(\d+)\b/g, '$1#$2')
+    .trim();
+
+export const pruefen = (c: Coin, priority: number) =>
+  priority === 2 ||
+  !!c.pruefen ||
+  !c.typSicher ||
+  c.jahrStatus !== 'abgelesen' ||
+  c.einschaetzung === 'Offen';
+
+// Beim Tippen nur die vorbereiteten Merkmale durchsuchen. Nach einer Korrektur
+// reicht es, den Index des betroffenen Exemplars zu erneuern.
+export function suchindex(daten: Collection) {
+  const index = new Map<string, Merkmale>();
+  const serienNamen = new Map<string, string>();
+  const searchText = new Map<string, string>();
+  const prioritiesById = new Map<string, number>();
+  const priority = (c: Coin) => prioritiesById.get(c.id)!;
+  const guidePrice = (c: Coin) => katalogpreis(c, daten.ausgaben[c.typ]);
+
+  function remember(c: Coin) {
+    const t = daten.ausgaben[c.typ];
+    const issue = seriesInfo(t, c.typSicher);
+    prioritiesById.set(c.id, assess(c, t?.katalog)?.priority ?? 0);
+    const merkmaleDerMuenze = merkmale(c, t);
+    index.set(c.id, merkmaleDerMuenze);
+    if (merkmaleDerMuenze.serie) serienNamen.set(normalize(merkmaleDerMuenze.serie), merkmaleDerMuenze.serie);
+    searchText.set(
+      c.id,
+      normalize(
+        [
+          c.id,
+          c.album && daten.alben[c.album]?.name,
+          c.bereich && daten.bereiche[c.bereich]?.name,
+          c.land,
+          standort(c),
+          titel(c, t),
+          year(c),
+          issue.text,
+          ...issue.links.map(({ id }) => (id ? 'Numista #' + id + ' ' + id : 'Numista')),
+          t?.motiv,
+          t?.material,
+          c.erhaltung,
+          c.einschaetzung,
+          c.jahrStatus,
+          c.beobachtung,
+          c.pruefen,
+          c.praegestaette,
+          c.praegequalitaet,
+          c.wertQuelle,
+          c.frage,
+        ].join(' '),
+      ),
+    );
+  }
+
+  function suchanfrage(text: string) {
+    // Ein Serienname kann selbst einen Jahrgang enthalten, etwa „Olympia 1964“.
+    const serie = serienNamen.get(normalize(text));
+    return serie ? { filter: { serie }, rest: '' } : zerlegen(text);
+  }
+
+  function sortResults(results: Coin[], mode = '') {
+    const key = (c: Coin) =>
+      mode === 'jahr'
+        ? c.jahrStatus === 'abgelesen'
+          ? c.jahr
+          : null
+        : ((mode === 'hoch' ? c.wertMax : c.wertMin) ?? guidePrice(c));
+    results.sort((a, b) => {
+      if (mode === 'platz') return seat(a, b);
+      if (!mode)
+        return (
+          priority(b) - priority(a) ||
+          priorities.indexOf(a.einschaetzung) - priorities.indexOf(b.einschaetzung) ||
+          seat(a, b)
+        );
+      const x = key(a),
+        y = key(b);
+      if (x == null || y == null) return Number(x == null) - Number(y == null) || seat(a, b);
+      return (mode === 'hoch' ? y - x : x - y) || seat(a, b);
+    });
+  }
+
+  function filtern(p: Record<string, string>) {
+    const { filter, rest } = suchanfrage(p.q || '');
+    const terms = normalize(rest).split(/\s+/).filter(Boolean);
+    const sicher: Coin[] = [],
+      moeglich: Coin[] = [];
+    for (const c of daten.muenzen) {
+      if (
+        (p.begutachtung === '1' && !c.ausgewaehlt) ||
+        (p.pruefliste === '1' && !pruefen(c, priority(c))) ||
+        (p.hinweis === 'alle' && !priority(c)) ||
+        (p.hinweis === 'zuerst' && priority(c) !== 2) ||
+        (p.hinweis === 'weitere' && priority(c) !== 1) ||
+        (p.aufbewahrung && ortFilter(c.album) !== p.aufbewahrung) ||
+        (p.bereich && c.bereich !== p.bereich) ||
+        (p.blatt && String(c.blatt ?? '') !== p.blatt) ||
+        (p.typ && c.typ !== p.typ) ||
+        (p.einschaetzung && c.einschaetzung !== p.einschaetzung) ||
+        (p.jahrstatus && c.jahrStatus !== p.jahrstatus) ||
+        (p.wert === '1' && c.wertMin == null && guidePrice(c) == null)
+      )
+        continue;
+      const text = searchText.get(c.id)!;
+      if (
+        !terms.every((w) =>
+          w.includes('#') || /^\d+$/.test(w) ? text.split(/\s+/).includes(w) : text.includes(w),
+        )
+      )
+        continue;
+      const status = treffer(index.get(c.id)!, filter);
+      if (status === 'sicher') sicher.push(c);
+      if (status === 'moeglich') moeglich.push(c);
+    }
+    const mode = p.sortierung || (p.begutachtung === '1' ? 'platz' : '');
+    sortResults(sicher, mode);
+    sortResults(moeglich, mode);
+    return { sicher, moeglich };
+  }
+
+  function serien(text: string) {
+    const { filter, rest } = suchanfrage(text);
+    const words = normalize(rest).split(/\s+/);
+    const groups = new Map<string, { serie: string; sicher: Coin[]; moeglich: Coin[] }>();
+    for (const c of daten.muenzen) {
+      const features = index.get(c.id)!;
+      const { serie, nennwert } = features;
+      if ((!serie && text.trim()) || (filter.serie && filter.serie !== serie)) continue;
+      const t = daten.ausgaben[c.typ];
+      const data = normalize([serie, t?.name, t?.motiv, t?.material, c.land, nennwert].join(' '));
+      if (!words.every((w) => data.includes(w))) continue;
+      const status = serie ? treffer(features, { ...filter, serie }) : 'moeglich';
+      if (status === 'nein') continue;
+      const group = groups.get(serie) ?? { serie, sicher: [] as Coin[], moeglich: [] as Coin[] };
+      group[status].push(c);
+      groups.set(serie, group);
+    }
+    return [...groups.values()];
+  }
+
+  for (const c of daten.muenzen) remember(c);
+  return { filtern, index, remember, suchanfrage, serien };
+}
+
+export function suchen(daten: Collection, parameter: Record<string, string>) {
+  return suchindex(daten).filtern(parameter);
+}
+
+function csvCell(value: CsvCell) {
+  const s = String(value ?? '');
+  return '"' + (/^[\s\u0000-\u001f]*[=+@-]/.test(s) ? "'" : '') + s.replaceAll('"', '""') + '"';
+}
+
+export function csv(daten: Collection, items: Coin[], expert: boolean, places: boolean): string {
+  const rows: CsvCell[][] = expert
+    ? [
+        [
+          'Nummer',
+          'Land',
+          'Münze',
+          'Serie',
+          'Numista',
+          'Numista Alternative',
+          'Jahr',
+          'Jahrstatus',
+          'Prägestätte',
+          'Erhaltung',
+          'Fotoeindruck',
+          'Gegenansicht',
+          'Frage',
+          ...(places ? ['Standort'] : []),
+        ],
+      ]
+    : [
+        [
+          'Nummer',
+          'Behälter',
+          'Name',
+          'Bereich',
+          'Blatt',
+          'Reihe',
+          'Fach',
+          'Lage',
+          'Land',
+          'Münztyp',
+          'Typ sicher',
+          'Jahr',
+          'Jahrstatus',
+          'Prägestätte',
+          'Material laut Typ',
+          'Prägequalität',
+          'Erhaltung',
+          'Beobachtung',
+          'Einschätzung',
+          'Prüfauftrag',
+          'Gegenansicht',
+          'Werthinweis',
+          'Worauf achten',
+          'OeNB je Stück',
+          'Metallankauf (Beispiel oder Schwelle)',
+          'Metallquelle',
+          'Recherche vom',
+          'Serie',
+          'Typquelle',
+          'Numista Alternative',
+          'Katalog ss EUR',
+          'Von EUR',
+          'Bis EUR',
+          'Wertquelle',
+          'Wertstand',
+          'Begutachtung',
+          'Frage',
+          'Aufnahmeserien',
+          'Plätze bei Aufnahme',
+        ],
+      ];
+  for (const c of items) {
+    const t = daten.ausgaben[c.typ];
+    const info = assess(c, t?.katalog);
+    const issue = seriesInfo(t, c.typSicher);
+    const references = [issue.text, issue.links[0].url, issue.links[1]?.url];
+    rows.push(
+      expert
+        ? [
+            c.id,
+            c.land,
+            titel(c, t),
+            ...references,
+            c.jahr,
+            c.jahrStatus,
+            c.praegestaette,
+            c.erhaltung,
+            c.beobachtung,
+            c.paarung,
+            frage(c),
+            ...(places ? [standort(c)] : []),
+          ]
+        : [
+            c.id,
+            c.album ?? 'Lose',
+            c.album && daten.alben[c.album]?.name,
+            c.bereich,
+            c.blatt,
+            c.reihe,
+            c.fach,
+            c.lage,
+            c.land,
+            t?.name,
+            c.typSicher ? 'ja' : 'nein',
+            c.jahr,
+            c.jahrStatus,
+            c.praegestaette,
+            t?.material,
+            c.praegequalitaet,
+            c.erhaltung,
+            c.beobachtung,
+            c.einschaetzung,
+            c.pruefen,
+            c.paarung,
+            info?.hint,
+            info?.detail,
+            info?.bank,
+            info?.metal,
+            info?.type.quote?.url,
+            info && asOf,
+            ...references,
+            katalogpreis(c, t)?.toFixed(2).replace('.', ','),
+            c.wertMin?.toFixed(2).replace('.', ','),
+            c.wertMax?.toFixed(2).replace('.', ','),
+            c.wertQuelle,
+            c.wertStand,
+            c.ausgewaehlt ? 'ja' : 'nein',
+            c.frage,
+            c.aufnahmen.map((a) => a.serie).join(' | '),
+            c.aufnahmen.map((a) => standort(a)).join(' | '),
+          ],
+    );
+  }
+  const csv = rows.map((row) => row.map(csvCell).join(';')).join('\r\n');
+  return '\ufeff' + csv;
+}
