@@ -5,7 +5,7 @@ Privates Münzarchiv zum Selbsthosten. Das responsive Web-Frontend dient der Suc
 
 ## Lokal mit Docker
 
-GitHub Actions veröffentlicht das Projekt-Image für Linux auf AMD64 und ARM64 in der GitHub Container Registry. Der folgende Aufruf liest die offizielle Repository-Adresse aus `Cargo.toml` und verwendet das fertige Image.
+Bei einer ausdrücklich ausgelösten Freigabe veröffentlicht GitHub Actions das Projekt-Image für Linux auf AMD64 und ARM64 in der GitHub Container Registry. Der folgende Aufruf liest die offizielle Repository-Adresse aus `Cargo.toml` und verwendet das fertige Image.
 
 ```sh
 export NUMISMATIK_IMAGE="ghcr.io/$(sed -n 's|^repository = "https://github.com/\([^"]*\)"$|\1|p' Cargo.toml):latest"
@@ -24,12 +24,64 @@ docker compose up --build -d
 
 **Betrieb im Netzwerk** benötigt einen authentifizierenden Reverse-Proxy. Die Anwendung hat keine eigene Anmeldung. Im Container wird ein gemeinsamer Bestand bearbeitet. Für einen privaten Server den Portabschnitt vollständig entfernen, nur den authentifizierenden Proxy über ein internes Netzwerk anbinden und die Umgebungsvariablen `TRUSTED_PROXY` auf dessen feste Quell-IP und `PUBLIC_ORIGIN` auf die exakte externe HTTPS-Adresse setzen. Alle Routen einschließlich der API und der Bilder schützen. Den Host-Header erhalten. Der Dienst vergleicht die TCP-Quelle mit dem konfigurierten Proxy. Eine private Verbindung zum Server und restriktive Gruppenfreigabe einrichten. Keine öffentliche Portfreigabe. Daten auf einem lokalen Dateisystem mit SQLite-Sperren und separater Sicherung ablegen.
 
+## Anmeldung und Rechte mit Authentik
+
+Ohne die beiden Proxy-Variablen gilt der lokale Einzelplatzbetrieb mit der Rolle **Verwalten** und einem lokalen Hostnamen. Jeder Client, der den Prozess erreichen und einen solchen Host-Header setzen kann, hätte Vollzugriff. Deshalb diesen Modus nur auf einem vertrauenswürdigen Rechner mit isoliertem Netzwerk einsetzen.
+
+Im Netzwerk gilt für Webansichten, Fotos, Downloads und alle API-Versionen derselbe Ablauf.
+
+1. In Authentik einen Proxy-Provider für die Anwendung mit Zugriffspolitik und eigenen Gruppen einrichten. Eine [Scope-Zuordnung für zusätzliche Header](https://docs.goauthentik.io/add-secure-apps/providers/proxy/custom_headers/) im Provider aktivieren. Aus den administrativ verwalteten Gruppen den Header `X-Archiv-Rolle` mit `lesen`, `bearbeiten` oder `verwalten` bilden. Ohne Zuordnung bleibt er leer. Bei mehreren Rollen im selben Feld, getrennt durch `|`, gilt die höchste bekannte Rolle. Benutzer dürfen die Zuordnung nicht selbst ändern.
+2. Am Proxy vom Client gelieferte Identitäts- und Rollenheader vor der Authentifizierung entfernen. Bei [Caddy mit Forward Auth](https://docs.goauthentik.io/add-secure-apps/providers/proxy/server_caddy/) die Reihenfolge mit `route` festlegen und nach erfolgreicher Prüfung `copy_headers X-Authentik-Uid X-Archiv-Rolle` verwenden. Nur diese bestätigten Werte weiterreichen. Zugangsdaten vor dem Archiv entfernen. Den Outpost-Pfad nach der Anleitung direkt an den Outpost leiten.
+3. Für Seiten nach der Anmeldung den ursprünglichen Pfad samt Query auf demselben erlaubten HTTPS-Ursprung wiederherstellen. Anfragen an `/api/*` bei fehlender Sitzung mit HTTP 401 beantworten. Login-HTML und automatische Wiederholung von Schreibzugriffen vermeiden.
+4. Für externe Programme einen eigenen, möglichst gering berechtigten Dienstzugang einrichten. Der Proxy prüft das für seinen Provider ausgestellte [OAuth-Bearer-Token](https://docs.goauthentik.io/add-secure-apps/providers/proxy/header_authentication/). Ein Authentik-Verwaltungstoken eignet sich dafür nicht. Weder Tokens noch Cookies oder Rollen in Links schreiben.
+
+Vor einer Umstellung in der Zielumgebung mit separaten Testkonten prüfen, ob `GET /api/v1/sitzung` die erwartete Rolle zeigt und ob ein Direktlink nach der Anmeldung einschließlich Suchparametern wieder erscheint. Fehlende UID muss 401, fehlende Rolle oder unzulässiger Zugriff 403 ergeben. Eingeschleuste Header dürfen keinen Zugriff gewähren. Mit dem Dienstkonto zusätzlich erlaubte und verbotene Aufrufe sowie den Ablauf der Berechtigung testen. Erst nach einer erfolgreichen Wiederherstellungsprobe umschalten.
+
+## Direktlinks und REST-API
+
+Der Link **REST-API** im Katalog öffnet `/api/v1/openapi.json`. Die OpenAPI-3.1-Beschreibung enthält Eingaben, Antworten, Fehler und je Operation die Mindestrolle in `x-required-role`. Die Tabelle verwendet API-Pfade relativ zu `/api/v1`. Bearbeiten umfasst Lesen, Verwalten umfasst beide Rollen.
+
+| Bedienweg und Seite | API | Mindestrolle | Prüfung |
+| --- | --- | --- | --- |
+| Vergleich, Münzen, Fotos, Blätter und Prüfliste unter `/vergleich`, `/muenzen`, `/fotos`, `/blaetter`, `/pruefliste` | `GET /bestand`, `/muenzen`, `/export.csv` | Lesen | Navigation, Suche, CSV |
+| Prägeserien `/serien`, Wert und Quellen `/werte`, Händlerangebot im Münzdetail | `GET /serien?q=…`, `/werte`, `/muenzen/{id}/bewertung?kilopreis=…` | Lesen | Auswertung, Werte |
+| Exemplar `/muenzen/M0042`, Aufnahmen und Bildlagen | `GET /muenzen/{id}` | Lesen | Direktlink, Containerwechsel |
+| Exemplar bearbeiten, Frage und Begutachtungsauswahl ändern | `PATCH /muenzen/{id}` | Bearbeiten | Korrektur, Versionskonflikt |
+| Begutachtung `/begutachtung`, Drucken und CSV | `GET /begutachtung`, `/export.csv?begutachtung=1` | Lesen | Auswertung, CSV |
+| Checklisten `/checklisten` und `/checklisten/{id}` | `GET /checklisten` und `/checklisten/{id}` | Lesen | Checklisten, Navigation |
+| Liste anlegen, ergänzen, umbenennen, abhaken oder löschen | `POST /checklisten`, `PATCH` und `DELETE` auf `/checklisten/{id}` und `/checklisten/{id}/{eintrag}` | Bearbeiten | Checklisten, konkurrierende Änderungen |
+| Aufbewahrung `/aufbewahrung`, `/aufbewahrung/{id}` und `/bereiche/{id}` | `GET /aufbewahrung`, `/bereiche`, jeweils auch mit `/{id}` | Lesen | Orte, Migration |
+| Behälter und Bereiche anlegen, benennen, Bereiche verschieben | `POST /aufbewahrung`, `/bereiche`, jeweils `PATCH` mit `/{id}` | Bearbeiten | Ortswechsel, Konflikt |
+| Beim Exemplar **Umlagern**, in der Reihe **Fächer tauschen oder Fotos ersetzen** | `POST /muenzen/{id}/ort`, `/umsortieren` | Bearbeiten | Belegung, Bildtausch |
+| Foto `/fotos/{id}`, Ausschnitt wählen | `GET /fotos/{id}`, `/vorschau/{id}`, `/fotos/{id}/ausschnitt` | Lesen | Bildabruf, Formular |
+| Eingang `/aufnahmen`, Serie `/aufnahmen/{id}`, Entwurf mit `/entwurf`, Paket laden | `GET /aufnahmen`, `/aufnahmen/{id}`, dazu `/entwurf` und `/export` | Lesen | Aufnahme, Export |
+| `/aufnahmen/neu`, Wiederöffnung und Kontrollzahl | `POST /aufnahmen`, `PATCH /aufnahmen/{id}` | Bearbeiten | Upload, Nachtrag |
+| Entwurf speichern, prüfen und übernehmen | `POST /aufnahmen/{id}/entwurf`, `/pruefen` und `/uebernehmen` unter derselben Serie | Bearbeiten | Gemischte Aufnahme, Wiederholung |
+| Belege an der Serie und `/belege/{id}` | `GET /belege` und `/belege/{id}` | Lesen | Nachtrag, Containerwechsel |
+| `/verwaltung` mit Integrität, Sicherungen und Erstimport | `GET /verwaltung/integritaet`, `POST /verwaltung/sicherungen`, `POST /verwaltung/erstimport` | Verwalten | Rechte, Sicherung, Import |
+
+Im Katalog übernimmt die URL den aktuellen Suchtext, die Filter, Sortierung und Seite, etwa `/muenzen?q=5S+1960&sortierung=platz&seite=2`. Der Link zeigt die Abfrage im jeweils aktuellen Bestand. Suchtexte können in Verlauf, kopierten Links und Proxyprotokollen auftauchen. Querys von der Protokollierung ausnehmen. Münzlinks enthalten nur die Inventarnummer. Zurück führt im selben Tab zur vorherigen Liste. Die lokale Eingabe im Wertrechner bleibt flüchtig. Der Begutachtungsbericht liefert strukturierte Daten mit Bildreferenzen, ohne Preisfelder und standardmäßig ohne Standort. Mit `standort=1` kommt der aktuelle Ort dazu. Das PDF entsteht im Druckdialog des Browsers.
+
+Bei Änderungen `X-Numismatik: 1` und den passenden Inhaltstyp senden. Erst die aktuelle Version lesen. Bei HTTP 409 den neuen Stand abgleichen und eine Vorschau erneut prüfen. Beispiel für eine Umlagerung mit der im Beispiel gelesenen Version 3.
+
+```http
+POST /api/v1/muenzen/M0042/ort HTTP/1.1
+Content-Type: application/json
+X-Numismatik: 1
+
+{"version":3,"ort":{"bereich":"B7","reihe":1,"fach":4}}
+```
+
+`ort: null` bedeutet lose Aufbewahrung, `{"album":"DOSE"}` direkt im Behälter. Das Feld `album` bezeichnet aus Kompatibilitätsgründen jede Behälterart. `bereich` steht für ein bestimmtes Blatt oder eine Einlage. Beim Umnummerieren oder Verschieben bleiben dessen Kennung, URL und Inhalt zusammen. Reihe und Fach werden nur gemeinsam vergeben und haben keine eigene URL. Mehrfachbelegung verlangt unterschiedliche Lagen. Fotos und frühere Belege zeigen die damalige Zuordnung.
+
+Die bisherigen Einstiege `/`, `/index.html` und `/aufnahme/` bleiben erreichbar. Für bestehende Clients bleiben die unversionierten Pfade unter `/api/bestand`, `/api/listen`, `/api/muenzen`, `/api/fotos`, `/api/vorschau` und `/api/serien` mit derselben Rollenprüfung erhalten. Alte `/api/serien` sind Fotoaufnahmen und heißen jetzt `/api/v1/aufnahmen`. Das neue `/api/v1/serien` enthält Prägeserien. Die Weboberfläche verwendet ausschließlich v1. Der lokale Befehl für das einmalige Upgrade sehr alter Datenbanken und die Offline-Wiederherstellung bleiben Betriebsaufgaben.
+
 ## Bilder erfassen und auswerten
 
-1. **Aufnahme** öffnen. Behälter, Blatt und Wendeart eintragen. Im Album bestimmen die leeren und belegten Fächer der Vorderansicht die Nummerierung. Auf einem Tablett jede Münze einzeln am selben Platz wenden. Geschlossene Verpackungen geschlossen lassen.
-2. Fotos in guter Auflösung hinzufügen. Einzelbilder in JPEG, PNG, WebP, HEIC und AVIF sind möglich. Eine Serie umfasst ein Blatt mit einer oder zwei Ansichten und bis zu vier Detailbildern. Grenzen sind 30 MiB je Bild, 55 Megapixel, 16 384 Pixel je Kante und 120 MiB je Anfrage einschließlich Formular. Optional die Stückzahl zur Gegenkontrolle notieren. Bei offenen Serien lässt sich die Kontrollzahl ändern oder entfernen. Fotos werden aufrecht ausgerichtet und verlustbehaftet als AVIF gespeichert, in voller Auflösung mit Qualität 82 und als Vorschau mit Qualität 62. Das gilt auch für AVIF-Eingaben. Mehrere Münzen auf demselben Foto teilen sich das Bild. Der Katalog speichert den SHA-256-Wert der Eingabedatei zur Dublettenprüfung. Originale für spätere Detailprüfungen separat sichern.
+1. **Aufnahmen → Fotos aufnehmen** öffnen. Wendeart und bei Bedarf Behälter und Blatt eintragen. Für lose Stücke kann beides entfallen. Im Album bestimmen die leeren und belegten Fächer der Vorderansicht die Nummerierung. Auf einem Tablett jede Münze einzeln am selben Platz wenden. Geschlossene Verpackungen geschlossen lassen.
+2. Fotos in guter Auflösung hinzufügen. Einzelbilder in JPEG, PNG, WebP, HEIC und AVIF sind möglich. Eine Serie umfasst eine oder zwei Ansichten und bis zu vier Detailbildern. Grenzen sind 30 MiB je Bild, 55 Megapixel, 16 384 Pixel je Kante und 120 MiB je Anfrage einschließlich Formular. Optional die Stückzahl zur Gegenkontrolle notieren. Bei offenen Serien lässt sich die Kontrollzahl ändern oder entfernen. Fotos werden aufrecht ausgerichtet und verlustbehaftet als AVIF gespeichert, in voller Auflösung mit Qualität 82 und als Vorschau mit Qualität 62. Das gilt auch für AVIF-Eingaben. Mehrere Münzen auf demselben Foto teilen sich das Bild. Der Katalog speichert den SHA-256-Wert der Eingabedatei zur Dublettenprüfung. Originale für spätere Detailprüfungen separat sichern.
 3. Über **Aufnahmen** das Paket der offenen Serie herunterladen. Es enthält die ausgerichteten AVIF-Ansichten in voller Auflösung, `serie.json` und das Gerüst `ergebnis.json`. Nur privat weiterverarbeiten. Die Zuordnung kann mit Bildassistenz oder von Hand erfolgen. Es läuft kein externer Erkennungsdienst im Hintergrund.
-4. Eine Ergebnisdatei mit der echten Serienkennung aus dem Paket erstellen und unter **Entwurf bearbeiten** einlesen. Alternativ einen gemeinsamen Entwurf mit Codex bearbeiten. Die Stücke lassen sich einzeln korrigieren. Weitere Felder und neue Typen sind im JSON-Editor verfügbar. Unfertige Stände mit **Entwurf speichern** sichern und später fortsetzen. Mit **Speichern und prüfen** die Vorschau erstellen und erst nach Abgleich der Fächer übernehmen. Die Übernahme erfolgt in einer Transaktion und vergibt dauerhafte Inventarnummern. Neue Typen brauchen jeweils einen eindeutigen Schlüssel. Bestehende Typen lassen sich über ihren Schlüssel wiederverwenden.
+4. Eine Ergebnisdatei mit der echten Serienkennung aus dem Paket erstellen und unter **Entwurf bearbeiten** einlesen. Alternativ einen gemeinsamen Entwurf mit Codex bearbeiten. Die Stücke lassen sich einzeln korrigieren. Im Formular lassen sich neue Typen anlegen und bekannte Münzen über ihre Inventarnummer zuordnen. Weitere Felder sind im JSON-Editor verfügbar. Unfertige Stände mit **Entwurf speichern** sichern und später fortsetzen. Mit **Speichern und prüfen** die Vorschau erstellen und erst nach Abgleich der Fächer übernehmen. Eine Übernahme vergibt nur für neue physische Stücke eine Inventarnummer. Bekannte Exemplare bekommen einen zusätzlichen Bildbezug. Neue Typen brauchen jeweils einen eindeutigen Schlüssel. Bestehende Typen lassen sich über ihren Schlüssel wiederverwenden.
 5. In **Vergleich** und **Prüfliste** die Funde vergleichen. Unter **Bearbeiten** lassen sich auch der Münztyp aus den erfassten Ausgaben, die Bestimmungssicherheit und der Hinweis zur Gegenansicht korrigieren. Ein abgelesenes Jahr, ein vermutetes Jahr und eine offene Angabe bleiben unterscheidbar. Katalogrichtwerte für einen Referenzzustand und belegte Wertspannen je Exemplar getrennt führen. In **Begutachtung** Fragen anpassen und den Auszug als PDF oder CSV speichern. Vor Weitergabe eigene Freitexte, Pfade in Kopfzeilen und Standortoption kontrollieren.
 
 ## Münzen finden
@@ -50,7 +102,7 @@ Für die Zuordnung verwendet das Archiv die Angaben zum Münztyp und die hinterl
 2. Öffne **Checklisten** auf dem gewünschten Gerät. Wähle die Liste aus und hake gefundene Stücke ab. **Nur offene** blendet erledigte Einträge aus. Deaktiviere den Filter, um Haken zurückzunehmen.
 3. Auch nach einer neuen Suche bleiben die Einträge bestehen. Beim Ergänzen behält jedes Stück seinen bisherigen Haken. Dieselbe Münze kann in mehreren Listen unabhängig abgehakt werden. Das Entfernen eines Eintrags oder einer Liste verändert weder den Bestand noch die Auswahl zur Begutachtung.
 
-Alle Personen mit Archivzugang können die Listen sehen und bearbeiten. Beim Öffnen und bei der Rückkehr zum Tab lädt die Anwendung den aktuellen Stand. Bei einer zwischenzeitlichen Änderung am selben Eintrag den Stand neu laden und prüfen. Listen und Haken sind Teil der SQLite-Sicherung. Ein Haken dokumentiert keine Entnahme und keinen Verkauf.
+Alle Archivrollen dürfen Listen lesen. Änderungen erfordern mindestens die Rolle Bearbeiten. Beim Öffnen und bei der Rückkehr zum Tab lädt die Anwendung den aktuellen Stand. Bei einer zwischenzeitlichen Änderung am selben Eintrag den Stand neu laden und prüfen. Listen und Haken sind Teil der SQLite-Sicherung. Ein Haken dokumentiert keine Entnahme und keinen Verkauf.
 
 ## Jahrgänge und Wertvergleich
 
@@ -60,7 +112,7 @@ Die Serienzeile zeigt die Prägeserie des Münztyps und verlinkt [Numista](https
 
 Für neue Ausgaben unter `ausgaben` die belegte Prägeserie optional als `praegeserie` (bis 200 Zeichen) und die Numista-Nummer als `katalog` angeben. Ohne eigene Serienangabe verwendet die Anwendung die hinterlegten öffentlichen Typdaten oder zeigt das Motiv zur weiteren Bestimmung. Das Feld `serie` der Ergebnisdatei bezeichnet weiterhin die Fotoaufnahme.
 
-Die Zuordnung der Wertangaben verwendet die öffentliche Numista-Nummer im numerischen Feld `katalog`. Unterstützt werden österreichische Groschen und Schilling der zweiten Republik einschließlich der silbernen Fünfer und Zehner. Quellen, Stichtag und ausgewählte Referenzwerte stehen in [werte.ts](public/werte.ts). Die Auswertung läuft lokal im Browser. Es werden keine Preise automatisch aktualisiert und keine Bestandsdaten an Händler übertragen.
+Die Zuordnung der Wertangaben verwendet die öffentliche Numista-Nummer im numerischen Feld `katalog`. Unterstützt werden österreichische Groschen und Schilling der zweiten Republik einschließlich der silbernen Fünfer und Zehner. Quellen, Stichtag und ausgewählte Referenzwerte stehen in [werte.ts](public/werte.ts). Browser und API verwenden dieselben lokalen Berechnungsregeln. Es werden keine Preise automatisch aktualisiert und keine Bestandsdaten an Händler übertragen.
 
 Die Details trennen den rechnerischen OeNB-Anteil, ein bedingtes Ankaufsbeispiel oder die Schwelle zum Umtausch und den Sammlerwert. Im Rechner gilt der eingegebene Preis je Kilogramm der gesamten Legierung. Die Eingabe gilt nur für die aktuelle Detailansicht. Eine Katalogangabe für „sehr schön“ setzt sichere Typ- und Jahresangaben voraus. Vorhandene Jahrgangspreise unter `vergleich` gehen ergänzenden Richtwerten vor. Die eigene belegte Spanne hat beim Sortieren weiterhin Vorrang.
 
@@ -94,11 +146,15 @@ Die folgenden Angaben sind frei erfunden. Koordinaten beziehen sich auf die ausg
 
 Weitere Jahrstatus sind `abgelesen` und `vermutet`. Einschätzungen lauten `Keine Besonderheit`, `Interessant`, `Potenziell wertvoll` oder `Offen`. Wenn sich die Münzen beim Umblättern verschieben, die Paarung ausdrücklich als unsicher kennzeichnen. Bewertung, Echtheitsprüfung und Identifikation von Varianten erfordern gegebenenfalls das Original.
 
+### Bekannte und neue Exemplare auf einem Foto
+
+Für jedes bekannte Exemplar im Formular die Inventarnummer wählen. Die Vorschau zeigt Zuordnung und Ortswechsel. Im Ergebnis-JSON stehen für ein bekanntes Exemplar etwa `{"bestand":"M0042","version":3,"vorn":[40,40,52,0]}` bei einer einseitigen Aufnahme. Ohne `ort` bleibt es an seinem bisherigen Platz. Bei einem neuen Exemplar das Feld `bestand` weglassen und `typ` setzen. Ohne abweichendes Ziel gilt dann der Aufnahmeort. `bestand: null` hält einen ungeklärten Eintrag im Entwurf und verhindert die Übernahme. Bildkoordinaten, Lage auf dem Foto und heutiger Aufbewahrungsort sind getrennte Angaben.
+
 ## Eine abgeschlossene Serie ergänzen
 
-Unter **Aufnahme → Eingang** bei der erfassten Serie **Wieder öffnen** wählen. Die optionale Kontrollzahl umfasst alle Stücke auf dem Blatt einschließlich der bereits erfassten. Die Bildfelder können leer bleiben. Bei neuen Gesamtaufnahmen die Wendeart passend zu diesen Bildern wählen. Das Archiv sichert den bisherigen Stand und behält alle alten Fotos. Vorhandene Stücke bleiben mit ihren bisherigen Ausschnitten, Inventarnummern und Korrekturen im Katalog.
+Unter **Aufnahmen** bei der erfassten Serie **Wieder öffnen** wählen. Die optionale Kontrollzahl umfasst alle Stücke auf dem Blatt einschließlich der bereits erfassten. Die Bildfelder können leer bleiben. Bei neuen Gesamtaufnahmen die Wendeart passend zu diesen Bildern wählen. Das Archiv sichert den bisherigen Stand und behält alle alten Fotos. Vorhandene Stücke bleiben mit ihren bisherigen Ausschnitten, Inventarnummern und Korrekturen im Katalog.
 
-Der neue Entwurf enthält nur Ergänzungen. Die belegten Plätze stehen im Editor und im Feld `vorhanden` der Entwurfsabfrage. In der Vorschau umfasst `anzahl` das ganze Blatt, `neu` zählt die Ergänzungen. Der neue Beleg nennt unter `nummern` nur die neu vergebenen Inventarnummern. Zum erneuten Abschließen ohne zusätzliche Stücke den leeren Nachtrag prüfen und übernehmen. Frühere Freigaben sind ungültig.
+Der neue Entwurf enthält nur Ergänzungen. Die belegten Plätze stehen im Editor und im Feld `vorhanden` der Entwurfsabfrage. In der Vorschau umfasst `anzahl` das ganze Blatt, `neu` zählt die Ergänzungen. Der neue Beleg nennt unter `nummern` nur die neu vergebenen Inventarnummern. Zum erneuten Abschließen ohne zusätzliche Stücke den leeren Nachtrag prüfen und übernehmen. Jede erfolgreiche Übernahme hat einen eigenen Beleg. Eine identische Wiederholung liefert den damaligen Beleg, auch nach einem Nachtrag. Bei neuen Fotos die tatsächliche Belegung nach eventuellen Umlagerungen abgleichen.
 
 ## Aus Codex steuern
 
@@ -148,9 +204,9 @@ Vor jeder Serienübernahme entsteht automatisch eine vollständige, geprüfte Ko
 
 Die Sicherung auf ein unabhängiges Medium kopieren und regelmäßig zurückspielen. Für den Wiederanlauf den Dienst stoppen, das bisherige Datenverzeichnis erhalten und eine geprüfte Sicherung in ein neues leeres Datenvolume als `archiv.sqlite3` einspielen. Schreibrechte für den Containerbenutzer setzen. Anschließend Dienst starten und Bestand, Bilder und Integrität prüfen. Keine offene Datenbank ohne ihre WAL-Dateien kopieren.
 
-### Umstieg von Datenbankversion 3 oder 4
+### Umstieg von Datenbankversion 3, 4 oder 5
 
-Zuerst mit dem bisherigen Programm eine Online-Sicherung anlegen und auf einer separaten Kopie testen. Beim ersten Öffnen mit der neuen Version sichert das Archiv den bisherigen Stand automatisch in einer geprüften Datei neben der Datenbank. Dafür muss Platz für eine vollständige Kopie vorhanden sein. Das Archiv ergänzt die Tabellen für Checklisten und bei Version 3 auch die Entwurfstabelle. Nach erfolgreicher Umstellung gilt Datenbankversion 5. Für eine Rückkehr den Dienst stoppen, den neuen Bestand separat erhalten und die vorherige Sicherung mit dem bisherigen Programm aus einem leeren Datenverzeichnis starten.
+Zuerst mit dem bisherigen Programm eine Online-Sicherung anlegen und auf einer separaten Kopie testen. Beim ersten Öffnen mit der neuen Version sichert das Archiv den bisherigen Stand automatisch in einer geprüften Datei neben der Datenbank. Dafür muss Platz für eine vollständige Kopie vorhanden sein. Die Migration auf Schema 6 ergänzt fehlende Checklisten und Entwurfstabellen und trennt Bereiche, aktuelle Belegung, Bildzuordnungen und Übernahmebelege. Eine fehlgeschlagene Prüfung bricht die Umstellung ab. Vorhandene Entwürfe müssen erneut geprüft werden. Der frühere Datenbestand kann bereits überschriebene Belege nicht wiederherstellen. Aus alten Daten abgeleitete Belege sind mit `unvollstaendig` gekennzeichnet. Für eine Rückkehr den Dienst stoppen, den neuen Bestand separat erhalten und die vorherige Sicherung mit dem bisherigen Programm aus einem leeren Datenverzeichnis starten.
 
 ### Umstieg von Datenbankversion 1 oder 2
 
@@ -158,20 +214,21 @@ Den alten Dienst stoppen und den vollständigen Bestand einschließlich eventuel
 
 ## Entwicklung
 
-Aktuelles stabiles Rust, Cargo, Bun, einen C-Compiler für SQLite sowie `avifenc` und `avifdec` verwenden. Unter macOS genügen die Command Line Tools und `brew install libavif` neben Rust. HEIC wird dort mit `sips` gelesen. Unter Debian Trixie werden `libavif-bin`, `libheif-examples`, `libheif-plugin-libde265`, `util-linux` und `coreutils` benötigt. Die Voreinstellung für den Datenordner ist ein separater Ordner `Numismatik-Privat` im Benutzerverzeichnis. `ARCHIVE_DIR` kann auf ein anderes externes Verzeichnis verweisen. Die Anwendung verweigert Datenpfade im Quellordner. Zum Testen nur synthetische Daten verwenden.
+Aktuelles stabiles Rust, Cargo, Bun, einen C-Compiler für SQLite und QuickJS sowie `avifenc` und `avifdec` verwenden. Unter macOS genügen die Command Line Tools und `brew install libavif` neben Rust. HEIC wird dort mit `sips` gelesen. Unter Debian Trixie werden `libavif-bin`, `libheif-examples`, `libheif-plugin-libde265`, `util-linux` und `coreutils` benötigt. Die Voreinstellung für den Datenordner ist ein separater Ordner `Numismatik-Privat` im Benutzerverzeichnis. `ARCHIVE_DIR` kann auf ein anderes externes Verzeichnis verweisen. Die Anwendung verweigert Datenpfade im Quellordner. Zum Testen nur synthetische Daten verwenden.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 bun run check
 bun test
+bun run build
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --release --locked
-target/release/numismatik serve
+ARCHIVE_DIR="$(mktemp -d)" target/release/numismatik serve
 ```
 
-Der Server ist in Rust geschrieben. Cargo kompiliert über `build.rs` die TypeScript-Module mit strikter Typprüfung ins Build-Verzeichnis und bettet die Browserdateien ein. Im laufenden Container wird keine JavaScript-Laufzeit benötigt. Für die isolierte Webentwicklung erzeugt `bun run build` die Module unter `target/web`.
+Der Server ist in Rust geschrieben. Cargo kompiliert über `build.rs` die TypeScript-Module mit strikter Typprüfung ins Build-Verzeichnis und bettet die Browserdateien ein. Bun bündelt die gemeinsamen Such-, Export- und Wertfunktionen zusätzlich für das eingebettete QuickJS. Der Dienst verarbeitet Daten als JSON in einem Kontext ohne Dateisystem- oder Netzwerkmodule, mit Speicher- und Zeitgrenze. Der Container braucht keine separate Bun-Installation. Für die isolierte Webentwicklung erzeugt `bun run build` die Module unter `target/web`.
 
 Immer die neueste stabile TypeScript-Version einsetzen. Vor Änderungen `bun info typescript version` prüfen, gegebenenfalls mit `bun add --dev --exact typescript@latest` aktualisieren und die Lockdatei mitführen. Als Ausgabeziel dient `ESNext`. Nach Updates in WebKit und Chromium testen.
 
