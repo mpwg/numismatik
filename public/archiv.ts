@@ -300,7 +300,6 @@ function image(p: Photo, alt: string, large: boolean) {
   const img = node('img', {
     alt,
     loading: large ? 'eager' : 'lazy',
-    fetchpriority: large ? 'auto' : 'low',
     decoding: 'async',
     src: large ? p.url : p.vorschau,
   });
@@ -323,6 +322,8 @@ function crop(c: Coin, side: Side, large = false) {
     size = d * (large ? 1.07 : 0.93);
   const img = image(p, c.id + ' · ' + side, large);
   Object.assign(img.style, {
+    // Ohne Höhe vor dem Laden hält WebKit das verschobene Bild für unsichtbar.
+    aspectRatio: p.breite + ' / ' + p.hoehe,
     width: (100 * p.breite) / size + '%',
     left: 50 - (100 * x) / size + '%',
     top: 50 - (100 * y) / size + '%',
