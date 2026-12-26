@@ -5,7 +5,18 @@ Privates Münzarchiv zum Selbsthosten. Das responsive Web-Frontend dient der Suc
 
 ## Lokal mit Docker
 
+GitHub Actions veröffentlicht das Projekt-Image für Linux auf AMD64 und ARM64 in der GitHub Container Registry. Der folgende Aufruf liest die offizielle Repository-Adresse aus `Cargo.toml` und verwendet das fertige Image.
+
 ```sh
+export NUMISMATIK_IMAGE="ghcr.io/$(sed -n 's|^repository = "https://github.com/\([^"]*\)"$|\1|p' Cargo.toml):latest"
+docker compose pull archive
+docker compose up -d --no-build archive
+```
+
+Neben `latest` gibt es die Programmversion (etwa `0.4.0`) und `sha-<vollständiger Git-Commit>`. Für einen eigenen lokalen Build die Variable entfernen und das Image aus dem Checkout erstellen.
+
+```sh
+unset NUMISMATIK_IMAGE
 docker compose up --build -d
 ```
 

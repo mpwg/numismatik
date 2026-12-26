@@ -47,3 +47,6 @@
 !public/katalog.ts
 !public/listen.ts
 !public/listen.css
+!.github/
+!.github/workflows/
+!.github/workflows/container.yml
