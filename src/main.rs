@@ -131,6 +131,7 @@ fn connect(path: &Path) -> Result<Connection> {
     db.execute_batch("PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;")?;
     Ok(db)
 }
+
 const SCHEMA_VERSION: i64 = 5;
 
 fn schema_version(db: &Connection) -> Result<i64> {
@@ -144,6 +145,27 @@ fn schema_version(db: &Connection) -> Result<i64> {
         },
     )?;
     Ok(version)
+}
+
+fn migrate_schema(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Ein parallel gestarteter Dienst kann die Umstellung inzwischen erledigt haben.
+    let version = schema_version(&tx)?;
+    if version != SCHEMA_VERSION {
+        if version != 0 || tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? {
+            draft::backup(&tx)?;
+        }
+        if version == 0 {
+            tx.execute_batch(include_str!("schema.sql"))?;
+        }
+        if version < 4 {
+            tx.execute_batch(draft::SCHEMA)?;
+        }
+        tx.execute_batch(listen::SCHEMA)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn init(path: &Path) -> Result<Connection> {
@@ -160,23 +182,7 @@ fn init(path: &Path) -> Result<Connection> {
     let current = schema_version(&db)?;
     db.execute_batch("PRAGMA journal_mode=WAL;")?;
     if current != SCHEMA_VERSION {
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        // Ein parallel gestarteter Dienst kann die Umstellung inzwischen erledigt haben.
-        let version = schema_version(&tx)?;
-        if version != SCHEMA_VERSION {
-            if version != 0 || tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? {
-                draft::backup(&tx)?;
-            }
-            if version == 0 {
-                tx.execute_batch(include_str!("schema.sql"))?;
-            }
-            if version < 4 {
-                tx.execute_batch(draft::SCHEMA)?;
-            }
-            tx.execute_batch(listen::SCHEMA)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        }
-        tx.commit()?;
+        migrate_schema(&mut db)?;
     }
     Ok(db)
 }

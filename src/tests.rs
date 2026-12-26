@@ -880,6 +880,16 @@ async fn checklist_entries_are_independent_and_restorable() -> crate::Result<()>
     );
     assert_eq!(saved[0]["eintraege"][1]["muenze"], "M10000");
     assert_eq!(saved[0]["eintraege"][1]["gefunden"], false);
+    let unchanged = json!({"gefunden":true,"version":2});
+    write_list(&app, "PATCH", &entry, unchanged, ok).await;
+    write_list(
+        &app,
+        "PATCH",
+        &list,
+        json!({"name":" Test ","version":3}),
+        ok,
+    )
+    .await;
     assert!(db.execute("DELETE FROM coins WHERE num=10000", []).is_err());
     assert_eq!(crate::listen::all(&crate::init(&path)?)?["listen"], saved);
     let copy = dir.path().join("restore.sqlite3");

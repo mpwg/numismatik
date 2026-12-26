@@ -139,7 +139,7 @@ pub fn change(db: &Connection, id: &str, data: &Value) -> Result<Value> {
         fields(data, &["name", "version"])?;
         current_version(data, version)?;
         db.execute(
-            "UPDATE checklists SET name=?,version=version+1 WHERE id=?",
+            "UPDATE checklists SET name=?1,version=version+1 WHERE id=?2 AND name<>?1",
             params![name(data)?, id],
         )?;
     }
@@ -164,19 +164,21 @@ pub fn entry(db: &Connection, id: &str, item: &str, data: &Value, delete: bool) 
         .optional()?
         .ok_or_else(|| Error::new(404, "Listeneintrag fehlt."))?;
     current_version(data, version)?;
-    if delete {
+    let changed = if delete {
         fields(data, &["version"])?;
-        db.execute("DELETE FROM checklist_entries WHERE id=?", [item])?;
+        db.execute("DELETE FROM checklist_entries WHERE id=?", [item])?
     } else {
         fields(data, &["gefunden", "version"])?;
         let found = data["gefunden"]
             .as_bool()
             .ok_or_else(|| Error::bad("Ungültiger Fundstatus."))?;
         db.execute(
-            "UPDATE checklist_entries SET found=?,version=version+1 WHERE id=?",
+            "UPDATE checklist_entries SET found=?1,version=version+1 WHERE id=?2 AND found<>?1",
             params![found, item],
-        )?;
+        )?
+    };
+    if changed > 0 {
+        bump(db, id)?;
     }
-    bump(db, id)?;
     Ok(json!({"id":id}))
 }
