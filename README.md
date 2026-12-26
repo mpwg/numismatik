@@ -21,6 +21,14 @@ docker compose up --build -d
 4. Eine Ergebnisdatei mit der echten Serienkennung aus dem Paket erstellen und unter **Entwurf bearbeiten** einlesen. Alternativ einen gemeinsamen Entwurf mit Codex bearbeiten. Die Stücke lassen sich einzeln korrigieren. Weitere Felder und neue Typen sind im JSON-Editor verfügbar. Unfertige Stände mit **Entwurf speichern** sichern und später fortsetzen. Mit **Speichern und prüfen** die Vorschau erstellen und erst nach Abgleich der Fächer übernehmen. Die Übernahme erfolgt in einer Transaktion und vergibt dauerhafte Inventarnummern. Neue Typen brauchen jeweils einen eindeutigen Schlüssel. Bestehende Typen lassen sich über ihren Schlüssel wiederverwenden.
 5. In **Vergleich** und **Prüfliste** die Funde vergleichen. Unter **Bearbeiten** lassen sich auch der Münztyp aus den erfassten Ausgaben, die Bestimmungssicherheit und der Hinweis zur Gegenansicht korrigieren. Ein abgelesenes Jahr, ein vermutetes Jahr und eine offene Angabe bleiben unterscheidbar. Katalogrichtwerte für einen Referenzzustand und belegte Wertspannen je Exemplar getrennt führen. In **Begutachtung** Fragen anpassen und den Auszug als PDF oder CSV speichern. Vor Weitergabe eigene Freitexte, Pfade in Kopfzeilen und Standortoption kontrollieren.
 
+### Jahrgänge und Wertvergleich
+
+Der Filter **Prüfhinweis** zeigt unter **Zuerst ansehen** mögliche Varianten, auffällige Jahrgänge, Materialfragen und widersprüchliche Datierungen. **Bei guter Erhaltung** bündelt schwächere Hinweise, etwa auf frühe Sonderqualitäten. Auch vermutete Zuordnungen erscheinen als mögliche Treffer. **Wert & Quellen** nennt unabhängig vom einzelnen Stück alle hinterlegten Hinweise zu jedem erkannten Typ. Die Auswahl ist unvollständig. Fehlende Hinweise schließen einen Mehrwert nicht aus.
+
+Die Zuordnung verwendet die öffentliche Numista-Nummer im numerischen Feld `katalog`. Unterstützt werden österreichische Groschen und Schilling der zweiten Republik einschließlich der silbernen Fünfer und Zehner. Quellen, Stichtag und ausgewählte Referenzwerte stehen in [werte.ts](public/werte.ts). Die Auswertung läuft lokal im Browser. Es werden keine Preise automatisch aktualisiert und keine Bestandsdaten an Händler übertragen.
+
+Die Details trennen den rechnerischen OeNB-Anteil, ein bedingtes Ankaufsbeispiel oder die Schwelle zum Umtausch und den Sammlerwert. Im Rechner gilt der eingegebene Preis je Kilogramm der gesamten Legierung. Die Eingabe gilt nur für die aktuelle Detailansicht. Eine Katalogangabe für „sehr schön“ setzt sichere Typ- und Jahresangaben voraus. Vorhandene Jahrgangspreise unter `vergleich` gehen ergänzenden Richtwerten vor. Die eigene belegte Spanne hat beim Sortieren weiterhin Vorrang.
+
 ### Beispiel für eine Ergebnisdatei
 
 Die folgenden Angaben sind frei erfunden. Koordinaten beziehen sich auf die ausgerichteten AVIF-Bilder aus dem Paket. Pro Bild wird ein Array aus Mittelpunkt X, Mittelpunkt Y, Ausschnittbreite in Pixeln und Drehwinkel im Uhrzeigersinn erwartet. Der Ursprung liegt links oben. Die Koordinaten der Rückseite beziehen sich auf das tatsächliche Rückseitenfoto. Bei einseitiger Erfassung entfällt `hinten`. Mehrere Stücke in einem Fach benötigen unterschiedliche Lageangaben.
@@ -107,6 +115,7 @@ Aktuelles stabiles Rust, Cargo, Bun, einen C-Compiler für SQLite sowie `avifenc
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 bun run check
+bun test
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
@@ -114,7 +123,7 @@ cargo build --release --locked
 target/release/numismatik serve
 ```
 
-Der Server ist in Rust geschrieben. Cargo kompiliert über `build.rs` die beiden TypeScript-Module mit strikter Typprüfung ins Build-Verzeichnis und bettet die Browserdateien ein. Im laufenden Container wird keine JavaScript-Laufzeit benötigt. Für die isolierte Webentwicklung erzeugt `bun run build` die Module unter `target/web`.
+Der Server ist in Rust geschrieben. Cargo kompiliert über `build.rs` die TypeScript-Module mit strikter Typprüfung ins Build-Verzeichnis und bettet die Browserdateien ein. Im laufenden Container wird keine JavaScript-Laufzeit benötigt. Für die isolierte Webentwicklung erzeugt `bun run build` die Module unter `target/web`.
 
 Immer die neueste stabile TypeScript-Version einsetzen. Vor Änderungen `bun info typescript version` prüfen, gegebenenfalls mit `bun add --dev --exact typescript@latest` aktualisieren und die Lockdatei mitführen. Als Ausgabeziel dient `ESNext`. Nach Updates in WebKit und Chromium testen.
 

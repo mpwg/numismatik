@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Öffentliche Typdaten. Schlüssel und Jahrgangstabellen siehe https://de.numista.com/<Nummer>.
+export const bankUrl = 'https://www.oenb.at/themen/bargeld/bargeldservices/schilling-tausch.html';
+export const fxUrl = 'https://www.ecb.europa.eu/stats/exchange/eurofxref/shared/pdf/2026/12/20261223.pdf';
+export const asOf = '26.12.2026';
+
+interface Rule {
+  years: number[];
+  title: string;
+  detail: string;
+  secondary?: boolean;
+}
+
+interface Quote {
+  rate: number;
+  terms: string;
+  url: string;
+}
+
+interface Series {
+  ats: number;
+  grams: number;
+  first: number;
+  last: number;
+  gaps?: number[];
+  silver?: boolean;
+  quote?: Quote;
+  note: string;
+  rules: Rule[];
+  // Ausgewählte Katalogvergleiche für „sehr schön“, keine Einzelbewertungen.
+  ss?: Record<number, number>;
+}
+
+const zinc = {
+  rate: 1.5,
+  terms: 'Altzink, Höchstsatz ab 5 kg',
+  url: 'https://www.schrott24.at/altmetall-ankauf/zink/zink-alt/',
+};
+const aluminium = {
+  rate: 0.3,
+  terms: 'Aluschrott',
+  url: 'https://www.platinen-handel.at/ankaufpreise/kabel-und-metall',
+};
+const silver = {
+  rate: 579.99,
+  terms: 'Silber 640, sortiert ab 1 kg Feinsilber, kleinere Mengen auf Anfrage',
+  url: 'https://www.zimmermann-muenzen.de/ankauf/silber/',
+};
+
+// SEK je EUR, EZB vom 23.12.2026. Nur für in SEK ausgewiesene Vergleichswerte.
+const sek = (amount: number) => Math.round((amount / 11.2235) * 100) / 100;
+const sets = (years: number[]): Rule => ({
+  years,
+  title: 'Satzprägung prüfen',
+  detail:
+    'Kursmünzensatz oder Sonderqualität möglich. Originalverpackung und Herkunft prüfen. Einen Satz vollständig lassen.',
+});
+const proof = (years: number[]): Rule => ({
+  years,
+  title: 'Polierte Platte prüfen',
+  detail:
+    'Numista führt hier nur Polierte Platte (PP). Jahr, spiegelnden Grund, Relief und Herkunft prüfen. Abrieb kann den Aufpreis mindern.',
+});
+const early = (years: number[]): Rule => ({
+  years,
+  title: 'Nur bei besonderer Prägequalität',
+  secondary: true,
+  detail:
+    'Neben der Umlaufprägung gibt es Polierte Platte (PP). Bei spiegelnden Feldern und scharfem Relief die Herkunft klären. Glanz allein genügt nicht.',
+});
+const overlap: Rule = {
+  years: [1968],
+  title: 'Silber oder Kupfernickel?',
+  detail:
+    'Ohne Hülle wiegen. 5,2 g sprechen für Silber 640 (3,328 g fein, kein OeNB-Tausch), 4,8 g für Kupfernickel (OeNB rund 0,36 €). Beide tragen 1968.',
+};
+
+const series = new Map<number, Series>([
+  [
+    746,
+    {
+      ats: 0.01,
+      grams: 1.8,
+      first: 1947,
+      last: 1947,
+      quote: zinc,
+      note: 'Alle Stücke tragen 1947, auch spätere Prägungen bis 1950. Der Jahrgang allein grenzt keine seltenere Ausgabe ein. Auf unversehrte Zinkoberflächen achten.',
+      rules: [],
+      ss: { 1947: 0.45 },
+    },
+  ],
+  [
+    745,
+    {
+      ats: 0.02,
+      grams: 0.9,
+      first: 1950,
+      last: 1994,
+      quote: aluminium,
+      gaps: [1953, 1955, 1956, 1958, 1959, 1960, 1961, 1963],
+      note: 'Bei den letzten Satzjahrgängen ist die genaue Prägequalität gesondert zu klären.',
+      rules: [
+        {
+          years: [1964],
+          title: 'Kleine Auflage und PP',
+          detail:
+            '173.000 reguläre Stücke. Für eine zertifizierte PP (NGC PF66) erzielte Katz am 24.07.2024 in Auktion 133, Los 1034, 39 € vor Aufgeld.',
+        },
+        {
+          ...proof([1967]),
+          detail:
+            'Nur 13.000 PP. Eine NGC PR66 erzielte bei Heritage am 11.03.2020 in Auktion 232011, Los 62206, 45 USD inkl. Aufgeld.',
+        },
+        proof([1969, 1970, 1971, 1990]),
+        sets([1992, 1993, 1994]),
+        early([1950, 1951, 1952, 1954, 1957, 1962]),
+      ],
+      ss: { 1964: sek(6.1), 1970: sek(2.7) },
+    },
+  ],
+  [
+    744,
+    {
+      ats: 0.05,
+      grams: 2.5,
+      first: 1948,
+      last: 1994,
+      quote: zinc,
+      gaps: [1949, 1952, 1954, 1956, 1958, 1959, 1960],
+      note: 'Bläschen im Zink sind kein Beleg für eine Überprägung.',
+      rules: [
+        {
+          years: [1948, 1950],
+          title: 'Überprägung suchen',
+          detail:
+            'Im Streiflicht nach Resten einer älteren Pfennigprägung unter dem Münzbild suchen, etwa weiteren Buchstaben oder Ziffern. Beide Seiten vergleichen.',
+        },
+        proof([1969, 1970, 1971]),
+        sets([1993, 1994]),
+        {
+          years: [1981, 1983],
+          title: 'Kleine Auflage',
+          detail:
+            '450.000 bzw. 501.000 Umlaufstücke. Zusätzlich gibt es PP. Oberfläche und Erhaltung vergleichen.',
+        },
+        early([1951, 1957, 1963]),
+        {
+          years: [1961],
+          title: 'Erhaltung vergleichen',
+          secondary: true,
+          detail: '3,429 Mio. reguläre Stücke. Bei Umlaufspuren ist kein deutlicher Aufpreis belegt.',
+        },
+      ],
+      ss: { 1948: 0.3, 1950: 0.2, 1951: 0.21, 1961: 0.22, 1981: 0.41 },
+    },
+  ],
+  [
+    654,
+    {
+      ats: 0.1,
+      grams: 1.1,
+      first: 1951,
+      last: 2001,
+      quote: aluminium,
+      gaps: [1954, 1956, 1958, 1960],
+      note: 'Großer Adler mit schmalem Rand oder kleiner Adler mit breitem Rand. Krone und Buchstaben vergleichen. Ein Aufpreis ist damit allein nicht belegt.',
+      rules: [sets([1999, 2000, 2001]), early([1951, 1952, 1953, 1955, 1957, 1959, 1962, 1963])],
+      ss: { 1951: sek(3.1), 1961: sek(2), 1962: sek(1.2), 1963: sek(1.5) },
+    },
+  ],
+  [
+    655,
+    {
+      ats: 0.5,
+      grams: 3,
+      first: 1959,
+      last: 2001,
+      note: 'Bei späten Jahrgängen die Satzprägung von der normalen Ausgabe unterscheiden, insbesondere 2000.',
+      rules: [
+        {
+          years: [1964],
+          title: 'Erhaltung und Variante prüfen',
+          detail:
+            '5,331 Mio. Umlaufstücke. Katz erzielte am 24.07.2024 in Auktion 133, Los 1036, 34 € vor Aufgeld. Die Erhaltung ist im Vergleich nicht angegeben, daher kein Stückwert.',
+        },
+        sets([1998, 1999, 2000, 2001]),
+        early([1959, 1960, 1961, 1962, 1963]),
+      ],
+      ss: { 1959: sek(3.8), 1960: sek(2.7), 1961: sek(3.5), 1962: sek(2.8), 1963: sek(2.4), 1964: sek(3.3) },
+    },
+  ],
+  [
+    740,
+    {
+      ats: 1,
+      grams: 4.2,
+      first: 1959,
+      last: 2001,
+      note: 'Bei Umlaufstücken lohnt vor allem ein Blick auf die Erhaltung. 2000 gibt es auch als reguläre Prägung.',
+      rules: [
+        {
+          years: [1983],
+          title: 'Hoch stehende Jahreszahl',
+          detail:
+            'Abstand der Jahreszahl zum Rand mit einem zweiten Stück vergleichen. Numista führt die höhere Stellung separat, ein Aufpreis ist offen.',
+        },
+        sets([1999, 2001]),
+        early([1959, 1960, 1961, 1962, 1963]),
+      ],
+      ss: { 1959: sek(3), 1960: sek(5), 1961: sek(3.9), 1962: sek(1.8), 1963: sek(2.4) },
+    },
+  ],
+  [
+    742,
+    {
+      ats: 5,
+      grams: 4.8,
+      first: 1968,
+      last: 2001,
+      note: 'Der erste Kupfernickel-Jahrgang sieht der Silberausgabe sehr ähnlich.',
+      rules: [
+        overlap,
+        {
+          years: [1976],
+          title: 'Kleine Auflage',
+          detail:
+            '1,458 Mio. reguläre Stücke gegenüber 17,96 Mio. im Jahr 1974. Bei wenig Abrieb Pferd und Reiter prüfen. Auch PP ist bekannt. Numista nennt für unzirkulierte Normalprägungen rund 2,14 €.',
+        },
+        sets([1999, 2001]),
+      ],
+      ss: { 1968: sek(8.7), 1976: sek(4.8) },
+    },
+  ],
+  [
+    743,
+    {
+      ats: 10,
+      grams: 6.25,
+      first: 1974,
+      last: 2001,
+      note: 'Kupfernickel mit Nickelkern. Frühere Silberzehner haben andere Umtauschbedingungen.',
+      rules: [
+        {
+          years: [1977],
+          title: 'Kleine Auflage',
+          detail:
+            '3,804 Mio. reguläre Stücke gegenüber 13,46 Mio. im Vorjahr. Relief auf Abrieb prüfen. Eine kleinere Auflage garantiert keinen Mehrerlös.',
+        },
+        sets([1999, 2001]),
+      ],
+      ss: { 1977: sek(5.6) },
+    },
+  ],
+  [
+    741,
+    {
+      ats: 5,
+      grams: 5.2,
+      first: 1960,
+      last: 1968,
+      silver: true,
+      quote: silver,
+      note: 'Silber 640 mit 3,328 g Feinsilber. Bei gleichem Motiv das Gewicht kontrollieren.',
+      rules: [overlap],
+      ss: { 1968: 5 },
+    },
+  ],
+  [
+    1941,
+    {
+      ats: 10,
+      grams: 7.5,
+      first: 1957,
+      last: 1973,
+      silver: true,
+      quote: silver,
+      note: 'Silber 640 mit 4,8 g Feinsilber. Ab 1974 den anderen Typ prüfen.',
+      gaps: [1960, 1961, 1962, 1963],
+      rules: [
+        {
+          years: [1964],
+          title: 'Kleine Silberauflage',
+          detail: '187.000 reguläre Stücke sowie 27.000 PP. Prägequalität und Abrieb prüfen.',
+        },
+      ],
+      ss: { 1964: sek(98) },
+    },
+  ],
+]);
+
+export function seriesFor(id?: number | null) {
+  return id ? series.get(id) : undefined;
+}
+
+export function perPiece(grams: number, rate: number) {
+  return (grams / 1000) * rate;
+}
+
+const euros = new Intl.NumberFormat('de-AT', { maximumFractionDigits: 5, minimumFractionDigits: 2 });
+export const amount = (value: number) => euros.format(value) + ' €';
+
+interface Specimen {
+  land: string;
+  jahr: number | null;
+  jahrStatus: string;
+  typSicher: boolean;
+}
+
+export function assess(c: Specimen, id?: number | null) {
+  const type = seriesFor(id);
+  if (!type || (c.land && !/^(österreich|austria|at)$/i.test(c.land.trim()))) return null;
+  const y = c.jahr;
+  const conflict = y != null && (y < type.first || y > type.last || !!type.gaps?.includes(y));
+  const rule = type.rules.find((r) => y != null && r.years.includes(y));
+  const certain = c.typSicher && c.jahrStatus === 'abgelesen' && y != null && !conflict;
+  const title = conflict
+    ? 'Jahr passt nicht zum Typ'
+    : (rule?.title ?? (type.silver ? 'Silbergehalt prüfen' : ''));
+  const detail = conflict
+    ? 'Jahreszahl, Motiv und Material am Original abgleichen.'
+    : (rule?.detail ?? type.note);
+  const bank =
+    !c.typSicher || conflict ? null : type.silver ? 'Umtauschfrist abgelaufen' : amount(type.ats / 13.7603);
+  const quote = type.quote;
+  const metal = !bank
+    ? null
+    : quote
+      ? amount(perPiece(type.grams, quote.rate)) + ' bei ' + amount(quote.rate) + '/kg · ' + quote.terms
+      : 'Ankauf offen. Gleichstand mit OeNB bei ' +
+        amount(Math.round((((type.ats / 13.7603) * 1000) / type.grams) * 100) / 100) +
+        '/kg.';
+  const ss = certain ? type.ss?.[y] : undefined;
+  const alternatives = rule === overlap;
+  const priority = !title ? 0 : rule?.secondary ? 1 : 2;
+  const hint = title && !certain && !conflict ? 'Möglich · ' + title : title;
+  return { type, hint, detail, priority, bank, metal, ss, conflict, certain, alternatives };
+}

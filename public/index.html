@@ -75,12 +75,13 @@
       <section id="catalog" hidden>
         <div id="intro">
           <p>
-            Du siehst eigene Wertangaben und, soweit vorhanden, einen Katalogvergleich für „sehr schön“ (ss).
+            Der Filter „Prüfhinweis“ zeigt, welche Stücke einen zweiten Blick verdienen. In den Details
+            findest du Umtausch, Metallankauf und Sammlerwert.
             <button class="link" data-view="values">Werte einordnen</button>
           </p>
         </div>
         <p id="checktext" class="note" hidden>
-          Hier findest du offene Prüfaufträge, unsichere Jahrgänge und vorläufige Bestimmungen. Ein
+          Hier findest du offene Prüfaufträge, unsichere Angaben und die Treffer aus „Zuerst ansehen“. Ein
           Prüfhinweis allein bedeutet keinen höheren Wert.
         </p>
         <div class="tools">
@@ -136,7 +137,16 @@
               <option value="seat">Platz in der Sammlung</option>
             </select></label
           >
-          <label class="picker"><input type="checkbox" id="priced" /> Nur mit Wertangabe</label>
+          <label
+            >Prüfhinweis
+            <select id="rarity">
+              <option value="">Alle Stücke</option>
+              <option value="first">Zuerst ansehen</option>
+              <option value="other">Bei guter Erhaltung</option>
+              <option value="any">Alle Werthinweise</option>
+            </select>
+          </label>
+          <label class="picker"><input type="checkbox" id="priced" /> Nur mit Sammlerwert</label>
           <button id="pickall" class="link">Treffer vormerken</button
           ><button class="solid" data-view="expert">Zur Begutachtung <span id="num2"></span></button>
         </div>
@@ -188,7 +198,22 @@
       </div>
       <section id="guide" hidden>
         <h2>Wert und Grenzen der Sichtung</h2>
+        <h3>Jahrgänge und Varianten je Münztyp</h3>
+        <p>
+          „Zuerst ansehen“ zeigt unter anderem seltenere Ausgaben, mögliche Überprägungen und Materialwechsel.
+          „Bei guter Erhaltung“ hilft bei häufigen Jahrgängen mit besonderen Prägequalitäten. „Möglich“
+          bedeutet, dass zuerst Typ oder Jahr zu bestätigen sind. Eine offene Jahreszahl lässt sich über den
+          Filter „Nicht lesbar“ gezielt nachprüfen.
+        </p>
+        <div id="links"></div>
         <h3>Wie lese ich die Wertangaben?</h3>
+        <p>
+          Die OeNB rechnet 13,7603 Schilling in einen Euro um. Hier siehst du den rechnerischen Anteil je
+          Stück. Erst die Summe runden. Beim Metallankauf zählt der Preis für die ganze Legierung.
+          Rechenbeispiele setzen voraus, dass der Händler die Münzen zu diesen Bedingungen annimmt. Die drei
+          Werte sind Alternativen und werden nicht addiert.
+        </p>
+        <p id="valueSources"></p>
         <p>
           „Katalog · ss“ zeigt für einen sicher bestimmten Typ und abgelesenen Jahrgang eine Orientierung für
           den Erhaltungsgrad „sehr schön“. Ob das konkrete Stück diesem Grad entspricht, ist am Original zu
@@ -215,8 +240,6 @@
           maßstabsgerecht. Wenn sich Stücke im selben Fach verschieben, kann die Paarung der beiden Seiten
           unsicher sein.
         </p>
-        <h3>Typen im Katalog</h3>
-        <div id="links"></div>
       </section>
       <footer class="space">
         <span>Die Erhaltung beschreibt den Fotoeindruck. Echtheit und Material am Original prüfen.</span

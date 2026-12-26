@@ -1444,3 +1444,52 @@ textarea:focus-visible {
     content: 'Bitte in der Ansicht „Begutachtung“ auf „Drucken / PDF“ klicken, damit alle ausgewählten Münzen mit einzeln ausgeschnittenen Bildern erscheinen.';
   }
 }
+
+.series {
+  border-block-start: 1px solid var(--line);
+  padding-block: 4px;
+  font-size: 15px;
+}
+.series summary {
+  padding-block: 12px;
+  color: var(--ruby);
+  cursor: pointer;
+  font-weight: 600;
+}
+.series ul {
+  padding-inline-start: 20px;
+}
+.series li + li {
+  margin-top: 9px;
+}
+.hint {
+  display: block;
+  margin-top: 5px;
+  color: var(--ruby);
+  font-size: 14px;
+  font-weight: 600;
+}
+.values {
+  border-block-start: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 12px;
+}
+.values dl {
+  margin-block: 10px;
+}
+.values input {
+  max-width: 100%;
+  width: 8em;
+  font-size: 16px;
+}
+.values output {
+  display: block;
+  font-weight: 600;
+}
+@media (max-width: 590px) {
+  #order label:has(select) {
+    display: flex;
+    align-items: center;
+    width: 100%;
+  }
+}

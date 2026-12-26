@@ -14,6 +14,7 @@
 !/public/index.html
 !/public/archiv.css
 !/public/archiv.ts
+!/public/werte.ts
 !/public/aufnahme/index.html
 !/public/aufnahme/aufnahme.css
 !/public/aufnahme/aufnahme.ts
@@ -37,3 +38,5 @@
 !/src/intake.rs
 !/numismatik/SKILL.md
 !/numismatik/import.py
+!/tests/
+!/tests/werte.test.ts

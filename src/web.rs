@@ -318,6 +318,8 @@ pub(crate) const SOURCES: &[(&str, &[u8])] = files!(
     "public/index.html",
     "public/archiv.css",
     "public/archiv.ts",
+    "public/werte.ts",
+    "tests/werte.test.ts",
     "public/aufnahme/index.html",
     "public/aufnahme/aufnahme.css",
     "public/aufnahme/aufnahme.ts",
@@ -393,6 +395,10 @@ pub(crate) fn router(state: App) -> Router {
         .route("/api/serien/{id}/{action}", post(apply))
         .route("/quelle.tar.gz", get(source));
     let scripts: &[(&str, &[u8])] = &[
+        (
+            "public/werte.js",
+            include_bytes!(concat!(env!("OUT_DIR"), "/werte.js")),
+        ),
         (
             "public/archiv.js",
             include_bytes!(concat!(env!("OUT_DIR"), "/archiv.js")),

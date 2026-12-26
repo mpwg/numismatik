@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { amount, asOf, assess, bankUrl, fxUrl, perPiece, seriesFor } from './werte.js';
+
 const priorities = ['Potenziell wertvoll', 'Interessant', 'Offen', 'Keine Besonderheit'] as const;
 const yearStates = ['abgelesen', 'vermutet', 'offen'] as const;
 const views = ['compare', 'all', 'pages', 'check', 'expert', 'values'] as const;
@@ -98,10 +100,23 @@ type Child = Node | string | null | undefined | false;
 type Content = Child | Child[];
 
 type Controls = Record<'q' | 'priced' | 'includePlace', HTMLInputElement> &
-  Record<'box' | 'blatt' | 'typ' | 'rating' | 'status' | 'sort' | 'page' | 'sheetId', HTMLSelectElement> &
   Record<
-    'pickall' | 'pageNext' | 'pagePrev' | 'export' | 'sheetNext' | 'sheetPrev' | 'prev' | 'next'
-    | 'clearPicks' | 'print' | 'expertCSV' | 'suggest',
+    'box' | 'blatt' | 'typ' | 'rating' | 'status' | 'sort' | 'rarity' | 'page' | 'sheetId',
+    HTMLSelectElement
+  > &
+  Record<
+    | 'pickall'
+    | 'pageNext'
+    | 'pagePrev'
+    | 'export'
+    | 'sheetNext'
+    | 'sheetPrev'
+    | 'prev'
+    | 'next'
+    | 'clearPicks'
+    | 'print'
+    | 'expertCSV'
+    | 'suggest',
     HTMLButtonElement
   > & { detail: HTMLDialogElement; cover: HTMLImageElement };
 
@@ -167,8 +182,16 @@ const locationText = (c: Coin) =>
   [c.album, 'Blatt ' + c.blatt, 'Reihe ' + c.reihe, 'Fach ' + c.fach, c.lage === 'einzeln' ? '' : c.lage]
     .filter(Boolean)
     .join(' · ');
-const rating = (c: Coin) => span('tag ' + (c.einschaetzung === priorities[3] ? '' : 'alert'), c.einschaetzung);
-const check = (c: Coin) => c.pruefen || !c.typSicher || c.jahrStatus !== 'abgelesen' || c.einschaetzung === 'Offen';
+const rating = (c: Coin) =>
+  span('tag ' + (c.einschaetzung === priorities[3] ? '' : 'alert'), c.einschaetzung);
+const valuation = (c: Coin) => assess(c, types.get(c.typ)?.katalog);
+const priority = (c: Coin) => valuation(c)?.priority ?? 0;
+const check = (c: Coin) =>
+  priority(c) === 2 ||
+  c.pruefen ||
+  !c.typSicher ||
+  c.jahrStatus !== 'abgelesen' ||
+  c.einschaetzung === 'Offen';
 const notable = (c: Coin) => priorities.slice(0, 2).includes(c.einschaetzung);
 const seat = (a: Coin, b: Coin) =>
   byName(a.album, b.album) || a.blatt - b.blatt || a.reihe - b.reihe || a.fach - b.fach || byName(a.id, b.id);
@@ -232,7 +255,9 @@ function source(value: string, caption = value) {
 
 function guidePrice(c: Coin) {
   if (!c.typSicher || c.jahrStatus !== 'abgelesen' || !c.jahr) return null;
-  const raw = types.get(c.typ)?.vergleich?.[c.jahr];
+  const info = valuation(c);
+  if (info?.conflict) return null;
+  const raw = types.get(c.typ)?.vergleich?.[c.jahr] ?? info?.ss;
   if (raw === null || raw === undefined || raw === '') return null;
   const value = Number(String(raw).replace(',', '.'));
   return Number.isFinite(value) ? value : null;
@@ -339,6 +364,11 @@ function pictureButton(c: Coin, cls = 'pair') {
   );
 }
 
+function valueHint(c: Coin) {
+  const hint = valuation(c)?.hint;
+  return hint ? span('hint', hint) : null;
+}
+
 function row(c: Coin) {
   const ref = { 'data-id': c.id };
   return node(
@@ -357,6 +387,7 @@ function row(c: Coin) {
       'observ',
       ref,
       rating(c),
+      valueHint(c),
       c.erhaltung && span('quality', c.erhaltung),
       span('comment', view === 'check' ? c.pruefen || c.beobachtung : c.beobachtung),
     ),
@@ -384,6 +415,7 @@ function card(c: Coin) {
       { 'data-id': c.id },
       span('year', node('strong', {}, title(c)), year(c)),
       span('place', locationText(c)),
+      valueHint(c),
       span('cond', c.erhaltung),
       span('badges', rating(c), span('arrow', 'Details ↗')),
     ),
@@ -402,7 +434,11 @@ function sortResults() {
   results.sort((a, b) => {
     if (mode === 'seat') return seat(a, b);
     if (mode === 'focus')
-      return priorities.indexOf(a.einschaetzung) - priorities.indexOf(b.einschaetzung) || seat(a, b);
+      return (
+        priority(b) - priority(a) ||
+        priorities.indexOf(a.einschaetzung) - priorities.indexOf(b.einschaetzung) ||
+        seat(a, b)
+      );
     const x = key(a),
       y = key(b);
     if (x == null || y == null) return Number(x == null) - Number(y == null) || seat(a, b);
@@ -484,7 +520,7 @@ function renderPage() {
         'Beide Seiten',
         'Münze und Fundort',
         view === 'check' ? 'Offene Prüfung' : 'Fotoeindruck und Besonderheiten',
-        'Wert in EUR',
+        'Sammlerwert',
       ];
       $('comparison').append(
         node(
@@ -499,7 +535,7 @@ function renderPage() {
     $('export').disabled = !results.length;
     text(
       'hits',
-      count(results.length) + ' · ' + results.filter((c) => valueText(c)).length + ' mit Wertangabe',
+      count(results.length) + ' · ' + results.filter((c) => valueText(c)).length + ' mit Sammlerwert',
     );
   }
   refreshPicks();
@@ -510,12 +546,14 @@ function filter(reset = true) {
   if (view === 'expert') results = selected().sort(seat);
   else if (!$('catalog').hidden) {
     const [q, box, b, t, r, s] = fields.map((f) => $(f).value);
+    const rarity = $('rarity').value;
     const terms = normalize(q).split(/\s+/).filter(Boolean);
     const active = [box, b, t, r, s].filter(Boolean).length;
     text('filters', active ? 'Filter (' + active + ')' : 'Filter');
     results = getAll().filter(
       (c) =>
         (view !== 'check' || check(c)) &&
+        (!rarity || (rarity === 'any' ? priority(c) > 0 : priority(c) === (rarity === 'first' ? 2 : 1))) &&
         (!box || c.album === box) &&
         (!b || String(c.blatt) === b) &&
         (!t || c.typ === t) &&
@@ -528,7 +566,7 @@ function filter(reset = true) {
             : (searchText.get(c.id) ?? '').includes(w),
         ),
     );
-    $('reset').hidden = !(q || box || b || t || r || s || $('priced').checked);
+    $('reset').hidden = !(q || box || b || t || r || s || rarity || $('priced').checked);
     sortResults();
   } else return;
   renderPage();
@@ -538,6 +576,7 @@ function resetFilters() {
   fields.forEach((id) => {
     $(id).value = '';
   });
+  $('rarity').value = '';
   $('priced').checked = false;
   $('sort').value = 'focus';
   fillSheets();
@@ -572,7 +611,8 @@ function groupPhotos() {
     if (p.seite === 'einband') continue;
     const key = JSON.stringify([p.album, p.blatt]);
     const group: SheetGroup = groups.get(key) ?? {
-      title: albumText(p.album) + ' · Blatt ' + p.blatt, pictures: [],
+      title: albumText(p.album) + ' · Blatt ' + p.blatt,
+      pictures: [],
     };
     group.pictures.push({ p, members: members.get(p.id) || [] });
     groups.set(key, group);
@@ -642,7 +682,8 @@ function tell(message: string) {
 }
 
 function report(error: unknown) {
-  const message = (error instanceof Error && error.message) || 'Die Änderung konnte nicht gespeichert werden.';
+  const message =
+    (error instanceof Error && error.message) || 'Die Änderung konnte nicht gespeichert werden.';
   const reason = $('error').firstElementChild;
   if (reason) reason.textContent = message;
   $('error').hidden = false;
@@ -739,6 +780,124 @@ function showMap(c: Coin, side: Side) {
     );
 }
 
+function seriesNotes(t: CoinType, summary: string) {
+  const type = seriesFor(t.katalog);
+  if (!type) return node('p', {}, source(reference(t), t.name), ' · Keine Jahrgangshinweise hinterlegt.');
+  return node(
+    'details',
+    { class: 'series' },
+    node('summary', {}, summary),
+    node('p', {}, type.note),
+    node(
+      'ul',
+      {},
+      type.rules.map((r) =>
+        node('li', {}, node('strong', {}, r.years.join(', ') + ' · ' + r.title + '. '), r.detail),
+      ),
+    ),
+    source(reference(t), 'Numista #' + t.katalog),
+    ' · ' + asOf,
+    type.quote && node('p', {}, source(type.quote.url, 'Ankaufskonditionen'), ' · ' + type.quote.terms),
+  );
+}
+
+function calculator(grams: number) {
+  const input = node('input', { type: 'number', min: 0, step: 'any', inputmode: 'decimal', id: 'rate' });
+  const result = node('output', { for: 'rate' });
+  input.oninput = () => {
+    const rate = input.valueAsNumber;
+    result.textContent = !input.validity.valid
+      ? 'Bitte einen gültigen Preis ab null eingeben.'
+      : input.value
+        ? amount(perPiece(grams, rate)) + ' je Stück vor Kosten'
+        : '';
+  };
+  return node(
+    'details',
+    { class: 'series' },
+    node('summary', {}, 'Händlerangebot berechnen'),
+    node('label', { for: 'rate' }, 'Ankauf für die Legierung in €/kg '),
+    input,
+    node(
+      'p',
+      { class: 'note' },
+      'Sollgewicht ' + grams.toLocaleString('de-AT') + ' g · Nur für diese Ansicht.',
+    ),
+    result,
+  );
+}
+
+function valuePanel(c: Coin) {
+  const info = valuation(c);
+  const t = types.get(c.typ);
+  const dl = node('dl', {});
+  const add = (name: string, ...content: Content[]) =>
+    dl.append(node('dt', {}, name), node('dd', {}, ...content));
+  add('OeNB', info?.bank ?? 'offen', info?.bank && ' · ', info?.bank && source(bankUrl, 'Umtausch'));
+  const quote = info?.type.quote;
+  add(
+    'Metallankauf',
+    info?.metal ?? 'offen',
+    quote &&
+      info?.metal &&
+      node(
+        'p',
+        {},
+        'Rechenbeispiel · ',
+        source(quote.url, 'Konditionen'),
+        ' · ' + asOf + '. Annahme der Münzen klären.',
+      ),
+  );
+  add(
+    'Sammlerwert',
+    c.wertMin == null ? 'Einzelwert offen' : valueText(c),
+    c.wertMin != null && node('p', {}, source(c.wertQuelle), ' · ', outputDate(c.wertStand)),
+  );
+  const estimate = guidePrice(c);
+  const localPrice = c.jahr != null && t?.vergleich?.[c.jahr];
+  add(
+    'Katalog · ss',
+    estimate == null ? 'offen' : money.format(estimate),
+    estimate != null &&
+      !localPrice &&
+      node('p', {}, 'Numista · ' + asOf, ' · ', source(fxUrl, 'Wechselkurs')),
+    estimate != null && node('p', {}, 'Vergleich für „sehr schön“, keine Einzelbewertung.'),
+  );
+  if (t && reference(t)) add('Typvergleich', source(reference(t), 'Numista #' + t.katalog));
+  return node(
+    'section',
+    { class: 'values' },
+    node('h3', {}, 'Werte je Stück'),
+    c.erhaltung && node('p', { class: 'note' }, c.erhaltung),
+    info?.hint
+      ? node('div', { class: 'check' }, node('strong', {}, info.hint), node('br', {}), info.detail)
+      : node(
+          'p',
+          { class: 'note' },
+          !info
+            ? 'Keine Jahrgangshinweise für diesen Typ hinterlegt.'
+            : info.certain
+              ? 'Kein besonderer Jahrgang in der Auswahl. Erhaltung und Varianten separat prüfen.'
+              : 'Typ und Jahr bestätigen. Die Hinweise zum Münztyp helfen beim Abgleich.',
+        ),
+    info?.alternatives &&
+      node(
+        'p',
+        { class: 'note' },
+        'Bei Silber rund 3,02 € im ',
+        source(seriesFor(741)!.quote!.url, 'Ankauf ab 1 kg Feinsilber'),
+        ' · ',
+        source('https://de.numista.com/741', 'Silber, ss ca. 5 €'),
+        ' · ',
+        source('https://de.numista.com/742', 'Kupfernickel, ss ca. 0,78 €'),
+        ' · ' + asOf,
+      ),
+    dl,
+    info?.bank && calculator(info.type.grams),
+    info && t && seriesNotes(t, 'Alle Hinweise zu diesem Typ'),
+  );
+}
+
 function details(c: Coin) {
   const type: Partial<CoinType> = types.get(c.typ) || {};
   const dl = node('dl', {});
@@ -749,7 +908,6 @@ function details(c: Coin) {
   add('Jahrgang', c.jahrStatus);
   add('Prägestätte', c.praegestaette);
   add('Motiv', type.motiv);
-  add('Erhaltung', c.erhaltung);
   add('Prägequalität', c.praegequalitaet);
   add('Material', type.material && type.material + ' (laut Typ)');
   add(
@@ -759,13 +917,6 @@ function details(c: Coin) {
       .join(' · '),
   );
   add('Gegenansicht', photoFor(c, 'hinten') ? c.paarung : 'Foto fehlt');
-  if (c.wertMin != null) {
-    add('Eigener Wert', valueText(c));
-    add('Beleg', source(c.wertQuelle), ' · ', outputDate(c.wertStand));
-  }
-  const estimate = guidePrice(c);
-  add('Katalog · ss', estimate == null ? 'offen' : money.format(estimate));
-  if (reference(type)) add('Typvergleich', source(reference(type), 'Numista #' + type.katalog));
   return node(
     'div',
     { class: 'details' },
@@ -773,6 +924,7 @@ function details(c: Coin) {
     node('h2', { id: 'name' }, label(c)),
     rating(c),
     node('div', { class: 'actions' }, picker(c), button('solid', { id: 'edit' }, 'Bearbeiten')),
+    valuePanel(c),
     c.beobachtung && node('p', { class: 'observation' }, c.beobachtung),
     c.pruefen && node('div', { class: 'check' }, node('strong', {}, 'Nachprüfen'), node('br', {}), c.pruefen),
     dl,
@@ -842,15 +994,16 @@ function edit(c: Coin) {
     kind: string | readonly string[] = 'text',
     extra: Attributes = {},
   ): Control {
-    const input = typeof kind !== 'string'
-      ? node(
-          'select',
-          { name: key },
-          kind.map((v) => new Option(v, v)),
-        )
-      : kind === 'textarea'
-        ? node('textarea', { name: key, rows: 3, maxlength: 2000 })
-        : node('input', { type: kind, name: key, maxlength: 2000, ...extra });
+    const input =
+      typeof kind !== 'string'
+        ? node(
+            'select',
+            { name: key },
+            kind.map((v) => new Option(v, v)),
+          )
+        : kind === 'textarea'
+          ? node('textarea', { name: key, rows: 3, maxlength: 2000 })
+          : node('input', { type: kind, name: key, maxlength: 2000, ...extra });
     inputs.set(key, input);
     input.value = String(c[key] ?? '');
     form.append(
@@ -1175,6 +1328,12 @@ async function download(expert: boolean) {
           'Einschätzung',
           'Prüfauftrag',
           'Gegenansicht',
+          'Werthinweis',
+          'Worauf achten',
+          'OeNB je Stück',
+          'Metallankauf (Beispiel oder Schwelle)',
+          'Metallquelle',
+          'Recherche vom',
           'Typquelle',
           'Katalog ss EUR',
           'Von EUR',
@@ -1188,6 +1347,7 @@ async function download(expert: boolean) {
   const items = expert ? selected().sort(seat) : results;
   for (const c of items) {
     const t = types.get(c.typ);
+    const info = valuation(c);
     rows.push(
       expert
         ? [
@@ -1224,6 +1384,12 @@ async function download(expert: boolean) {
             c.einschaetzung,
             c.pruefen,
             c.paarung,
+            info?.hint,
+            info?.detail,
+            info?.bank,
+            info?.metal,
+            info?.type.quote?.url,
+            info && asOf,
             reference(t),
             guidePrice(c)?.toFixed(2).replace('.', ','),
             c.wertMin?.toFixed(2).replace('.', ','),
@@ -1257,7 +1423,11 @@ function events() {
     const { view: target, id, side, remove } = el.dataset;
     const nextView = views.find((v) => v === target);
     if (nextView) route(nextView);
-    if (id) show(id, imageSides.find((value) => value === side));
+    if (id)
+      show(
+        id,
+        imageSides.find((value) => value === side),
+      );
     const coin = remove && book.get(remove);
     if (coin) changeSelection([coin], false);
   });
@@ -1267,7 +1437,7 @@ function events() {
     const coin = id && book.get(id);
     if (coin) changeSelection([coin], e.target.checked);
   });
-  for (const id of [...fields, 'priced', 'sort']) {
+  for (const id of [...fields, 'priced', 'rarity', 'sort']) {
     $(id).oninput = () => {
       if (id === 'box') {
         fillSheets();
@@ -1315,7 +1485,9 @@ function events() {
   if (!('closedBy' in HTMLDialogElement.prototype)) {
     const outside = (e: PointerEvent) => {
       const rect = $('detail').getBoundingClientRect();
-      return e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom;
+      return (
+        e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom
+      );
     };
     let startedOutside = false;
     $('detail').onpointerdown = (e) => {
@@ -1327,6 +1499,7 @@ function events() {
     };
   }
   $('detail').onkeydown = (e) => {
+    if (e.target instanceof HTMLInputElement) return;
     if (e.key === 'ArrowRight') step(1);
     if (e.key === 'ArrowLeft') step(-1);
   };
@@ -1372,8 +1545,13 @@ async function initialize() {
   for (const key of albums.keys()) $('box').add(new Option(albumText(key), key));
   for (const [id, t] of types) $('typ').add(new Option(t.name, id));
   const linked = [...types.values()].filter((t) => reference(t));
-  $('links').replaceChildren(
-    ...linked.map((t) => node('p', {}, source(reference(t), t.name + ' · Numista #' + t.katalog))),
+  $('links').replaceChildren(...linked.map((t) => seriesNotes(t, t.name + ' · ' + t.material)));
+  $('valueSources').replaceChildren(
+    'Stand ' + asOf + ' · ',
+    source(bankUrl, 'OeNB'),
+    ' · Ergänzende Richtwerte aus den verlinkten Numista-Tabellen, soweit in SEK umgerechnet mit ',
+    source(fxUrl, 'EZB-Kurs vom 23.12.2026'),
+    ' (11,2235 SEK je Euro). Eigene Katalogdaten haben Vorrang.',
   );
   if (!linked.length) text('links', 'Noch keine Typquellen hinterlegt.');
   groupPhotos();
