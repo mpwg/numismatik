@@ -398,6 +398,7 @@ async fn web_pages_show_package_version_and_public_repository() {
         "/aufnahme",
         "/aufnahme/",
         "/aufnahme/index.html",
+        "/aufbewahrung",
     ] {
         let res = send(
             &app,
@@ -1277,6 +1278,7 @@ async fn contract_matches_routes_methods_and_effective_roles() {
     )
     .await;
     assert_eq!(spec["openapi"], "3.1.0");
+    assert_eq!(spec["info"]["version"], env!("CARGO_PKG_VERSION"));
     let paths = spec["paths"].as_object().unwrap();
     // Nach beiden Richtungen prüfen. Axum nennt die erlaubten Methoden
     // für jeden Pfad, der Quelltextvergleich findet vergessene neue Pfade.

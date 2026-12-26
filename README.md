@@ -13,7 +13,7 @@ docker compose pull archive
 docker compose up -d --no-build archive
 ```
 
-Neben `latest` gibt es die Programmversion (etwa `0.4.0`) und `sha-<vollständiger Git-Commit>`. Für einen eigenen lokalen Build die Variable entfernen und das Image aus dem Checkout erstellen.
+Bei einer Freigabe erhält das Image die Tags `latest`, die Programmversion aus `Cargo.toml` und `sha-<vollständiger Git-Commit>`. Für einen eigenen lokalen Build die Variable entfernen und das Image aus dem Checkout erstellen.
 
 ```sh
 unset NUMISMATIK_IMAGE
