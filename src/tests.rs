@@ -38,6 +38,8 @@ fn request(peer: &str, host: &str, path: &str) -> Builder {
     Request::builder()
         .uri(path)
         .header("host", host)
+        .header("x-authentik-uid", "test")
+        .header("x-archiv-rolle", "verwalten")
         .extension(ConnectInfo(addr))
 }
 

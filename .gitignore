@@ -50,3 +50,4 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/container.yml
+!/src/access.rs
