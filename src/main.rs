@@ -2,6 +2,7 @@
 mod cli;
 mod draft;
 mod intake;
+mod listen;
 mod mcp;
 mod photo;
 mod store;
@@ -130,6 +131,21 @@ fn connect(path: &Path) -> Result<Connection> {
     db.execute_batch("PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;")?;
     Ok(db)
 }
+const SCHEMA_VERSION: i64 = 5;
+
+fn schema_version(db: &Connection) -> Result<i64> {
+    let version = db.query_one("PRAGMA user_version", [], |r| r.get(0))?;
+    check(
+        matches!(version, 0 | 3 | 4 | SCHEMA_VERSION),
+        if matches!(version, 1 | 2) {
+            "Älterer Bestand. Eine externe Sicherung erstellen und die Kopie mit upgrade umstellen."
+        } else {
+            "Unbekannte Datenbankversion. Passende Programmversion verwenden."
+        },
+    )?;
+    Ok(version)
+}
+
 fn init(path: &Path) -> Result<Connection> {
     if !path.exists() {
         let mut f = fs::OpenOptions::new();
@@ -140,18 +156,27 @@ fn init(path: &Path) -> Result<Connection> {
         }
         f.write(true).create_new(true).open(path)?;
     }
-    let db = connect(path)?;
-    let v: i64 = db.query_one("PRAGMA user_version", [], |r| r.get(0))?;
-    check(
-        matches!(v, 0 | 3 | 4),
-        "Älterer Bestand. Eine externe Sicherung erstellen und die Kopie mit upgrade umstellen.",
-    )?;
+    let mut db = connect(path)?;
+    let current = schema_version(&db)?;
     db.execute_batch("PRAGMA journal_mode=WAL;")?;
-    if v == 0 {
-        db.execute_batch(include_str!("schema.sql"))?;
-    }
-    if v != 4 {
-        db.execute_batch(draft::SCHEMA)?;
+    if current != SCHEMA_VERSION {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Ein parallel gestarteter Dienst kann die Umstellung inzwischen erledigt haben.
+        let version = schema_version(&tx)?;
+        if version != SCHEMA_VERSION {
+            if version != 0 || tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? {
+                draft::backup(&tx)?;
+            }
+            if version == 0 {
+                tx.execute_batch(include_str!("schema.sql"))?;
+            }
+            if version < 4 {
+                tx.execute_batch(draft::SCHEMA)?;
+            }
+            tx.execute_batch(listen::SCHEMA)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        tx.commit()?;
     }
     Ok(db)
 }

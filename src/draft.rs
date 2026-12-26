@@ -6,16 +6,14 @@ use serde_json::{Value, json};
 use std::path::Path;
 use uuid::Uuid;
 
-pub const SCHEMA: &str = "BEGIN IMMEDIATE;
+pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS drafts(
  batch TEXT PRIMARY KEY REFERENCES batches(id),
  version INTEGER NOT NULL,
  body TEXT NOT NULL CHECK(json_valid(body)),
  preview TEXT,
  result TEXT CHECK(json_valid(result))
-) STRICT;
-PRAGMA user_version=4;
-COMMIT;";
+) STRICT;";
 
 pub fn read(db: &Connection, id: &str) -> Result<Value> {
     let series = store::one_batch(db, store::key(id)?)?;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-use crate::{Error, Result, check, cli, connect, photo, store};
+use crate::{Error, Result, check, cli, connect, listen, photo, store};
 use axum::{
     Json, Router,
     body::Body,
@@ -127,6 +127,42 @@ async fn health(State(app): State<App>) -> Result<Json<Value>> {
 }
 async fn catalog(State(app): State<App>) -> Result<Json<Value>> {
     app.transaction(false, store::collection).await.map(Json)
+}
+async fn lists(State(app): State<App>) -> Result<Json<Value>> {
+    app.transaction(false, listen::all).await.map(Json)
+}
+async fn create_list(State(app): State<App>, Json(data): Json<Value>) -> Result<Json<Value>> {
+    app.transaction(true, move |db| listen::create(db, &data))
+        .await
+        .map(Json)
+}
+async fn edit_list(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    method: Method,
+    Json(data): Json<Value>,
+) -> Result<Json<Value>> {
+    app.transaction(true, move |db| {
+        if method == Method::DELETE {
+            listen::remove(db, &id, &data)
+        } else {
+            listen::change(db, &id, &data)
+        }
+    })
+    .await
+    .map(Json)
+}
+async fn edit_entry(
+    State(app): State<App>,
+    Path((id, item)): Path<(String, String)>,
+    method: Method,
+    Json(data): Json<Value>,
+) -> Result<Json<Value>> {
+    app.transaction(true, move |db| {
+        listen::entry(db, &id, &item, &data, method == Method::DELETE)
+    })
+    .await
+    .map(Json)
 }
 async fn series(State(app): State<App>) -> Result<Json<Value>> {
     app.transaction(false,|db|{
@@ -345,6 +381,7 @@ pub(crate) const SOURCES: &[(&str, &[u8])] = files!(
     "Cargo.toml",
     "Cargo.lock",
     "src/cli.rs",
+    "src/listen.rs",
     "src/main.rs",
     "src/schema.sql",
     "src/store.rs",
@@ -388,6 +425,12 @@ pub(crate) fn router(state: App) -> Router {
     let mut routes = Router::new()
         .route("/health", get(health))
         .route("/api/bestand", get(catalog))
+        .route("/api/listen", get(lists).post(create_list))
+        .route("/api/listen/{id}", patch(edit_list).delete(edit_list))
+        .route(
+            "/api/listen/{id}/{eintrag}",
+            patch(edit_entry).delete(edit_entry),
+        )
         .route("/api/muenzen/{id}", patch(edit))
         .route(
             "/api/fotos/{id}",

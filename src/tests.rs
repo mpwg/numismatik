@@ -380,7 +380,8 @@ fn upgrade_v2_verifies_input_before_replacing_blobs() -> crate::Result<()> {
     let path = dir.path().join("test.sqlite3");
     let db = crate::init(&path)?;
     db.execute_batch(
-        "DROP TABLE files; DROP TABLE previews;
+        "DROP TABLE checklist_entries; DROP TABLE checklists; DROP TABLE drafts;
+        DROP TABLE files; DROP TABLE previews;
         CREATE TABLE files(id TEXT PRIMARY KEY, original BLOB NOT NULL, jpeg BLOB NOT NULL) STRICT;
         CREATE TABLE previews(id TEXT PRIMARY KEY, jpeg BLOB NOT NULL) STRICT;
         PRAGMA user_version=2;
@@ -405,7 +406,7 @@ fn upgrade_v2_verifies_input_before_replacing_blobs() -> crate::Result<()> {
     let db = crate::init(&path)?;
     assert_eq!(
         db.query_one("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        4
+        5
     );
     for table in ["files", "previews"] {
         let mut stmt = db.prepare(&format!("SELECT * FROM {table}"))?;
@@ -715,5 +716,323 @@ fn reorder_checks_the_whole_row_and_binds_the_preview_to_photos() -> crate::Resu
         serde_json::from_str::<Value>(&old)?["fotoVorn"],
         original[0]["fotoVorn"]
     );
+    Ok(())
+}
+
+fn checklist_coins(db: &rusqlite::Connection) -> crate::Result<()> {
+    db.execute_batch(
+        r#"INSERT INTO containers(id,name,kind) VALUES('TEST','Muster','Album');
+        INSERT INTO batches(id,box,sheet,mode,notes,finished) VALUES('sheet','TEST',1,'einseitig','',CURRENT_TIMESTAMP);
+        INSERT INTO pictures VALUES('pic','TEST','sheet','vorn',64,64,'dummy','png','');
+        INSERT INTO types VALUES('A','{}');
+        INSERT INTO coins(num,batch,row_no,pocket,position,type_id,front,details) VALUES
+          (9876,'sheet',1,1,'','A','pic','{"ausgewaehlt":true}'),
+          (10000,'sheet',1,2,'','A','pic','{"ausgewaehlt":false}');"#,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn checklist_migration_backs_up_existing_catalog_once() -> crate::Result<()> {
+    for version in [0, 3, 4] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.sqlite3");
+        let old = rusqlite::Connection::open(&path)?;
+        old.execute_batch("PRAGMA journal_mode=WAL;")?;
+        old.execute_batch(include_str!("schema.sql"))?;
+        checklist_coins(&old)?;
+        if version == 4 {
+            old.execute_batch(crate::draft::SCHEMA)?;
+            old.execute(
+                "INSERT INTO drafts(batch,version,body) VALUES('sheet',7,'{}')",
+                [],
+            )?;
+        }
+        old.pragma_update(None, "user_version", version)?;
+        let before = crate::store::collection(&old)?;
+        for _ in 0..2 {
+            let upgraded = crate::init(&path)?;
+            assert_eq!(crate::schema_version(&upgraded)?, 5);
+            assert_eq!(crate::store::collection(&upgraded)?, before);
+            assert_eq!(crate::listen::all(&upgraded)?, json!({"listen":[]}));
+            let draft_version: Option<i64> =
+                upgraded.query_one("SELECT max(version) FROM drafts", [], |r| r.get(0))?;
+            assert_eq!(draft_version, (version == 4).then_some(7));
+        }
+        let copies: Vec<_> = std::fs::read_dir(dir.path())?
+            .map(|entry| entry.unwrap().path())
+            .filter(|file| {
+                file.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("sicherung-")
+            })
+            .collect();
+        assert_eq!(copies.len(), 1);
+        let copy = crate::connect(&copies[0])?;
+        assert_eq!(crate::schema_version(&copy)?, version);
+        assert!(copy.prepare("SELECT * FROM checklists").is_err());
+        assert_eq!(crate::store::collection(&copy)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn checklist_migration_aborts_on_invalid_backup_or_schema() -> crate::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.sqlite3");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch(include_str!("schema.sql"))?;
+    db.execute_batch(
+        "PRAGMA user_version=3; PRAGMA foreign_keys=OFF;
+         INSERT INTO files VALUES('missing',X'00');",
+    )?;
+    assert_eq!(crate::init(&path).unwrap_err().message, "Backup ungültig.");
+    assert_eq!(crate::schema_version(&db)?, 3);
+    assert!(db.prepare("SELECT * FROM drafts").is_err());
+    db.execute_batch("DELETE FROM files; CREATE TABLE checklist_entries(x TEXT);")?;
+    assert!(crate::init(&path).is_err());
+    assert_eq!(crate::schema_version(&db)?, 3);
+    assert!(db.prepare("SELECT * FROM drafts").is_err());
+    assert!(db.prepare("SELECT * FROM checklists").is_err());
+    db.execute_batch("PRAGMA user_version=6")?;
+    assert!(crate::init(&path).is_err());
+    assert_eq!(
+        db.query_one("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+        6
+    );
+    Ok(())
+}
+
+const LISTS: &str = "/api/listen";
+
+async fn lists(app: &Router) -> Value {
+    let response = send(
+        app,
+        request(PROXY, HOST, LISTS),
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    json_body(response).await["listen"].take()
+}
+
+async fn write_list(
+    app: &Router,
+    method: &str,
+    path: &str,
+    data: Value,
+    status: StatusCode,
+) -> Value {
+    let req = request(PROXY, HOST, path)
+        .method(method)
+        .header("origin", ORIGIN)
+        .header("x-numismatik", "1")
+        .header("content-type", "application/json");
+    let response = json_body(send(app, req, data.to_string(), status).await).await;
+    if !status.is_success() {
+        assert!(response["error"].is_string());
+    }
+    response
+}
+
+#[tokio::test]
+async fn checklist_entries_are_independent_and_restorable() -> crate::Result<()> {
+    let (dir, app) = fixture();
+    let path = dir.path().join("test.sqlite3");
+    let db = crate::connect(&path)?;
+    checklist_coins(&db)?;
+    let before = crate::store::collection(&db)?;
+    assert_eq!(lists(&app).await, json!([]));
+    let ok = StatusCode::OK;
+    let data = json!({"name":"  Test  ","muenzen":["M9876","M9876"]});
+    let first = write_list(&app, "POST", LISTS, data.clone(), ok).await;
+    let second = write_list(&app, "POST", LISTS, data, ok).await;
+    assert_ne!(first, second);
+    let list = format!("{LISTS}/{}", first["id"].as_str().unwrap());
+    let other = format!("{LISTS}/{}", second["id"].as_str().unwrap());
+    let initial = lists(&app).await;
+    let item = initial[0]["eintraege"][0]["id"].as_str().unwrap();
+    assert_ne!(initial[1]["eintraege"][0]["id"], item);
+    let entry = format!("{list}/{item}");
+    let found = json!({"gefunden":true,"version":1});
+    write_list(
+        &app,
+        "PATCH",
+        &format!("{other}/{item}"),
+        found.clone(),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    write_list(&app, "PATCH", &entry, found, ok).await;
+    let additions = json!({"muenzen":["M9876","M10000"]});
+    for _ in 0..2 {
+        write_list(&app, "PATCH", &list, additions.clone(), ok).await;
+    }
+    let saved = lists(&app).await;
+    assert_eq!(saved[1], initial[1]);
+    assert_eq!(saved[0]["name"], "Test");
+    assert_eq!(saved[0]["version"], 3);
+    assert_eq!(saved[0]["eintraege"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        saved[0]["eintraege"][0],
+        json!({"id":item,"muenze":"M9876","gefunden":true,"version":2})
+    );
+    assert_eq!(saved[0]["eintraege"][1]["muenze"], "M10000");
+    assert_eq!(saved[0]["eintraege"][1]["gefunden"], false);
+    assert!(db.execute("DELETE FROM coins WHERE num=10000", []).is_err());
+    assert_eq!(crate::listen::all(&crate::init(&path)?)?["listen"], saved);
+    let copy = dir.path().join("restore.sqlite3");
+    crate::cli::backup(&db, &copy)?;
+    write_list(
+        &app,
+        "DELETE",
+        &entry,
+        json!({"version":1}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    write_list(&app, "DELETE", &entry, json!({"version":2}), ok).await;
+    write_list(&app, "PATCH", &list, additions, ok).await;
+    write_list(
+        &app,
+        "PATCH",
+        &entry,
+        json!({"version":1,"gefunden":true}),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let updated = lists(&app).await;
+    assert_ne!(updated[0]["eintraege"][1]["id"], item);
+    assert_eq!(updated[0]["eintraege"][1]["gefunden"], false);
+    write_list(&app, "PATCH", &list, json!({"version":5,"name":"Neu"}), ok).await;
+    assert_eq!(lists(&app).await[0]["name"], "Neu");
+    write_list(&app, "DELETE", &list, json!({"version":6}), ok).await;
+    assert_eq!(lists(&app).await, json!([initial[1]]));
+    assert!(
+        !db.prepare("SELECT 1 FROM checklist_entries WHERE list_id=?")?
+            .exists([first["id"].as_str().unwrap()])?
+    );
+    assert_eq!(crate::store::collection(&db)?, before);
+    assert!(!db.prepare("SELECT 1 FROM changes")?.exists([])?);
+    let restored = crate::init(&copy)?;
+    assert_eq!(crate::listen::all(&restored)?["listen"], saved);
+    assert_eq!(crate::cli::status(&restored)?["verweise"], 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn checklist_updates_from_two_clients_detect_stale_versions() -> crate::Result<()> {
+    let (dir, app) = fixture();
+    checklist_coins(&crate::connect(&dir.path().join("test.sqlite3"))?)?;
+    let data = json!({"name":"Test","muenzen":["M9876","M10000"]});
+    let ok = StatusCode::OK;
+    let conflict = StatusCode::CONFLICT;
+    let created = write_list(&app, "POST", LISTS, data, ok).await;
+    let list = format!("{LISTS}/{}", created["id"].as_str().unwrap());
+    let latest = lists(&app).await;
+    let entry = |index: usize| {
+        format!(
+            "{list}/{}",
+            latest[0]["eintraege"][index]["id"].as_str().unwrap()
+        )
+    };
+    let (first, second) = (entry(0), entry(1));
+    let found = json!({"gefunden":true,"version":1});
+    tokio::join!(
+        write_list(&app, "PATCH", &first, found.clone(), ok),
+        write_list(&app, "PATCH", &second, found.clone(), ok)
+    );
+    let both = lists(&app).await;
+    assert_eq!(both[0]["version"], 3);
+    for item in both[0]["eintraege"].as_array().unwrap() {
+        assert_eq!(item["gefunden"], true);
+        assert_eq!(item["version"], 2);
+    }
+    write_list(&app, "PATCH", &first, found, conflict).await;
+    write_list(&app, "DELETE", &list, json!({"version":1}), conflict).await;
+    write_list(
+        &app,
+        "PATCH",
+        &list,
+        json!({"name":"Alt","version":2}),
+        conflict,
+    )
+    .await;
+    let uncheck = || {
+        let req = request(PROXY, HOST, &first)
+            .method("PATCH")
+            .header("origin", ORIGIN)
+            .header("x-numismatik", "1")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"gefunden":false,"version":2}"#))
+            .unwrap();
+        app.clone().oneshot(req)
+    };
+    let (left, right) = tokio::join!(uncheck(), uncheck());
+    let mut statuses = [left.unwrap().status(), right.unwrap().status()];
+    statuses.sort();
+    assert_eq!(statuses, [ok, conflict]);
+    let after = lists(&app).await;
+    assert_eq!(after[0]["version"], 4);
+    assert_eq!(after[0]["eintraege"][0]["gefunden"], false);
+    assert_eq!(after[0]["eintraege"][0]["version"], 3);
+    assert_eq!(after[0]["eintraege"][1], both[0]["eintraege"][1]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn checklist_invalid_requests_leave_no_partial_writes() -> crate::Result<()> {
+    let (dir, app) = fixture();
+    checklist_coins(&crate::connect(&dir.path().join("test.sqlite3"))?)?;
+    let ok = StatusCode::OK;
+    let bad = StatusCode::BAD_REQUEST;
+    let missing = StatusCode::NOT_FOUND;
+    let forbidden = request(PROXY, HOST, LISTS).method("POST");
+    send(&app, forbidden, Body::empty(), StatusCode::FORBIDDEN).await;
+    for data in [
+        json!({"name":" ","muenzen":[]}),
+        json!({"name":"N".repeat(101),"muenzen":[]}),
+        json!({"name":"A\0B","muenzen":[]}),
+        json!({"name":"A","muenzen":["M09876"]}),
+        json!({"name":"A","muenzen":[1]}),
+        json!({"name":"A","muenzen":{}}),
+        json!({"name":"A","muenzen":[],"version":1}),
+    ] {
+        write_list(&app, "POST", LISTS, data, bad).await;
+    }
+    let unknown = json!({"name":"A","muenzen":["M9876","M9999"]});
+    write_list(&app, "POST", LISTS, unknown, missing).await;
+    assert_eq!(lists(&app).await, json!([]));
+    let empty = json!({"name":"Ä".repeat(100),"muenzen":[]});
+    let created = write_list(&app, "POST", LISTS, empty, ok).await;
+    let list = format!("{LISTS}/{}", created["id"].as_str().unwrap());
+    let invalid = json!({"muenzen":["M10000","M9999"]});
+    write_list(&app, "PATCH", &list, invalid, missing).await;
+    assert_eq!(lists(&app).await[0]["eintraege"], json!([]));
+    write_list(&app, "PATCH", &list, json!({"muenzen":["M9876"]}), ok).await;
+    let before = lists(&app).await;
+    assert_eq!(before[0]["version"], 2);
+    let entry = format!(
+        "{list}/{}",
+        before[0]["eintraege"][0]["id"].as_str().unwrap()
+    );
+    for (path, data) in [
+        (&list, json!({"name":"A","muenzen":[],"version":2})),
+        (&list, json!({"name":"A"})),
+        (&list, json!({"name":" ","version":2})),
+        (&entry, json!({"gefunden":1,"version":1})),
+        (
+            &entry,
+            json!({"gefunden":true,"version":1,"ausgewaehlt":true}),
+        ),
+        (&entry, json!({"gefunden":true,"version":"1"})),
+    ] {
+        write_list(&app, "PATCH", path, data, bad).await;
+    }
+    for path in [&list, &entry] {
+        write_list(&app, "DELETE", path, json!({}), bad).await;
+    }
+    assert_eq!(lists(&app).await, before);
     Ok(())
 }

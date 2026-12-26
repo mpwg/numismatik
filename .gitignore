@@ -40,3 +40,4 @@
 !/numismatik/import.py
 !/tests/
 !/tests/werte.test.ts
+!/src/listen.rs
