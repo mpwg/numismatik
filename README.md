@@ -84,6 +84,12 @@ Den Ordner [numismatik](numismatik/SKILL.md) samt Importhelfer als Skill unter `
 
 In einem neuen Chat zunächst mit `verbindung` den Zugriff ohne Bestandsdaten testen. Dann etwa „Zeige offene Serien“, „Prüfe die vermuteten Jahrgänge“ oder „Nimm die geprüften Stücke in den Bestand auf“ beauftragen. Aufgerufene Bestandsdaten, Bildvorschauen und Ausschnitte gelangen zur Auswertung in den Modellkontext. Die App startet keine eigenständige Hintergrundanalyse. Zum Trennen `codex mcp remove numismatik` ausführen und die zugehörige SSH-Freigabe entfernen.
 
+### Belegte Fächer tauschen
+
+Mit dem MCP-Werkzeug `umsortieren` kann Codex zwei oder mehr einzeln belegte Fächer derselben Reihe in einer abgeschlossenen Serie tauschen. Inventarnummer und Fotos bleiben beim Stück. Für neue Nahaufnahmen nimmt `import.py` pro Stück ein `--paar VORN HINTEN` entgegen. Damit lassen sich auch nur die Bilder eines einzelnen Stücks ersetzen. Bisherige Fotos bleiben im Archiv.
+
+Der [Ablauf im Skill](numismatik/SKILL.md#belegte-fächer-tauschen) verlangt eine Vorschau. Die Bestätigung gilt nur für dieselben Stückversionen, Zielfächer, Angaben und Bilddateien. Vor der gemeinsamen Änderung wird eine Sicherung angelegt. Die aktuelle Belegung steht unter `vorhanden` in der Serie, der ursprüngliche Aufnahmebeleg bleibt erhalten.
+
 ## Administration und Sicherung
 
 Die folgenden Befehle sind innerhalb des Containers verfügbar, z. B. über `docker compose exec -T archive numismatik status`. Binäre Ausgaben und Sicherungen ausschließlich außerhalb des Projekts speichern.

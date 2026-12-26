@@ -113,6 +113,16 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             true,
         ),
         tool(
+            "umsortieren",
+            "Einzeln belegte Fächer derselben erfassten Reihe tauschen. Je Stück id, version und Zielfach fach. Erst ohne vorschau prüfen, dann mit der zurückgegebenen Kennung unverändert bestätigen. Für neue Bildpaare import.py --paar verwenden.",
+            json!({"serie":text,"reihe":{"type":"integer","minimum":1,"maximum":99999},"plaetze":{
+                "type":"array","minItems":2,"maxItems":1000,"items":{"type":"object","additionalProperties":false,
+                "required":["id","version","fach"],"properties":{"id":text,"version":version,"fach":{"type":"integer","minimum":1,"maximum":99999}}}},
+                "vorschau":text}),
+            &["serie", "reihe", "plaetze"],
+            true,
+        ),
+        tool(
             "wiederoeffnen",
             "Erfasste Serie mit vorhandenen Fotos für zusätzliche Stücke öffnen. Anzahl ist die neue Gesamtzahl oder null. Für neue Fotos den Import mit wiederaufnahme und version verwenden.",
             json!({"serie":text,"version":version,"anzahl":count}),
@@ -336,6 +346,7 @@ fn execute(db: &Connection, name: &str, a: &Value) -> Result<Value> {
             fields["version"] = a["version"].clone();
             Ok(json!({"muenze":store::change(db,id()?,&fields)?}))
         }
+        "umsortieren" => crate::intake::reorder(db, a, &[]),
         "wiederoeffnen" => draft::reopen(db, series()?, &a["version"], &a["anzahl"]),
         "kontrollzahl" => store::change_count(
             db,

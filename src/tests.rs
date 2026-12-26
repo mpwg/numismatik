@@ -608,3 +608,109 @@ fn reopen_preserves_catalogue_and_only_books_additions() -> crate::Result<()> {
     assert_eq!(preview["neu"], 0);
     Ok(())
 }
+
+#[test]
+fn reorder_checks_the_whole_row_and_binds_the_preview_to_photos() -> crate::Result<()> {
+    use crate::{intake, store};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.sqlite3");
+    let db = crate::init(&path)?;
+    let id = store::new_batch(
+        &db,
+        &json!({"album":"TEST","name":"Muster","art":"Album","blatt":1,"modus":"einseitig"}),
+        &[("vorn".into(), crate::photo::picture(sample(), "")?)],
+    )?;
+    let coins: Vec<_> = [1, 3, 5, 7]
+        .into_iter()
+        .map(|n| json!({"reihe":1,"fach":n,"typ":"A","vorn":[n,32,12,0]}))
+        .collect();
+    store::apply_batch(
+        &db,
+        &id,
+        &json!({"serie":id,"ausgaben":{"A":{"name":"Muster"}},"muenzen":coins}),
+    )?;
+    let original = store::coins(&db, None)?;
+    let seats: Vec<_> = original
+        .iter()
+        .zip([3, 5, 1])
+        .map(|(coin, target)| json!({"id":coin["id"],"version":1,"fach":target}))
+        .collect();
+    let mut plan = json!({"serie":id,"reihe":1,"plaetze":seats});
+    let run = |args: &Value| -> crate::Result<Value> {
+        let mut connection = crate::connect(&path)?;
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let out = intake::reorder(&tx, args, &[])?;
+        tx.commit()?;
+        Ok(out)
+    };
+    for target in [3, 7, 9] {
+        let mut bad = plan.clone();
+        bad["plaetze"][1]["fach"] = json!(target);
+        assert!(run(&bad).is_err());
+    }
+    let mut bad = plan.clone();
+    bad["reihe"] = json!(2);
+    assert!(run(&bad).is_err());
+    let preview = run(&plan)?;
+    assert_eq!(preview["plaetze"][0]["von"], 1);
+    assert_eq!(store::coins(&db, None)?, original);
+    plan["vorschau"] = preview["vorschau"].clone();
+    let result = run(&plan)?;
+    let backup = crate::connect(&dir.path().join(result["sicherung"].as_str().unwrap()))?;
+    assert_eq!(store::coins(&backup, None)?, original);
+    assert_eq!(run(&plan).unwrap_err().status, 409);
+    let mut expected = original.clone();
+    for (coin, target) in expected.iter_mut().zip([3, 5, 1]) {
+        coin["fach"] = json!(target);
+        coin["version"] = json!(2);
+    }
+    assert_eq!(store::coins(&db, None)?, expected);
+
+    let send_pair = |args: &Value, size: u32| -> crate::Result<Value> {
+        let mut images = Vec::new();
+        let mut sizes = Vec::new();
+        for (side, n) in [("vorn", 66), ("hinten", size)] {
+            let mut buf = Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(n, n)
+                .write_to(&mut buf, image::ImageFormat::Png)
+                .unwrap();
+            sizes.push((side, buf.get_ref().len()));
+            images.extend(buf.into_inner());
+        }
+        let header = serde_json::to_vec(&json!({"serie":{"umsortieren":args},"bilder":sizes}))?;
+        let mut input = (header.len() as u32).to_be_bytes().to_vec();
+        input.extend(header);
+        input.extend(images);
+        intake::import(&input[..], &path)
+    };
+    let mut update = json!({"serie":id,"reihe":1,"ausgaben":{"B":{"name":"Neu"}},"plaetze":[{
+        "id":expected[0]["id"],"version":2,"fach":3,"vorn":[30,30,15,0],"hinten":[35,35,20,90],
+        "felder":{"typ":"B","typSicher":true,"jahr":2001,"jahrStatus":"abgelesen","paarung":"Bildpaar"}
+    }]});
+    assert!(send_pair(&update, 66).is_err());
+    let before = store::collection(&db)?;
+    let preview = send_pair(&update, 67)?;
+    assert_eq!(preview["plaetze"][0]["hinten"]["breite"], 67);
+    update["vorschau"] = preview["vorschau"].clone();
+    assert_eq!(send_pair(&update, 68).unwrap_err().status, 409);
+    assert_eq!(store::collection(&db)?, before);
+    send_pair(&update, 67)?;
+    let after = store::collection(&db)?;
+    let coin = &after["muenzen"][0];
+    assert_eq!(coin["id"], original[0]["id"]);
+    assert_eq!(coin["version"], 3);
+    assert_eq!(coin["typ"], "B");
+    assert_eq!(coin["jahr"], 2001);
+    assert_eq!(coin["hinten"], update["plaetze"][0]["hinten"]);
+    assert_ne!(coin["fotoVorn"], original[0]["fotoVorn"]);
+    assert!(coin["fotoHinten"].is_string());
+    assert_eq!(after["fotos"].as_object().unwrap().len(), 3);
+    let old: String = db.query_one("SELECT previous FROM changes WHERE version=2", [], |r| {
+        r.get(0)
+    })?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&old)?["fotoVorn"],
+        original[0]["fotoVorn"]
+    );
+    Ok(())
+}

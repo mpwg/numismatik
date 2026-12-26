@@ -14,6 +14,13 @@ Nutze die Werkzeuge des MCP-Servers `numismatik`. Arbeite im Rahmen des Auftrags
 - `muenze` liefert die Details, `muenze_aendern` erhält id, gelesene version und nur die geänderten felder. Bei Konflikten neu lesen, fremde Änderungen erhalten und bei Widersprüchen nachfragen. Für die Begutachtung ausgewaehlt und frage verwenden.
 - Bei Wertrecherche nur öffentliche Merkmale suchen. Tatsächliche Verkäufe, Erhaltung, Variante, Währung und Datum prüfen. Katalogrichtwerte und belegte Spanne des einzelnen Stücks unterscheiden. Für wertMin und wertMax in EUR auch wertQuelle und wertStand (JJJJ-MM-TT) angeben. Ohne belastbare Belege keine Preise erfinden. Prüfbedarf in pruefen festhalten.
 
+## Belegte Fächer tauschen
+
+1. Nur bei beauftragter Korrektur einer erfassten Serie die aktuelle Belegung unter `serie.vorhanden` mit `suchen` und `muenze` abgleichen. Der Entwurf unter `ergebnis` dokumentiert die Aufnahme. Die Inventarnummer gehört zum physischen Stück. Bei unklarer Zuordnung nachfragen.
+2. Ohne neue Fotos `umsortieren` mit `serie`, `reihe` und `plaetze` aufrufen. Je bewegtem Stück `id`, aktuelle `version` und neues `fach` angeben. Nur einzeln belegte Plätze derselben Reihe sind zulässig. Die Menge der Zielfächer muss genau den bisherigen Fächern entsprechen. Auch Ringtausch ist möglich.
+3. Für neue Nahaufnahmen stattdessen `python3 import.py --paar VORN HINTEN` verwenden. Je Stück ein `--paar` in der Reihenfolge von `plaetze` angeben. Es gelten die Dateiregeln der Aufnahme. Den gleichen Auftrag als JSON über stdin senden, je Platz ergänzt um `vorn` und `hinten` als Bildausschnitte sowie optional `felder` wie bei `muenze_aendern`. Neue Typen unter `ausgaben` im Auftrag definieren. Mit Fotos kann ein Stück im bisherigen Fach bleiben. Grenzen sind zwölf Paare, 16 KiB für den Kopf und 120 MiB insgesamt.
+4. Zuerst ohne `vorschau` aufrufen. Serie, Reihe, bisherige Fächer (`von`), Ziele, Nummern und bei Fotos auch Reihenfolge, SHA-256, Ausschnitte und Jahrgangssicherheit prüfen. Bei Übereinstimmung denselben Auftrag mit der zurückgegebenen Kennung als `vorschau` und gegebenenfalls denselben Dateien wiederholen. Die Anwendung sichert den Bestand und schreibt alles zusammen. Danach Sicherungsbeleg und aktuelle Einträge prüfen. Bei Abbruch oder Konflikt zuerst neu lesen.
+
 ## Aufnahme
 
 1. Offene Serien mit `suchen` ermitteln. `serie` mit id aufrufen. Vor einem Upload Behälter und Blatt auch unter erfassten Serien suchen. Bei identischen Aufnahmen vorhandene Serie fortsetzen. Bei Abweichungen klären, was zusammengehört. Derselbe Typ und Jahrgang allein beweisen keine Dublette.

@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use uuid::Uuid;
 
-const EDITABLE: &[&str] = &[
+pub(crate) const EDITABLE: &[&str] = &[
     "typSicher",
     "paarung",
     "land",
@@ -381,7 +381,7 @@ pub fn collection(db: &Connection) -> Result<Value> {
     Ok(out)
 }
 
-fn validate_details(d: &mut Value) -> Result<()> {
+pub(crate) fn validate_details(d: &mut Value) -> Result<()> {
     check(
         matches!(
             d["einschaetzung"].as_str(),
@@ -514,7 +514,7 @@ pub fn change(db: &Connection, ident: &str, patch: &Value) -> Result<Value> {
         .ok_or_else(|| Error::new(404, "Münze fehlt."))
 }
 
-fn validate_region(region: &Value, photo: &Value) -> Result<()> {
+pub(crate) fn validate_region(region: &Value, photo: &Value) -> Result<()> {
     let invalid = || Error::bad("Je Bild werden [x, y, Durchmesser, Drehwinkel] benötigt.");
     let Some([x, y, d, a]) = region.as_array().map(Vec::as_slice) else {
         return Err(invalid());

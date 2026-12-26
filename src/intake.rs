@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Ein Längenpräfix (u32, Netzwerkreihenfolge), JSON und die Bilddaten in Reihenfolge.
 use crate::{Error, Result, check, connect, photo, store};
-use rusqlite::TransactionBehavior;
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
@@ -22,10 +24,20 @@ pub fn import(mut input: impl Read, path: &Path) -> Result<Value> {
     let mut bytes = vec![0; len];
     input.read_exact(&mut bytes)?;
     let Manifest { serie, bilder } = serde_json::from_slice(&bytes)?;
-    check(
-        (1..=6).contains(&bilder.len()),
-        "Eine bis sechs Aufnahmen erwartet.",
-    )?;
+    let order = serie.get("umsortieren");
+    if order.is_some() {
+        check(
+            serie.as_object().is_some_and(|o| o.len() == 1)
+                && (2..=24).contains(&bilder.len())
+                && bilder.len().is_multiple_of(2),
+            "Ein bis zwölf Bildpaare erwartet.",
+        )?;
+    } else {
+        check(
+            (1..=6).contains(&bilder.len()),
+            "Eine bis sechs Aufnahmen erwartet.",
+        )?;
+    }
     let mut total = len + 4;
     let mut pictures = Vec::new();
     for (side, size) in bilder {
@@ -45,12 +57,225 @@ pub fn import(mut input: impl Read, path: &Path) -> Result<Value> {
     }
     let mut db = connect(path)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let id = store::new_batch(&tx, &serie, &pictures)?;
+    let result = if let Some(plan) = order {
+        reorder(&tx, plan, &pictures)?
+    } else {
+        json!({"serie":store::new_batch(&tx, &serie, &pictures)?})
+    };
     tx.commit()?;
-    Ok(json!({"serie":id}))
+    Ok(result)
 }
 pub fn receive(path: &Path) -> Result<()> {
     let result = import(io::stdin().lock(), path)?;
     writeln!(io::stdout().lock(), "{result}")?;
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Order {
+    serie: String,
+    reihe: i64,
+    plaetze: Vec<Seat>,
+    #[serde(default)]
+    ausgaben: serde_json::Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seat {
+    id: String,
+    version: i64,
+    fach: i64,
+    #[serde(default)]
+    felder: serde_json::Map<String, Value>,
+    vorn: Option<Value>,
+    hinten: Option<Value>,
+}
+
+struct Change {
+    num: i64,
+    previous: Value,
+    details: Value,
+    typ: String,
+    front: String,
+    back: Option<String>,
+}
+
+/// Aufruf innerhalb einer IMMEDIATE-Transaktion. Auch die Vorschau prüft die
+/// echten Schreiboperationen, einschließlich Bildduplikaten und Typkonflikten.
+pub(crate) fn reorder(
+    db: &rusqlite::Connection,
+    args: &Value,
+    photos: &[(String, photo::Picture)],
+) -> Result<Value> {
+    let mut request = args.clone();
+    let approval = request
+        .as_object_mut()
+        .ok_or_else(|| Error::bad("Auftrag fehlt."))?
+        .remove("vorschau");
+    let plan: Order = serde_json::from_value(request.clone())
+        .map_err(|_| Error::bad("Ungültige Fachzuordnung."))?;
+    let batch = store::one_batch(db, store::key(&plan.serie)?)?;
+    check(
+        batch["status"] == "erfasst" && (1..=99999).contains(&plan.reihe),
+        "Abgeschlossene Serie und gültige Reihe erforderlich.",
+    )?;
+    let with_images = !photos.is_empty();
+    let count = plan.plaetze.len();
+    check(
+        if with_images {
+            (1..=12).contains(&count)
+                && photos.len() == count * 2
+                && photos
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .all(|p| p[0].0 == "vorn" && p[1].0 == "hinten")
+        } else {
+            (2..=1000).contains(&count) && plan.ausgaben.is_empty()
+        },
+        "Anzahl oder Reihenfolge der Bilder und Plätze stimmt nicht.",
+    )?;
+    let mut sources = BTreeSet::new();
+    let mut targets = BTreeSet::new();
+    let mut moves = Vec::new();
+    let mut writes = Vec::new();
+    let mut used = BTreeSet::new();
+    let mut lookup = db.prepare(
+        "SELECT pocket,type_id,front,back,details,version FROM coins c
+         WHERE num=? AND batch=? AND row_no=? AND position='einzeln'
+         AND (SELECT count(*) FROM coins d WHERE d.batch=c.batch
+              AND d.row_no=c.row_no AND d.pocket=c.pocket)=1",
+    )?;
+    for (i, p) in plan.plaetze.iter().enumerate() {
+        let num = store::coin_number(&p.id)?;
+        let (old, typ, front, back, raw, version) = lookup
+            .query_row(params![num, plan.serie, plan.reihe], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })
+            .optional()?
+            .ok_or_else(|| Error::bad("Kein Einzelstück in dieser Reihe."))?;
+        if version != p.version {
+            return Err(Error::new(
+                409,
+                "Stück zwischenzeitlich geändert. Neu lesen.",
+            ));
+        }
+        check(
+            p.id == format!("M{num:04}") && sources.insert(old) && targets.insert(p.fach),
+            "Doppelte oder ungültige Zuordnung.",
+        )?;
+        let mut details: Value = serde_json::from_str(&raw)?;
+        let mut previous = details.clone();
+        previous["typ"] = json!(typ);
+        previous["fach"] = json!(old);
+        previous["reihe"] = json!(plan.reihe);
+        previous["fotoVorn"] = json!(front);
+        previous["fotoHinten"] = json!(back);
+        let mut new_type = typ;
+        let mut new_front = front;
+        let mut new_back = back;
+        let mut summary = json!({"id":p.id,"version":version,"von":old,"fach":p.fach});
+        if with_images {
+            for (field, val) in &p.felder {
+                if field == "typ" {
+                    new_type = store::key(val.as_str().unwrap_or_default())?.to_owned();
+                } else {
+                    check(
+                        store::EDITABLE.contains(&field.as_str()),
+                        "Unzulässiges Korrekturfeld.",
+                    )?;
+                    details[field] = val.clone();
+                }
+            }
+            store::validate_details(&mut details)?;
+            let a = &photos[2 * i].1;
+            let b = &photos[2 * i + 1].1;
+            for (key, region, pic) in [("vorn", &p.vorn, a), ("hinten", &p.hinten, b)] {
+                let area = region
+                    .as_ref()
+                    .ok_or_else(|| Error::bad("Bildausschnitt fehlt."))?;
+                store::validate_region(area, &json!({"breite":pic.width,"hoehe":pic.height}))?;
+                details[key] = area.clone();
+                summary[key] = json!({"sha256":pic.digest,"bereich":area,"breite":pic.width,"hoehe":pic.height});
+            }
+            new_front = a.id.clone();
+            new_back = Some(b.id.clone());
+            summary["typ"] = json!(new_type);
+            summary["jahr"] = details["jahr"].clone();
+            summary["jahrStatus"] = details["jahrStatus"].clone();
+            summary["typSicher"] = details["typSicher"].clone();
+            used.insert(new_type.clone());
+        } else {
+            check(
+                p.felder.is_empty() && p.vorn.is_none() && p.hinten.is_none() && old != p.fach,
+                "Nur geänderte Fächer ohne Bilddaten angeben.",
+            )?;
+        }
+        moves.push(summary);
+        writes.push(Change {
+            num,
+            previous,
+            details,
+            typ: new_type,
+            front: new_front,
+            back: new_back,
+        });
+    }
+    check(
+        sources == targets,
+        "Die Zielfächer müssen genau den bisherigen Fächern entsprechen.",
+    )?;
+    check(
+        plan.ausgaben.keys().all(|k| used.contains(k)),
+        "Unbenutzter Münztyp.",
+    )?;
+    // Zufällige Bildkennungen entstehen bei jedem Einlesen neu. Die Freigabe
+    // bindet stattdessen die Eingabedateien in der geprüften Reihenfolge.
+    let token = hex::encode(Sha256::digest(serde_json::to_vec(&(&request, &moves))?));
+    let mut result =
+        json!({"serie":plan.serie,"reihe":plan.reihe,"plaetze":moves,"vorschau":token});
+    if let Some(ref key) = approval {
+        if key != &token {
+            return Err(Error::new(409, "Die Vorschau passt nicht zum Auftrag."));
+        }
+        result["sicherung"] = json!(crate::draft::backup(db)?);
+    }
+    db.execute_batch("SAVEPOINT tausch")?;
+    store::add_types(db, &Value::Object(plan.ausgaben))?;
+    let album = batch["album"]
+        .as_str()
+        .ok_or_else(|| Error::bad("Album fehlt."))?;
+    for (_, pic) in photos {
+        store::save_pic(db, album, Some(&plan.serie), "detail", pic)?;
+    }
+    // Negative Fächer sind ausschließlich innerhalb dieser Transaktion sichtbar.
+    for change in &writes {
+        db.execute("UPDATE coins SET pocket=-pocket WHERE num=?", [change.num])?;
+    }
+    for (p, change) in plan.plaetze.iter().zip(writes) {
+        db.execute(
+            "INSERT INTO changes(num,version,previous) VALUES(?,?,?)",
+            params![change.num, p.version, change.previous.to_string()],
+        )?;
+        db.execute("UPDATE coins SET pocket=?,type_id=?,front=?,back=?,details=?,version=version+1 WHERE num=?",
+            params![p.fach,change.typ,change.front,change.back,change.details.to_string(),change.num])?;
+    }
+    db.execute(
+        "UPDATE containers SET updated=date('now') WHERE id=?",
+        [album],
+    )?;
+    if approval.is_none() {
+        db.execute_batch("ROLLBACK TO tausch")?;
+    }
+    db.execute_batch("RELEASE tausch")?;
+    Ok(result)
 }
