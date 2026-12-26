@@ -41,3 +41,5 @@
 !/tests/
 !/tests/werte.test.ts
 !/src/listen.rs
+!/public/suche.ts
+!/tests/suche.test.ts

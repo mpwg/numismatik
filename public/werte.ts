@@ -327,6 +327,12 @@ function description(t: Issue | undefined, id: number | null) {
   return range ? 'Zweiter Schilling · ' + range : historical.get(id);
 }
 
+// Für Gruppen nur belegte Serien verwenden, ohne den Zeitraum des einzelnen Typs.
+export function seriesName(t?: Issue) {
+  const name = description(t, t?.katalog ?? null) ?? '';
+  return name.replace(/(?:\s*·\s*\d{4}|(?:\s*·)?\s+\(?\d{4}\s*[-–—]\s*\d{4}\)?)$/, '').trim();
+}
+
 const numista = 'https://de.numista.com/';
 const link = (id: number, metal?: string) => ({
   id,

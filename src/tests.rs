@@ -312,7 +312,7 @@ async fn count_changes_require_an_open_series_and_the_previous_count() -> crate:
 #[tokio::test]
 async fn typescript_sources_are_in_the_source_archive_and_compiled_for_browsers() {
     let (_dir, app) = fixture();
-    for path in ["archiv", "werte", "aufnahme/aufnahme"] {
+    for path in ["archiv", "werte", "suche", "aufnahme/aufnahme"] {
         let js = format!("/{path}.js");
         let ts = format!("/{path}.ts");
         let res = send(
@@ -375,20 +375,30 @@ async fn source_archive_only_contains_embedded_files() {
 }
 
 #[test]
-fn upgrade_v2_verifies_input_before_replacing_blobs() -> crate::Result<()> {
+fn upgrade_v1_and_v2_verifies_input_before_replacing_blobs() -> crate::Result<()> {
+    verify_upgrade(1)?;
+    verify_upgrade(2)
+}
+
+fn verify_upgrade(version: i64) -> crate::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("test.sqlite3");
-    let db = crate::init(&path)?;
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch(include_str!("schema.sql"))?;
     db.execute_batch(
-        "DROP TABLE checklist_entries; DROP TABLE checklists; DROP TABLE drafts;
-        DROP TABLE files; DROP TABLE previews;
+        "DROP TABLE files; DROP TABLE previews;
         CREATE TABLE files(id TEXT PRIMARY KEY, original BLOB NOT NULL, jpeg BLOB NOT NULL) STRICT;
-        CREATE TABLE previews(id TEXT PRIMARY KEY, jpeg BLOB NOT NULL) STRICT;
-        PRAGMA user_version=2;
         INSERT INTO containers(id,name,kind) VALUES('TEST','Muster','Album');
-        INSERT INTO pictures VALUES('pic','TEST',NULL,'einband',64,64,'wrong','png','');
-        INSERT INTO previews VALUES('pic',X'00');",
+        INSERT INTO pictures VALUES('pic','TEST',NULL,'einband',64,64,'wrong','png','');",
     )?;
+    if version == 2 {
+        db.execute_batch(
+            "CREATE TABLE previews(id TEXT PRIMARY KEY, jpeg BLOB NOT NULL) STRICT;
+            INSERT INTO previews VALUES('pic',X'00');",
+        )?;
+    }
+    db.pragma_update(None, "user_version", version)?;
+    assert!(crate::init(&path).is_err());
     let png = sample();
     db.execute("INSERT INTO files VALUES('pic',?,X'00')", [&png])?;
     assert!(crate::upgrade(&path).is_err());

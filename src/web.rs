@@ -369,6 +369,8 @@ pub(crate) const SOURCES: &[(&str, &[u8])] = files!(
     "public/archiv.css",
     "public/archiv.ts",
     "public/werte.ts",
+    "public/suche.ts",
+    "tests/suche.test.ts",
     "tests/werte.test.ts",
     "public/aufnahme/index.html",
     "public/aufnahme/aufnahme.css",
@@ -455,6 +457,10 @@ pub(crate) fn router(state: App) -> Router {
         (
             "public/werte.js",
             include_bytes!(concat!(env!("OUT_DIR"), "/werte.js")),
+        ),
+        (
+            "public/suche.js",
+            include_bytes!(concat!(env!("OUT_DIR"), "/suche.js")),
         ),
         (
             "public/archiv.js",
