@@ -117,6 +117,28 @@
     </div>
   </main>
 
+  <dialog id="resume" aria-labelledby="resumeTitle">
+    <form id="resumeForm">
+      <fieldset>
+        <h2 id="resumeTitle" tabindex="-1" autofocus>Serie wieder öffnen</h2>
+        <p id="resumeInfo"></p>
+        <label>Gesamtzahl einschließlich vorhandener Stücke
+          <input type="number" name="anzahl" inputmode="numeric" min="1" max="1000" placeholder="Optional">
+        </label>
+        <p class="muted">Lass die Bildfelder leer, um dieselben Fotos zu verwenden. Bei neuen Aufnahmen bleiben die bisherigen Fotos als Details erhalten.</p>
+        <label>Neue Vorderseite <input name="vorn" type="file" accept="image/*,.heic,.heif,.avif"></label>
+        <label>Wendeart <select name="modus"></select></label>
+        <label>Neue Rückseite <input name="hinten" type="file" accept="image/*,.heic,.heif,.avif"></label>
+        <p role="alert" class="failure" id="resumeError" hidden></p>
+        <p role="status" id="resumeStatus"></p>
+        <div class="row">
+          <button type="button" class="link" id="dismissResume">Abbrechen</button>
+          <button type="submit" class="primary">Serie wieder öffnen</button>
+        </div>
+      </fieldset>
+    </form>
+  </dialog>
+
   <dialog id="draft" aria-labelledby="draftTitle">
     <form id="draftForm">
       <fieldset id="draftFields">
@@ -124,6 +146,7 @@
           <button type="button" class="link" id="closeDraft">Schließen</button></div>
         <h2 id="draftTitle" tabindex="-1" autofocus>Serie bearbeiten</h2>
         <div class="strip" id="draftPhotos"></div>
+        <p class="note" id="occupied" hidden></p>
         <label>Notizen und offene Fragen<textarea id="draftNote" rows="2" maxlength="8000"></textarea></label>
         <div class="row">
           <label>Stück<select id="piece"></select></label>

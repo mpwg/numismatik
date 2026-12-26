@@ -55,7 +55,7 @@ fn integer(v: &Value, max: i64) -> Result<i64> {
 
 const MAX_COINS: usize = 1000;
 
-fn expected_count(value: &Value) -> Result<Option<i64>> {
+pub(crate) fn expected_count(value: &Value) -> Result<Option<i64>> {
     match value {
         Value::Null => Ok(None),
         n => integer(n, MAX_COINS as i64).map(Some),
@@ -147,7 +147,8 @@ pub fn new_batch(db: &Connection, info: &Value, pictures: &[(String, Picture)]) 
         "Zu viele Bilder.",
     )?;
     check(
-        count("vorn") == 1 && (count("hinten") == 1) == (mode != "einseitig"),
+        (pictures.is_empty() && info.get("wiederaufnahme").is_some())
+            || (count("vorn") == 1 && (count("hinten") == 1) == (mode != "einseitig")),
         "Bildseiten und Wendeart passen nicht zusammen.",
     )?;
     let existing = db
@@ -176,6 +177,44 @@ pub fn new_batch(db: &Connection, info: &Value, pictures: &[(String, Picture)]) 
             "INSERT INTO containers(id,name,kind) VALUES(?,?,?)",
             [box_id, name, kind],
         )?;
+    }
+    if let Some(target) = info.get("wiederaufnahme") {
+        let uid = key(target.as_str().unwrap_or_default())?;
+        let current = one_batch(db, uid)?;
+        check(
+            current["album"] == box_id && current["blatt"] == sheet,
+            "Serie gehört zu einem anderen Blatt.",
+        )?;
+        if pictures.is_empty() {
+            check(
+                current["modus"] == mode,
+                "Wendeart ohne neue Fotos beibehalten.",
+            )?;
+        }
+        crate::draft::reopen(db, uid, &info["version"], &info["anzahl"])?;
+        if !pictures.is_empty() {
+            // Die bereits katalogisierten Stücke verweisen weiter auf ihre Originalansichten.
+            db.execute(
+                "UPDATE pictures SET side='detail' WHERE batch=? AND side IN ('vorn','hinten')",
+                [uid],
+            )?;
+            for (side, pic) in pictures {
+                save_pic(db, box_id, Some(uid), side, pic)?;
+            }
+        }
+        db.execute(
+            "UPDATE batches SET mode=?,notes=? WHERE id=?",
+            params![
+                mode,
+                if info.get("notiz").is_some() {
+                    note
+                } else {
+                    current["notiz"].as_str().unwrap_or_default()
+                },
+                uid
+            ],
+        )?;
+        return Ok(uid.to_owned());
     }
     if db
         .prepare("SELECT 1 FROM batches WHERE box=? AND sheet=?")?
@@ -230,8 +269,9 @@ fn photo_rows(db: &Connection, uid: Option<&str>, finished_only: bool) -> Result
             'url','/api/fotos/' || p.id, 'vorschau','/api/vorschau/' || p.id)
          FROM pictures p LEFT JOIN batches b ON b.id=p.batch
          WHERE (?1 IS NULL OR p.batch=?1)
-           AND (NOT ?2 OR p.batch IS NULL OR b.finished IS NOT NULL)
-         ORDER BY p.rowid",
+           AND (NOT ?2 OR p.batch IS NULL OR b.finished IS NOT NULL
+                OR EXISTS(SELECT 1 FROM coins m WHERE m.batch=p.batch AND (m.front=p.id OR m.back=p.id)))
+         ORDER BY p.side='detail',p.rowid",
         params![uid, finished_only],
     )
 }
@@ -242,6 +282,7 @@ pub fn batches(db: &Connection, uid: Option<&str>) -> Result<Value> {
         "SELECT json_object(
             'id',b.id, 'album',b.box, 'name',c.name, 'art',c.kind, 'blatt',b.sheet, 'modus',b.mode,
             'notiz',b.notes, 'anzahl',b.expected, 'erstellt',b.created,
+            'bestand',(SELECT count(*) FROM coins WHERE batch=b.id),
             'status',CASE WHEN b.finished IS NULL THEN 'offen' ELSE 'erfasst' END)
          FROM batches b JOIN containers c ON b.box=c.id
          WHERE ?1 IS NULL OR b.id=?1
@@ -588,17 +629,28 @@ fn legacy_id(id: &Value) -> Result<i64> {
         .ok_or_else(|| Error::bad("Ungültige Bestandsnummer."))
 }
 
+pub fn occupied(db: &Connection, uid: &str) -> Result<Vec<Value>> {
+    json_rows(
+        db,
+        "SELECT json_object('id',printf('M%04d',num),'reihe',row_no,'fach',pocket,'lage',position)
+        FROM coins WHERE batch=? ORDER BY row_no,pocket,num",
+        [uid],
+    )
+}
+
 pub fn add_coins(db: &Connection, uid: &str, items: &Value, initial: bool) -> Result<Value> {
     let batch = one_batch(db, uid)?;
     if batch["status"] != "offen" {
         return Err(Error::new(409, "Diese Serie wurde bereits erfasst."));
     }
+    let existing = occupied(db, uid)?;
+    let total_before = existing.len();
     let entries = items
         .as_array()
-        .filter(|v| (1..=MAX_COINS).contains(&v.len()))
+        .filter(|v| (1..=MAX_COINS).contains(&(total_before + v.len())))
         .ok_or_else(|| Error::bad("Eine Serie benötigt 1 bis 1.000 Münzen."))?;
     check(
-        batch["anzahl"].is_null() || batch["anzahl"] == entries.len(),
+        batch["anzahl"].is_null() || batch["anzahl"] == total_before + entries.len(),
         "Anzahl und Kontrollzählung stimmen nicht überein.",
     )?;
     let photos = batch["fotos"]
@@ -610,6 +662,13 @@ pub fn add_coins(db: &Connection, uid: &str, items: &Value, initial: bool) -> Re
         .ok_or_else(|| Error::bad("Vorderseite fehlt."))?;
     let back = photos.iter().find(|p| p["seite"] == "hinten");
     let mut seen = HashSet::new();
+    for coin in &existing {
+        seen.insert((
+            coin["reihe"].as_i64().unwrap(),
+            coin["fach"].as_i64().unwrap(),
+            coin["lage"].as_str().unwrap().to_lowercase().to_uppercase(),
+        ));
+    }
     let mut known_type = db.prepare("SELECT 1 FROM types WHERE id=?")?;
     let mut insert = db.prepare(
         "INSERT INTO coins(num,batch,row_no,pocket,position,type_id,front,back,details)
@@ -676,7 +735,12 @@ pub fn add_coins(db: &Connection, uid: &str, items: &Value, initial: bool) -> Re
          FROM coins WHERE batch=? GROUP BY row_no,pocket ORDER BY row_no,pocket",
         [uid],
     )?;
-    Ok(json!({"anzahl": entries.len(), "plaetze": places}))
+    let mut stats = json!({"anzahl": total_before + entries.len(), "plaetze": places});
+    if total_before > 0 {
+        stats["vorhanden"] = json!(existing);
+        stats["neu"] = json!(entries.len());
+    }
+    Ok(stats)
 }
 
 pub fn apply_batch(db: &Connection, uid: &str, data: &Value) -> Result<Value> {

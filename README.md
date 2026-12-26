@@ -58,6 +58,12 @@ Die folgenden Angaben sind frei erfunden. Koordinaten beziehen sich auf die ausg
 
 Weitere Jahrstatus sind `abgelesen` und `vermutet`. Einschätzungen lauten `Keine Besonderheit`, `Interessant`, `Potenziell wertvoll` oder `Offen`. Wenn sich die Münzen beim Umblättern verschieben, die Paarung ausdrücklich als unsicher kennzeichnen. Bewertung, Echtheitsprüfung und Identifikation von Varianten erfordern gegebenenfalls das Original.
 
+## Eine abgeschlossene Serie ergänzen
+
+Unter **Aufnahme → Eingang** bei der erfassten Serie **Wieder öffnen** wählen. Die optionale Kontrollzahl umfasst alle Stücke auf dem Blatt einschließlich der bereits erfassten. Die Bildfelder können leer bleiben. Bei neuen Gesamtaufnahmen die Wendeart passend zu diesen Bildern wählen. Das Archiv sichert den bisherigen Stand und behält alle alten Fotos. Vorhandene Stücke bleiben mit ihren bisherigen Ausschnitten, Inventarnummern und Korrekturen im Katalog.
+
+Der neue Entwurf enthält nur Ergänzungen. Die belegten Plätze stehen im Editor und im Feld `vorhanden` der Entwurfsabfrage. In der Vorschau umfasst `anzahl` das ganze Blatt, `neu` zählt die Ergänzungen. Der neue Beleg nennt unter `nummern` nur die neu vergebenen Inventarnummern. Zum erneuten Abschließen ohne zusätzliche Stücke den leeren Nachtrag prüfen und übernehmen. Frühere Freigaben sind ungültig.
+
 ## Aus Codex steuern
 
 Der Befehl `numismatik mcp` startet einen MCP-Server über die Standardein- und -ausgabe. Er benötigt eine vorhandene Datenbank. Die Web-App muss für diese Verbindung keinen zusätzlichen Port öffnen. MCP läuft mit den Rechten des Archivbenutzers und hat vollen Lese- und Schreibzugriff auf die Sammlung. Nur vertrauenswürdigen Clients bereitstellen. Die Webanmeldung schützt diesen separaten Zugang nicht.

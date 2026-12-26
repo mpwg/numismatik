@@ -238,14 +238,22 @@ async fn upload(State(app): State<App>, mut form: Multipart) -> Result<(StatusCo
             check(
                 matches!(
                     name.as_str(),
-                    "album" | "name" | "art" | "modus" | "notiz" | "anzahl" | "blatt"
+                    "album"
+                        | "name"
+                        | "art"
+                        | "modus"
+                        | "notiz"
+                        | "anzahl"
+                        | "blatt"
+                        | "wiederaufnahme"
+                        | "version"
                 ),
                 "Unerwartetes Eingabefeld.",
             )?;
             let text = String::from_utf8(buf).map_err(|_| Error::bad("Ungültiges Textfeld."))?;
             fields[&name] = match name.as_str() {
                 "anzahl" if text.is_empty() => Value::Null,
-                "anzahl" | "blatt" => json!(
+                "anzahl" | "blatt" | "version" => json!(
                     text.parse::<u32>()
                         .map_err(|_| Error::bad("Ungültige Zahl."))?
                 ),

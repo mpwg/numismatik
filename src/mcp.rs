@@ -113,6 +113,13 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             true,
         ),
         tool(
+            "wiederoeffnen",
+            "Erfasste Serie mit vorhandenen Fotos für zusätzliche Stücke öffnen. Anzahl ist die neue Gesamtzahl oder null. Für neue Fotos den Import mit wiederaufnahme und version verwenden.",
+            json!({"serie":text,"version":version,"anzahl":count}),
+            &["serie", "version", "anzahl"],
+            true,
+        ),
+        tool(
             "kontrollzahl",
             "Kontrollzahl einer offenen Serie ändern. null entfernt sie. bisherigen Wert abgleichen.",
             json!({"serie":text,"bisher":count,"anzahl":count}),
@@ -329,6 +336,7 @@ fn execute(db: &Connection, name: &str, a: &Value) -> Result<Value> {
             fields["version"] = a["version"].clone();
             Ok(json!({"muenze":store::change(db,id()?,&fields)?}))
         }
+        "wiederoeffnen" => draft::reopen(db, series()?, &a["version"], &a["anzahl"]),
         "kontrollzahl" => store::change_count(
             db,
             series()?,

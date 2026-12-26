@@ -11,6 +11,8 @@ interface Container {
 interface Series {
   id: string;
   album: string;
+  art: Container['art'];
+  bestand: number;
   name: string;
   blatt: number;
   modus: Mode;
@@ -25,7 +27,10 @@ interface DraftResult {
   muenzen: Record<string, unknown>[];
   ausgaben?: Record<string, {name?: string}>;
 }
+interface Place { reihe: number; fach: number; lage: string; id: string }
+
 interface Draft {
+  vorhanden?: Place[];
   serie: Series;
   version: number;
   ergebnis: DraftResult;
@@ -33,6 +38,8 @@ interface Draft {
 }
 
 interface Assignment {
+  neu?: number;
+  vorhanden?: Place[];
   vorschau: string;
   anzahl: number;
   plaetze: {reihe: number; fach: number; anzahl: number}[];
@@ -46,6 +53,8 @@ interface Slot {
 }
 
 const tags = {
+  resume:'dialog', resumeTitle:'h2', resumeInfo:'p', resumeForm:'form', dismissResume:'button',
+  resumeError:'p', resumeStatus:'p', occupied:'p',
   draft:'dialog', draftTitle:'h2', draftForm:'form', draftFields:'fieldset', closeDraft:'button',
   draftNote:'textarea', draftPhotos:'div', draftStatus:'p', draftError:'p', piece:'select',
   pieceFields:'div', addPiece:'button', checkDraft:'button', advanced:'details', rawDraft:'textarea',
@@ -215,7 +224,7 @@ function updateMode() {
 
 function checkDuplicate() {
   const exists = series.some(s => s.album === $('album').value.trim() && s.blatt === Number($('blatt').value));
-  const warning = exists ? 'Für dieses Blatt gibt es bereits eine Serie. Wähle eine andere Blattnummer.' : '';
+  const warning = exists ? 'Für dieses Blatt gibt es bereits eine Serie. Öffne die Serie im Eingang.' : '';
   $('blatt').setCustomValidity(warning);
   notice($('duplicate'), warning);
 }
@@ -296,6 +305,65 @@ function seriesInfo(s: Series) {
   return [s.name, s.modus, s.anzahl && s.anzahl + ' Stück'].filter(Boolean).join(' · ');
 }
 
+function resumeSeries({serie:s, version}: Draft) {
+  const dialog = $('resume');
+  const editor = $('resumeForm');
+  const fields = find(editor, 'fieldset');
+  const mode = find(editor, 'select');
+  const front = find(editor, 'input', '[name=vorn]');
+  const back = find(editor, 'input', '[name=hinten]');
+  const count = find(editor, 'input', '[name=anzahl]');
+  editor.reset();
+  count.min = String(Math.max(1, s.bestand));
+  mode.replaceChildren(...Array.from($('modus').options, option => option.cloneNode(true)));
+  mode.value = s.modus;
+  function update() {
+    mode.disabled = !front.files?.length;
+    if (mode.disabled) mode.value = s.modus;
+    back.disabled = mode.disabled || mode.value === 'einseitig';
+    back.required = !back.disabled;
+    if (back.disabled) back.value = '';
+  }
+  front.onchange = mode.onchange = update;
+  update();
+  $('resumeTitle').textContent = s.album + ' · Blatt ' + s.blatt;
+  $('resumeInfo').textContent = s.bestand + ' Stück bleiben im Katalog. Nach der Sicherung kannst du weitere Stücke in einem neuen Entwurf hinzufügen.';
+  notice($('resumeError'));
+  notice($('resumeStatus'));
+  $('dismissResume').onclick = () => dialog.close();
+  dialog.oncancel = event => { if (fields.disabled) event.preventDefault(); };
+  editor.onsubmit = async event => {
+    event.preventDefault();
+    if (fields.disabled) return;
+    const body = new FormData();
+    for (const [key, value] of Object.entries({wiederaufnahme:s.id, version, album:s.album,
+      name:s.name, art:s.art, blatt:s.blatt, notiz:s.notiz, modus:mode.value})) {
+      body.set(key, String(value));
+    }
+    if (count.value) body.set('anzahl', String(count.valueAsNumber));
+    for (const input of [front, back]) {
+      const file = input.files?.[0];
+      if (!input.disabled && file) body.set(input.name, file);
+    }
+    fields.disabled = true;
+    notice($('resumeError'));
+    notice($('resumeStatus'), 'Sicherung und Entwurf werden angelegt …');
+    try {
+      await request('', {method:'POST', headers, body});
+      dialog.close();
+      await load(null, s.album + ' · Blatt ' + s.blatt + ' ist wieder offen. Ergänze nur neue Stücke.');
+      $('loadStatus').tabIndex = -1;
+      $('loadStatus').focus();
+    } catch (error) {
+      notice($('resumeError'), errorText(error));
+    } finally {
+      notice($('resumeStatus'));
+      fields.disabled = false;
+    }
+  };
+  dialog.showModal();
+}
+
 function showSeries(s: Series) {
   const path = '/' + encodeURIComponent(s.id);
   const card = element('article', '');
@@ -313,24 +381,26 @@ function showSeries(s: Series) {
     strip.append(photo(f.vorschau || f.url, label, f.url));
   }
   const actions = element('div', '', 'actions');
-  if (open) {
-    const button = element('button', 'Entwurf bearbeiten', 'link');
-    button.type = 'button';
-    button.onclick = async () => {
-      button.disabled = true;
-      try {
-        const data = await request<Draft>(path + '/entwurf');
-        button.disabled = false;
-        editDraft(data, path, strip);
-      } catch (error) {
-        notice($('loadStatus'), errorText(error));
-      } finally {
-        button.disabled = false;
+  const button = element('button', open ? 'Entwurf bearbeiten' : 'Wieder öffnen', 'link');
+  button.type = 'button';
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const data = await request<Draft>(path + '/entwurf');
+      button.disabled = false;
+      if (data.serie.status !== s.status || data.serie.bestand !== s.bestand) {
+        return await load(null, 'Serie geändert. Bitte prüfe den aktuellen Stand.');
       }
-    };
-    actions.append(button);
-    card.append(countEditor(s, path, info, button));
-  }
+      if (open) editDraft(data, path, strip);
+      else resumeSeries(data);
+    } catch (error) {
+      notice($('loadStatus'), errorText(error));
+    } finally {
+      button.disabled = false;
+    }
+  };
+  actions.append(button);
+  if (open) card.append(countEditor(s, path, info, button));
   const link = element('a', 'AVIF-Fotos laden (.tar.gz)', 'download');
   link.href = '/api/serien' + path + '/export';
   link.download = '';
@@ -352,7 +422,7 @@ $('confirm').onclick = async () => {
     const result = await postAssignment(pending.path + '/uebernehmen', pending.body);
     $('review').close();
     $('draft').close();
-    await load(null, result.anzahl + ' Stück in den Katalog übernommen.');
+    await load(null, (result.neu ?? result.anzahl) + ' neue Stücke im Katalog.');
   } catch (error) {
     notice($('importError'), errorText(error));
   } finally {
@@ -572,6 +642,8 @@ function editDraft(data: Draft, path: string, strip: HTMLElement) {
   }
 
   $('draftTitle').textContent = data.serie.album + ' · Blatt ' + data.serie.blatt;
+  notice($('occupied'), data.vorhanden?.length ? 'Schon erfasst, bitte auslassen · ' +
+    data.vorhanden.map(p => p.id + ' (Reihe ' + p.reihe + ', Fach ' + p.fach + ', ' + p.lage + ')').join(', ') : '');
   $('draftNote').value = data.notiz;
   $('draftNote').oninput = changed;
   $('draftPhotos').replaceChildren(...Array.from(strip.children, el => el.cloneNode(true)));
@@ -633,6 +705,7 @@ function editDraft(data: Draft, path: string, strip: HTMLElement) {
       const stats = await postAssignment(path + '/pruefen', JSON.stringify({serie:id, version}));
       pending = {path, body:JSON.stringify({serie:id, version, vorschau:stats.vorschau})};
       $('reviewCount').textContent = data.serie.album + ' · Blatt ' + data.serie.blatt + ' · ' +
+        (stats.neu === undefined ? '' : stats.neu + ' neu, ' + stats.vorhanden?.length + ' vorhanden, insgesamt ') +
         stats.anzahl + ' Stück. Vor der Übernahme wird automatisch eine Sicherung erstellt.';
       $('places').replaceChildren(...stats.plaetze.map(p =>
         element('li', 'Reihe ' + p.reihe + ' · Fach ' + p.fach + ' · ' + p.anzahl + ' Stück')));

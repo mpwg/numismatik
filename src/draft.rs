@@ -44,6 +44,9 @@ pub fn read(db: &Connection, id: &str) -> Result<Value> {
             out["beleg"] = serde_json::from_str(&result)?;
         }
     }
+    if series["bestand"] != 0 {
+        out["vorhanden"] = json!(store::occupied(db, id)?);
+    }
     Ok(out)
 }
 
@@ -64,6 +67,30 @@ fn conflict() -> Error {
         409,
         "Stand geändert. Aktuellen Entwurf laden und Unterschiede prüfen.",
     )
+}
+
+/// Behält die gebuchten Exemplare samt Bildbezügen und beginnt einen reinen Nachtrag.
+pub fn reopen(db: &Connection, id: &str, version: &Value, count: &Value) -> Result<Value> {
+    let current = read(db, id)?;
+    if current["serie"]["status"] != "erfasst" || current["version"] != *version {
+        return Err(conflict());
+    }
+    let expected = store::expected_count(count)?;
+    check(
+        expected.is_none_or(|n| n >= current["serie"]["bestand"].as_i64().unwrap_or_default()),
+        "Die Gesamtzahl unterschreitet den vorhandenen Bestand.",
+    )?;
+    let backup_name = backup(db)?;
+    let next = current["version"].as_i64().ok_or_else(conflict)? + 1;
+    let body = json!({"notiz":current["notiz"],"ergebnis":{"serie":id,"ausgaben":{},"muenzen":[]}});
+    db.execute(
+        "UPDATE batches SET finished=NULL,receipt=NULL,expected=? WHERE id=?",
+        params![expected, id],
+    )?;
+    db.execute("INSERT INTO drafts(batch,version,body) VALUES(?,?,?)
+        ON CONFLICT(batch) DO UPDATE SET version=excluded.version,body=excluded.body,preview=NULL,result=NULL",
+        params![id,next,body.to_string()])?;
+    Ok(json!({"serie":id,"version":next,"sicherung":backup_name,"vorhanden":current["vorhanden"]}))
 }
 
 pub fn run(db: &Connection, id: &str, action: &str, args: &Value) -> Result<Value> {
@@ -139,11 +166,16 @@ pub fn run(db: &Connection, id: &str, action: &str, args: &Value) -> Result<Valu
         result["serie"] = id.into();
         return Ok(result);
     }
+    let prior: i64 = db.query_one(
+        "SELECT coalesce(max(num),0) FROM coins WHERE batch=?",
+        [id],
+        |row| row.get(0),
+    )?;
     let backup_name = backup(db)?;
     let mut result = store::apply_batch(db, id, &current["ergebnis"])?;
     let ids = db
-        .prepare("SELECT printf('M%04d',num) FROM coins WHERE batch=? ORDER BY num")?
-        .query_map([id], |r| r.get::<_, String>(0))?
+        .prepare("SELECT printf('M%04d',num) FROM coins WHERE batch=? AND num>? ORDER BY num")?
+        .query_map(params![id, prior], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     result["nummern"] = json!(ids);
     result["serie"] = id.into();
