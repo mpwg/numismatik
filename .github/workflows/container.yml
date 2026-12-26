@@ -14,14 +14,62 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: container-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      revision: ${{ steps.plan.outputs.revision }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+          MANUAL: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          revision=$GITHUB_SHA
+          publish=false
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$MANUAL" == true ]]; then
+              publish=true
+            elif [[ "$GITHUB_EVENT_NAME" == push && -f .github/release.json ]]; then
+              # Ein Freigabe-PR nennt den zuvor auf main geprüften Quellstand.
+              # Normale Merges und veraltete Freigaben veröffentlichen nichts.
+              version=$(jq -er .version .github/release.json)
+              if [[ $(jq -er .revision .github/release.json) == "$BEFORE" &&
+                    $(git log -1 --format=%s) == "Release v$version" ]]; then
+                test "$(git rev-parse HEAD^1)" = "$BEFORE"
+                git diff --name-only "$BEFORE" HEAD | grep -Fx .github/release.json
+                git diff --exit-code --quiet "$BEFORE" HEAD -- . \
+                  ':(exclude).github/workflows/container.yml' ':(exclude).github/release.json' \
+                  ':(exclude).gitignore' ':(exclude).dockerignore'
+                test "$version" = "$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+                revision=$BEFORE
+                publish=true
+              fi
+            fi
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REVISION: ${{ needs.plan.outputs.revision }}
     strategy:
       matrix:
         include:
@@ -37,6 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.plan.outputs.revision }}
           persist-credentials: false
       - id: meta
         run: |
@@ -44,14 +93,14 @@ jobs:
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "candidate=$image:sha-$GITHUB_SHA-${{ matrix.arch }}" >> "$GITHUB_ENV"
+          echo "candidate=$image:sha-$REVISION-${{ matrix.arch }}" >> "$GITHUB_ENV"
       - name: Image bauen und Aufnahmen nach Containerwechsel prüfen
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           docker build --pull --tag "$candidate" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.revision=$REVISION" \
             --label "org.opencontainers.image.version=$VERSION" \
             --label org.opencontainers.image.licenses=AGPL-3.0-or-later .
           test "$(docker image inspect -f '{{.Architecture}}' "$candidate")" = "${{ matrix.arch }}"
@@ -74,18 +123,25 @@ jobs:
           docker exec test-archive test -s /data/check.sqlite3
           python3 tests/container.py verify < "$RUNNER_TEMP/receipt.json"
           docker exec test-archive numismatik status
-      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
+      - if: needs.plan.outputs.publish == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
+      - if: needs.plan.outputs.publish == 'true'
         run: docker push "$candidate"
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
-    needs: build
+    if: needs.plan.outputs.publish == 'true'
+    needs: [plan, build]
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REVISION: ${{ needs.plan.outputs.revision }}
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -94,12 +150,82 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Beide Architekturen veröffentlichen
+      - id: publish
+        name: Beide Architekturen veröffentlichen
         env:
           IMAGE: ${{ needs.build.outputs.image }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          docker buildx imagetools create \
-            -t "$IMAGE:sha-$GITHUB_SHA" -t "$IMAGE:$VERSION" -t "$IMAGE:latest" \
-            "$IMAGE:sha-$GITHUB_SHA-amd64" "$IMAGE:sha-$GITHUB_SHA-arm64"
-          docker buildx imagetools inspect "$IMAGE:latest"
+          set -euo pipefail
+          # Erst den unveränderlichen Kandidaten und beide Plattformen prüfen.
+          inspect() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}'
+          }
+          if inspect "$IMAGE:$VERSION" > /dev/null 2>"$RUNNER_TEMP/registry-error"; then
+            existing=$(inspect "$IMAGE:$VERSION" | jq -er .digest)
+            test "$existing" = "$(inspect "$IMAGE:sha-$REVISION" | jq -er .digest)"
+          else
+            grep -Eqi 'manifest unknown|not found' "$RUNNER_TEMP/registry-error"
+            docker buildx imagetools create -t "$IMAGE:sha-$REVISION" \
+              "$IMAGE:sha-$REVISION-amd64" "$IMAGE:sha-$REVISION-arm64"
+          fi
+          index=$(inspect "$IMAGE:sha-$REVISION")
+          digest=$(jq -er .digest <<<"$index")
+          for arch in amd64 arm64; do
+            jq -e --arg arch "$arch" 'any(.manifests[]; .platform.os=="linux" and .platform.architecture==$arch)' <<<"$index"
+          done
+          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "$IMAGE@$digest"
+          for tag in "$VERSION" latest; do
+            test "$(inspect "$IMAGE:$tag" | jq -er .digest)" = "$digest"
+          done
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  release:
+    if: needs.plan.outputs.publish == 'true' && github.event_name == 'push'
+    needs: [plan, build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          REVISION: ${{ needs.plan.outputs.revision }}
+          VERSION: ${{ needs.build.outputs.version }}
+          IMAGE: ${{ needs.build.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        with:
+          script: |
+            const { revision, version, notes } = require('./.github/release.json')
+            const { REVISION, VERSION, IMAGE, DIGEST } = process.env
+            if (version !== VERSION || revision !== REVISION || !/^sha256:[0-9a-f]{64}$/.test(DIGEST)) {
+              throw new Error('Unvollständige Freigabe')
+            }
+            const tag = 'v' + version
+            const repo = context.repo
+            const body = notes.map(line => '- ' + line).join('\n') +
+              '\n\nImage für linux/amd64 und linux/arm64\n\n`' + IMAGE + '@' + DIGEST + '`\n\nRevision `' + revision + '`'
+            const optional = async call => {
+              try { return (await call()).data }
+              catch (e) { if (e.status !== 404) throw e }
+            }
+            const ref = await optional(() => github.rest.git.getRef({...repo, ref: 'tags/' + tag}))
+            if (ref) {
+              const existing = await github.rest.git.getTag({...repo, tag_sha: ref.object.sha})
+              if (existing.data.object.sha !== revision) throw new Error('Abweichender Tag')
+            } else {
+              const annotated = await github.rest.git.createTag({
+                ...repo, tag, message: 'Numismatik ' + version, object: revision, type: 'commit'
+              })
+              await github.rest.git.createRef({...repo, ref: 'refs/tags/' + tag, sha: annotated.data.sha})
+            }
+            const published = await optional(() => github.rest.repos.getReleaseByTag({...repo, tag}))
+            if (!published) {
+              await github.rest.repos.createRelease({
+                ...repo, tag_name: tag, target_commitish: revision, name: 'Numismatik ' + version, body
+              })
+            } else if (published.body !== body) {
+              throw new Error('Abweichendes Release')
+            }
