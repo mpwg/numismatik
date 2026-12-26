@@ -3,7 +3,7 @@
 //! Dadurch nutzen Vorschau und Übernahme denselben Prüf- und Schreibpfad.
 
 use crate::photo::Picture;
-use crate::{Error, Result, check};
+use crate::{Error, Result, check, orte};
 use jiff::civil::Date;
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, Params, params};
@@ -47,7 +47,7 @@ pub(crate) fn key(s: &str) -> Result<&str> {
     Ok(s)
 }
 
-fn integer(v: &Value, max: i64) -> Result<i64> {
+pub(crate) fn integer(v: &Value, max: i64) -> Result<i64> {
     v.as_i64()
         .filter(|n| (1..=max).contains(n))
         .ok_or_else(|| Error::bad(format!("Ganze Zahl von 1 bis {max} erwartet.")))
@@ -66,7 +66,7 @@ fn number(v: &Value) -> Option<f64> {
     v.as_f64().filter(|n| n.abs() < 1e12)
 }
 
-fn text<'a>(
+pub(crate) fn text<'a>(
     obj: &'a Value,
     field: &str,
     fallback: &'a str,
@@ -83,7 +83,7 @@ fn text<'a>(
 
 pub fn save_pic(
     db: &Connection,
-    box_id: &str,
+    box_id: Option<&str>,
     batch: Option<&str>,
     side: &str,
     pic: &Picture,
@@ -121,18 +121,25 @@ pub fn save_pic(
 }
 
 pub fn new_batch(db: &Connection, info: &Value, pictures: &[(String, Picture)]) -> Result<String> {
-    let box_id = key(info["album"].as_str().unwrap_or_default())?;
-    let name = text(info, "name", "", 120, true)?;
-    let kind = info["art"].as_str().unwrap_or_default();
+    let box_id = info["album"].as_str().map(key).transpose()?;
     let mode = info["modus"].as_str().unwrap_or_default();
     check(
-        matches!(
-            kind,
-            "Album" | "Schachtel" | "Tablett" | "Etui" | "Sonstiges"
-        ) && matches!(mode, "umblättern" | "wenden" | "einseitig"),
-        "Behälter oder Wendeart fehlt.",
+        matches!(mode, "umblättern" | "wenden" | "einseitig"),
+        "Wendeart fehlt.",
     )?;
-    let sheet = integer(&info["blatt"], 99_999)?;
+    let sheet = if info["blatt"].is_null() {
+        None
+    } else {
+        Some(integer(&info["blatt"], 99_999)?)
+    };
+    check(
+        box_id.is_some()
+            || (info["album"].is_null()
+                && sheet.is_none()
+                && info["name"].is_null()
+                && info["art"].is_null()),
+        "Für einen Bereich bitte einen Behälter angeben.",
+    )?;
     let expected = expected_count(&info["anzahl"])?;
     let note = text(info, "notiz", "", 2000, false)?;
     let count = |side: &str| pictures.iter().filter(|(s, _)| s == side).count();
@@ -151,38 +158,38 @@ pub fn new_batch(db: &Connection, info: &Value, pictures: &[(String, Picture)]) 
             || (count("vorn") == 1 && (count("hinten") == 1) == (mode != "einseitig")),
         "Bildseiten und Wendeart passen nicht zusammen.",
     )?;
-    let existing = db
-        .query_row(
-            "SELECT id,name,kind FROM containers WHERE id=?",
-            [box_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .optional()?;
-    if let Some((id, old_name, old_kind)) = existing {
-        // Die Datenbank vergleicht Kennungen ohne Beachtung der Großschreibung.
-        if id != box_id || old_name != name || old_kind != kind {
-            return Err(Error::new(
-                409,
-                "Diese Kennung gehört zu einem anderen Behälter. Vorhandenen Behälter wählen.",
-            ));
+    if let Some(album) = box_id {
+        let name = text(info, "name", "", 120, true)?;
+        let kind = info["art"].as_str().unwrap_or_default();
+        if let Some((id, old_name, old_kind)) = db
+            .query_row(
+                "SELECT id,name,kind FROM containers WHERE id=?",
+                [album],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+        {
+            if id != album || old_name != name || old_kind != kind {
+                return Err(Error::new(
+                    409,
+                    "Diese Kennung gehört zu einem anderen Behälter. Vorhandenen Behälter wählen.",
+                ));
+            }
+        } else {
+            orte::save_box(db, None, &json!({"id":album,"name":name,"art":kind}))?;
         }
-    } else {
-        db.execute(
-            "INSERT INTO containers(id,name,kind) VALUES(?,?,?)",
-            [box_id, name, kind],
-        )?;
     }
     if let Some(target) = info.get("wiederaufnahme") {
         let uid = key(target.as_str().unwrap_or_default())?;
         let current = one_batch(db, uid)?;
         check(
-            current["album"] == box_id && current["blatt"] == sheet,
+            current["album"] == json!(box_id) && current["blatt"] == json!(sheet),
             "Serie gehört zu einem anderen Blatt.",
         )?;
         if pictures.is_empty() {
@@ -191,7 +198,13 @@ pub fn new_batch(db: &Connection, info: &Value, pictures: &[(String, Picture)]) 
                 "Wendeart ohne neue Fotos beibehalten.",
             )?;
         }
-        crate::draft::reopen(db, uid, &info["version"], &info["anzahl"])?;
+        crate::draft::reopen_batch(
+            db,
+            uid,
+            &info["version"],
+            &info["anzahl"],
+            !pictures.is_empty(),
+        )?;
         if !pictures.is_empty() {
             // Die bereits katalogisierten Stücke verweisen weiter auf ihre Originalansichten.
             db.execute(
@@ -200,6 +213,12 @@ pub fn new_batch(db: &Connection, info: &Value, pictures: &[(String, Picture)]) 
             )?;
             for (side, pic) in pictures {
                 save_pic(db, box_id, Some(uid), side, pic)?;
+            }
+            if let Some(total) = expected {
+                check(
+                    occupied(db, uid)?.len() <= total as usize,
+                    "Die Gesamtzahl unterschreitet die verbliebene Belegung.",
+                )?;
             }
         }
         db.execute(
@@ -216,19 +235,14 @@ pub fn new_batch(db: &Connection, info: &Value, pictures: &[(String, Picture)]) 
         )?;
         return Ok(uid.to_owned());
     }
-    if db
-        .prepare("SELECT 1 FROM batches WHERE box=? AND sheet=?")?
-        .exists(params![box_id, sheet])?
-    {
-        return Err(Error::new(
-            409,
-            "Dieses Blatt ist schon angelegt. Bitte die vorhandene Serie verwenden.",
-        ));
-    }
+    let area = box_id
+        .zip(sheet)
+        .map(|(album, blatt)| orte::ensure_area(db, album, blatt))
+        .transpose()?;
     let uid = Uuid::new_v4().simple().to_string();
     db.execute(
-        "INSERT INTO batches(id,box,sheet,mode,notes,expected) VALUES(?,?,?,?,?,?)",
-        params![uid, box_id, sheet, mode, note, expected],
+        "INSERT INTO batches(id,box,sheet,mode,notes,expected,area) VALUES(?,?,?,?,?,?,?)",
+        params![uid, box_id, sheet, mode, note, expected, area],
     )?;
     for (side, pic) in pictures {
         save_pic(db, box_id, Some(&uid), side, pic)?;
@@ -238,7 +252,7 @@ pub fn new_batch(db: &Connection, info: &Value, pictures: &[(String, Picture)]) 
 
 // Die Abfragen legen die öffentlichen Felder explizit fest. Binärdaten und
 // ursprüngliche Dateinamen gehören weder in den Index noch in die Serienliste.
-fn json_rows(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Value>> {
+pub(crate) fn json_rows(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Value>> {
     let mut statement = db.prepare(sql)?;
     let mut cursor = statement.query(args)?;
     let mut results = Vec::new();
@@ -248,7 +262,7 @@ fn json_rows(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Value>
     Ok(results)
 }
 
-fn by_id(rows: Vec<Value>) -> Result<Value> {
+pub(crate) fn by_id(rows: Vec<Value>) -> Result<Value> {
     let mut obj = json!({});
     for row in rows {
         let id = row["id"]
@@ -266,11 +280,11 @@ fn photo_rows(db: &Connection, uid: Option<&str>, finished_only: bool) -> Result
         "SELECT json_object(
             'id',p.id, 'album',p.box, 'blatt',b.sheet, 'serie',p.batch, 'seite',p.side,
             'breite',p.width, 'hoehe',p.height,
-            'url','/api/fotos/' || p.id, 'vorschau','/api/vorschau/' || p.id)
+            'url','/api/v1/fotos/' || p.id, 'vorschau','/api/v1/vorschau/' || p.id)
          FROM pictures p LEFT JOIN batches b ON b.id=p.batch
          WHERE (?1 IS NULL OR p.batch=?1)
            AND (NOT ?2 OR p.batch IS NULL OR b.finished IS NOT NULL
-                OR EXISTS(SELECT 1 FROM coins m WHERE m.batch=p.batch AND (m.front=p.id OR m.back=p.id)))
+                OR EXISTS(SELECT 1 FROM captures m WHERE m.batch=p.batch AND (m.front=p.id OR m.back=p.id)))
          ORDER BY p.side='detail',p.rowid",
         params![uid, finished_only],
     )
@@ -282,9 +296,9 @@ pub fn batches(db: &Connection, uid: Option<&str>) -> Result<Value> {
         "SELECT json_object(
             'id',b.id, 'album',b.box, 'name',c.name, 'art',c.kind, 'blatt',b.sheet, 'modus',b.mode,
             'notiz',b.notes, 'anzahl',b.expected, 'erstellt',b.created,
-            'bestand',(SELECT count(*) FROM coins WHERE batch=b.id),
+            'bereich',b.area,
             'status',CASE WHEN b.finished IS NULL THEN 'offen' ELSE 'erfasst' END)
-         FROM batches b JOIN containers c ON b.box=c.id
+         FROM batches b LEFT JOIN containers c ON b.box=c.id
          WHERE ?1 IS NULL OR b.id=?1
          ORDER BY (b.finished IS NULL) DESC, b.rowid DESC",
         [uid],
@@ -295,21 +309,36 @@ pub fn batches(db: &Connection, uid: Option<&str>) -> Result<Value> {
             photos.entry(id.to_owned()).or_default().push(photo);
         }
     }
+    let mut receipts = HashMap::<String, Vec<Value>>::new();
+    for receipt in orte::receipt_rows(db, uid, None)? {
+        receipts
+            .entry(receipt["serie"].as_str().unwrap_or_default().to_owned())
+            .or_default()
+            .push(receipt);
+    }
     for row in &mut rows {
         let id = row["id"].as_str().unwrap_or_default();
+        let count = occupied(db, id)?.len();
+        let belege = receipts.remove(id).unwrap_or_default();
         row["fotos"] = Value::Array(photos.remove(id).unwrap_or_default());
+        row["bestand"] = json!(count);
+        row["belege"] = Value::Array(belege);
     }
     Ok(Value::Array(rows))
 }
 
 pub fn boxes(db: &Connection) -> Result<Value> {
-    by_id(json_rows(db,
+    by_id(box_rows(db, None)?)
+}
+
+pub(crate) fn box_rows(db: &Connection, id: Option<&str>) -> Result<Vec<Value>> {
+    json_rows(db,
         "SELECT json_object(
-            'id',c.id, 'name',c.name, 'art',c.kind, 'land',c.country, 'stand',c.updated, 'einband',p.id)
+            'id',c.id, 'name',c.name, 'art',c.kind, 'land',c.country, 'stand',c.updated, 'einband',p.id,'version',c.version)
          FROM containers c LEFT JOIN pictures p ON c.id=p.box AND p.side='einband'
-         ORDER BY c.id",
-        [],
-    )?)
+         WHERE ?1 IS NULL OR c.id COLLATE BINARY=?1 ORDER BY c.id",
+        [id],
+    )
 }
 
 pub fn one_batch(db: &Connection, uid: &str) -> Result<Value> {
@@ -357,10 +386,14 @@ pub(crate) fn coins(db: &Connection, num: Option<i64>) -> Result<Vec<Value>> {
     json_rows(
         db,
         "SELECT json_set(m.details, '$.id',printf('M%04d',m.num),
-            '$.album',b.box, '$.blatt',b.sheet, '$.reihe',m.row_no, '$.fach',m.pocket,
+            '$.album',coalesce(m.box,a.box), '$.blatt',a.sheet, '$.bereich',m.area, '$.reihe',m.row_no, '$.fach',m.pocket,
+            '$.aufnahmen',json((SELECT json_group_array(json_object(
+                'serie',c.batch,'album',b.box,'blatt',b.sheet,'reihe',c.row_no,'fach',c.pocket,'lage',c.position,
+                'fotoVorn',c.front,'fotoHinten',c.back,'vorn',json(c.front_region),'hinten',json(c.back_region)
+                ) ORDER BY c.rowid) FROM captures c JOIN batches b ON c.batch=b.id WHERE c.num=m.num)),
             '$.lage',m.position, '$.typ',m.type_id, '$.fotoVorn',m.front,
             '$.fotoHinten',m.back, '$.version',m.version)
-         FROM coins m JOIN batches b ON m.batch=b.id
+         FROM coins m LEFT JOIN areas a ON m.area=a.id
          WHERE m.num BETWEEN ? AND ? ORDER BY m.num",
         [num.unwrap_or(1), num.unwrap_or(i64::MAX)],
     )
@@ -369,6 +402,7 @@ pub(crate) fn coins(db: &Connection, num: Option<i64>) -> Result<Vec<Value>> {
 pub fn collection(db: &Connection) -> Result<Value> {
     let mut out = json!({});
     out["alben"] = boxes(db)?;
+    out["bereiche"] = orte::areas(db)?;
     out["muenzen"] = Value::Array(coins(db, None)?);
     out["ausgaben"] = issues(db)?;
     out["fotos"] = by_id(photo_rows(db, None, true)?)?;
@@ -450,6 +484,9 @@ pub fn coin_number(ident: &str) -> Result<i64> {
         .filter(|s| (4..=12).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| Error::new(404, "Nummer ungültig."))?;
+    if n <= 0 || ident != format!("M{n:04}") {
+        return Err(Error::new(404, "Nummer ungültig."));
+    }
     Ok(n)
 }
 
@@ -510,7 +547,7 @@ pub fn change(db: &Connection, ident: &str, patch: &Value) -> Result<Value> {
         )?;
         db.execute(
             "UPDATE containers SET updated=date('now') WHERE id=(
-             SELECT b.box FROM batches b JOIN coins c ON c.batch=b.id WHERE c.num=?)",
+             SELECT coalesce(c.box,a.box) FROM coins c LEFT JOIN areas a ON c.area=a.id WHERE c.num=?)",
             [n],
         )?;
     }
@@ -638,13 +675,82 @@ fn legacy_id(id: &Value) -> Result<i64> {
         .ok_or_else(|| Error::bad("Ungültige Bestandsnummer."))
 }
 
+/// Bei einem Nachtrag bleiben markierte Stücke auf demselben Bild erhalten.
+/// Bei neuen Fotos nur frühere Stücke in diesem Bereich vorschlagen. Eine
+/// frische Serie beginnt immer mit einer eigenen Zählung.
 pub fn occupied(db: &Connection, uid: &str) -> Result<Vec<Value>> {
     json_rows(
         db,
-        "SELECT json_object('id',printf('M%04d',num),'reihe',row_no,'fach',pocket,'lage',position)
-        FROM coins WHERE batch=? ORDER BY row_no,pocket,num",
+        "WITH known AS (
+           SELECT c.num,c.row_no,c.pocket,c.position FROM captures c
+             JOIN pictures p ON p.id=c.front WHERE c.batch=?1 AND p.side='vorn'
+           UNION ALL
+           SELECT m.num,m.row_no,m.pocket,m.position FROM coins m
+             JOIN batches b ON b.id=?1
+             WHERE (m.area=b.area OR (b.area IS NULL AND m.box=b.box))
+             AND EXISTS (SELECT 1 FROM captures c WHERE c.batch=?1 AND c.num=m.num)
+             AND NOT EXISTS (SELECT 1 FROM captures c JOIN pictures p ON c.front=p.id
+                     WHERE c.batch=?1 AND c.num=m.num AND p.side='vorn')
+         )
+         SELECT json_object('id',printf('M%04d',num),'reihe',row_no,'fach',pocket,'lage',position)
+         FROM known ORDER BY row_no,pocket,num",
         [uid],
     )
+}
+
+fn image_slot(item: &Value) -> Result<(Option<i64>, Option<i64>, Option<&str>)> {
+    if item["reihe"].is_null() && item["fach"].is_null() && item["lage"].is_null() {
+        return Ok((None, None, None));
+    }
+    Ok((
+        Some(integer(&item["reihe"], 99999)?),
+        Some(integer(&item["fach"], 99999)?),
+        Some(text(item, "lage", "einzeln", 120, true)?),
+    ))
+}
+
+fn default_target(batch: &Value, item: &Value) -> Result<Value> {
+    let mut target = orte::place(batch);
+    if !target.is_null() {
+        let (row, pocket, pos) = image_slot(item)?;
+        if row.is_some() {
+            target["reihe"] = json!(row);
+            target["fach"] = json!(pocket);
+            target["lage"] = json!(pos);
+        }
+    }
+    Ok(target)
+}
+
+/// Ohne Fachnummer bleibt der Bildmittelpunkt als eindeutige Markierung.
+/// Auch bereits gebuchte Ausschnitte bei Nachträgen berücksichtigen.
+fn check_centers(db: &Connection, front: &str, entries: &[Value]) -> Result<()> {
+    let existing = json_rows(
+        db,
+        "SELECT json_object('vorn',json(front_region),'hinten',json(back_region),'fach',pocket)
+        FROM captures WHERE front=?",
+        [front],
+    )?;
+    for side in ["vorn", "hinten"] {
+        let mut seen = HashMap::new();
+        for (i, item) in existing.iter().chain(entries).enumerate() {
+            let region = &item[side];
+            let (Some(x), Some(y)) = (region[0].as_f64(), region[1].as_f64()) else {
+                continue;
+            };
+            let center = ((x + 0.).to_bits(), (y + 0.).to_bits());
+            let loose = item["fach"].is_null();
+            if let Some(previous) = seen.insert(center, loose)
+                && i >= existing.len()
+            {
+                check(
+                    !previous && !loose,
+                    "Dieser Bildmittelpunkt ist bereits zugeordnet.",
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn add_coins(db: &Connection, uid: &str, items: &Value, initial: bool) -> Result<Value> {
@@ -652,16 +758,10 @@ pub fn add_coins(db: &Connection, uid: &str, items: &Value, initial: bool) -> Re
     if batch["status"] != "offen" {
         return Err(Error::new(409, "Diese Serie wurde bereits erfasst."));
     }
-    let existing = occupied(db, uid)?;
-    let total_before = existing.len();
     let entries = items
         .as_array()
-        .filter(|v| (1..=MAX_COINS).contains(&(total_before + v.len())))
-        .ok_or_else(|| Error::bad("Eine Serie benötigt 1 bis 1.000 Münzen."))?;
-    check(
-        batch["anzahl"].is_null() || batch["anzahl"] == total_before + entries.len(),
-        "Anzahl und Kontrollzählung stimmen nicht überein.",
-    )?;
+        .filter(|v| v.len() <= MAX_COINS)
+        .ok_or_else(|| Error::bad("Höchstens 1.000 Münzen je Serie."))?;
     let photos = batch["fotos"]
         .as_array()
         .ok_or_else(|| Error::bad("Serienfotos fehlen."))?;
@@ -670,84 +770,149 @@ pub fn add_coins(db: &Connection, uid: &str, items: &Value, initial: bool) -> Re
         .find(|p| p["seite"] == "vorn")
         .ok_or_else(|| Error::bad("Vorderseite fehlt."))?;
     let back = photos.iter().find(|p| p["seite"] == "hinten");
-    let mut seen = HashSet::new();
-    for coin in &existing {
-        seen.insert((
-            coin["reihe"].as_i64().unwrap(),
-            coin["fach"].as_i64().unwrap(),
-            coin["lage"].as_str().unwrap().to_lowercase().to_uppercase(),
-        ));
+    let front_id = front["id"].as_str().unwrap();
+    let back_id = back.and_then(|p| p["id"].as_str());
+    if !initial {
+        check_centers(db, front_id, entries)?;
     }
-    let mut known_type = db.prepare("SELECT 1 FROM types WHERE id=?")?;
-    let mut insert = db.prepare(
-        "INSERT INTO coins(num,batch,row_no,pocket,position,type_id,front,back,details)
-         VALUES(?,?,?,?,?,?,?,?,?)",
+    let mut known = HashSet::new();
+    for item in entries {
+        if let Some(id) = item.get("bestand") {
+            let id = id.as_str().ok_or_else(|| {
+                Error::bad("Ungeklärte Zuordnung. Bestand oder neues Stück wählen.")
+            })?;
+            check(
+                !initial && known.insert(id),
+                "Mehrfache Zuordnung derselben Münze.",
+            )?;
+        }
+    }
+    let mut existing = occupied(db, uid)?;
+    existing.retain(|coin| !known.contains(coin["id"].as_str().unwrap_or_default()));
+    let total = existing.len() + entries.len();
+    check(
+        (1..=MAX_COINS).contains(&total),
+        "Eine Serie benötigt 1 bis 1.000 Münzen.",
     )?;
+    check(
+        batch["anzahl"].is_null() || batch["anzahl"] == total,
+        "Anzahl und Kontrollzählung stimmen nicht überein.",
+    )?;
+
+    let mut places = std::collections::BTreeMap::<(i64, i64), HashSet<String>>::new();
+    for item in existing.iter().chain(entries) {
+        if let (Some(row), Some(pocket), Some(pos)) = image_slot(item)? {
+            let seats = places.entry((row, pocket)).or_default();
+            let pos = pos.to_lowercase().to_uppercase();
+            check(
+                (seats.is_empty() || (pos != "EINZELN" && !seats.contains("EINZELN")))
+                    && seats.insert(pos),
+                "Mehrere Münzen auf demselben Bildplatz. Lage im Fach angeben.",
+            )?;
+        }
+    }
+    let mut assigned = Vec::new();
+    let mut numbers = Vec::new();
+    let mut targets = Vec::new();
     for item in entries {
         let obj = item
             .as_object()
             .ok_or_else(|| Error::bad("Eintrag fehlt."))?;
-        check(
-            obj.keys().all(|k| {
-                let name = k.as_str();
-                EDITABLE.contains(&name) || FIXED.contains(&name) || LEGACY.contains(&name)
-            }),
-            "Unbekanntes Münzfeld.",
-        )?;
-        check(
-            initial || !LEGACY.iter().any(|k| obj.contains_key(*k)),
-            "Nummern und Standort werden aus der Serie abgeleitet.",
-        )?;
-        let code = key(item["typ"].as_str().unwrap_or_default())?;
-        check(known_type.exists([code])?, "Unbekannter Münztyp.")?;
-        let row = integer(&item["reihe"], 99_999)?;
-        let pocket = integer(&item["fach"], 99_999)?;
-        let pos = text(item, "lage", "einzeln", 120, true)?;
-        check(
-            seen.insert((row, pocket, pos.to_lowercase().to_uppercase())),
-            "Mehrere Münzen auf demselben Platz. Lage im Fach angeben.",
-        )?;
+        let (row, pocket, pos) = image_slot(item)?;
         let details = coin_details(item, front, back)?;
-        let num = initial.then(|| legacy_id(&item["id"])).transpose()?;
-        insert.execute(params![
-            num,
-            uid,
-            row,
-            pocket,
-            pos,
-            code,
-            front["id"].as_str(),
-            back.and_then(|p| p["id"].as_str()),
-            serde_json::to_string(&details)?,
-        ])?;
+        let (num, target) = if let Some(id) = item["bestand"].as_str() {
+            check(
+                obj.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "bestand"
+                            | "version"
+                            | "reihe"
+                            | "fach"
+                            | "lage"
+                            | "vorn"
+                            | "hinten"
+                            | "ort"
+                    )
+                }),
+                "Bei bekannten Stücken nur Bildlage, Version und Ziel angeben.",
+            )?;
+            let old = orte::coin(db, id)?;
+            if old["version"] != item["version"] {
+                return Err(Error::new(
+                    409,
+                    "Bestandsstück zwischenzeitlich geändert. Neu abgleichen.",
+                ));
+            }
+            let n = coin_number(id)?;
+            let previous = orte::place(&old);
+            let target = item
+                .get("ort")
+                .map(|v| orte::target(db, v))
+                .transpose()?
+                .unwrap_or_else(|| previous.clone());
+            db.execute("INSERT INTO changes(num,version,previous) VALUES(?,?,?)",
+                params![n,old["version"].as_i64(),json!({"ort":previous,"fotoVorn":old["fotoVorn"],"fotoHinten":old["fotoHinten"]}).to_string()])?;
+            db.execute("UPDATE coins SET version=version+1,box=NULL,area=NULL,row_no=NULL,pocket=NULL,position=NULL WHERE num=?",[n])?;
+            (n, target)
+        } else {
+            check(
+                obj.keys().all(|k| {
+                    let name = k.as_str();
+                    EDITABLE.contains(&name)
+                        || FIXED.contains(&name)
+                        || (initial && LEGACY.contains(&name))
+                        || (!initial && name == "ort")
+                }),
+                "Unbekanntes Münzfeld oder vorgegebene Inventarnummer.",
+            )?;
+            let code = key(item["typ"].as_str().unwrap_or_default())?;
+            check(
+                db.prepare_cached("SELECT 1 FROM types WHERE id=?")?
+                    .exists([code])?,
+                "Unbekannter Münztyp.",
+            )?;
+            let num = initial.then(|| legacy_id(&item["id"])).transpose()?;
+            let target = match item.get("ort") {
+                Some(raw) => orte::target(db, raw)?,
+                None => default_target(&batch, item)?,
+            };
+            let n = db.query_one(
+                "INSERT INTO coins(num,batch,type_id,front,back,details)
+                VALUES(?,?,?,?,?,?) RETURNING num",
+                params![num, uid, code, front_id, back_id, details.to_string()],
+                |r| r.get::<_, i64>(0),
+            )?;
+            numbers.push(format!("M{n:04}"));
+            (n, target)
+        };
+        db.execute("INSERT INTO captures(num,batch,front,back,front_region,back_region,row_no,pocket,position)
+            VALUES(?,?,?,?,?,?,?,?,?)",params![num,uid,front_id,back_id,item["vorn"].to_string(),item["hinten"].to_string(),row,pocket,pos])?;
+        assigned.push(
+            json!({"id":format!("M{num:04}"),"neu":item.get("bestand").is_none(),"ort":target}),
+        );
+        targets.push((num, target));
     }
-    check(
-        !db.prepare(
-            "SELECT 1 FROM coins WHERE batch=? GROUP BY row_no,pocket
-             HAVING count(*)>1 AND sum(lower(position)='einzeln')>0",
-        )?
-        .exists([uid])?,
-        "Mehrfachfach mit Einzelplatz. Bitte Lage je Münze angeben.",
-    )?;
+    // Erst alle bisherigen Ziele freigeben, damit auch ein Platztausch
+    // innerhalb desselben Auftrags atomar möglich ist.
+    for (n, target) in targets {
+        orte::assign(db, n, &target)?;
+    }
     let receipt = hex::encode(Sha256::digest(serde_json::to_vec(&(uid, items))?));
     db.execute(
         "UPDATE batches SET finished=CURRENT_TIMESTAMP,receipt=? WHERE id=?",
         params![receipt, uid],
     )?;
-    db.execute(
-        "UPDATE containers SET updated=date('now') WHERE id=?",
-        [batch["album"].as_str()],
-    )?;
-    let places = json_rows(
-        db,
-        "SELECT json_object('reihe',row_no,'fach',pocket,'anzahl',count(*))
-         FROM coins WHERE batch=? GROUP BY row_no,pocket ORDER BY row_no,pocket",
-        [uid],
-    )?;
-    let mut stats = json!({"anzahl": total_before + entries.len(), "plaetze": places});
-    if total_before > 0 {
+    let places = places
+        .into_iter()
+        .map(|((r, f), seats)| json!({"reihe":r,"fach":f,"anzahl":seats.len()}))
+        .collect::<Vec<_>>();
+    let mut stats = json!({"anzahl":total,"plaetze":places,"neu":numbers.len(),"bekannt":known.len(),"nummern":numbers,"zuordnungen":assigned});
+    if !existing.is_empty() {
         stats["vorhanden"] = json!(existing);
-        stats["neu"] = json!(entries.len());
+    }
+    if initial {
+        crate::draft::save_receipt(db, uid, None, None, &stats)?;
     }
     Ok(stats)
 }
@@ -799,7 +964,7 @@ mod tests {
                 ("detail".into(), photo("detail")),
             ],
         )?;
-        save_pic(&db, "TEST", None, "einband", &photo("cover"))?;
+        save_pic(&db, Some("TEST"), None, "einband", &photo("cover"))?;
         let data = json!({
             "serie":uid, "ausgaben":{"T":{"name":"Probe","vergleich":{"2012":"0,30"}}},
             "muenzen":[{"typ":"T","reihe":2,"fach":4,"vorn":[24,80.5,31,-20]}]
@@ -830,12 +995,14 @@ mod tests {
         assert_eq!(before["fotos"].as_object().unwrap().len(), 1);
         assert_eq!(batches(&db, None)?[0]["fotos"].as_array().unwrap().len(), 2);
         let counts = apply_batch(&db, &uid, &data)?;
-        assert_eq!(
-            counts,
-            json!({"anzahl":1,"plaetze":[{"anzahl":1,"fach":4,"reihe":2}]})
-        );
+        assert_eq!(counts["anzahl"], 1);
+        assert_eq!(counts["plaetze"], json!([{"anzahl":1,"fach":4,"reihe":2}]));
+        let area = one_batch(&db, &uid)?["bereich"].clone();
         let state = collection(&db)?;
-        assert_eq!(state["fotos"]["front"]["vorschau"], "/api/vorschau/front");
+        assert_eq!(
+            state["fotos"]["front"]["vorschau"],
+            "/api/v1/vorschau/front"
+        );
         assert_eq!(state["fotos"]["detail"]["serie"], uid);
         assert!(state["fotos"]["front"].get("provenance").is_none());
         assert_eq!(state["ausgaben"]["T"]["vergleich"]["2012"], "0,30");
@@ -844,6 +1011,9 @@ mod tests {
             state["muenzen"],
             json!([{
                 "album":"TEST","ausgewaehlt":false,"beobachtung":"","blatt":3,
+                "bereich":area,"aufnahmen":[{"album":"TEST","blatt":3,"serie":uid,
+                "reihe":2,"fach":4,"lage":"einzeln","fotoVorn":"front","fotoHinten":null,
+                "vorn":[24,80.5,31,-20],"hinten":null}],
                 "einschaetzung":"Offen","erhaltung":"Nicht beurteilbar","fach":4,
                 "fotoHinten":null,"fotoVorn":"front","frage":"","hinten":null,"id":format!("M{:04}", 1),
                 "jahr":null,"jahrStatus":"offen","lage":"einzeln","land":"",

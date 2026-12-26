@@ -37,8 +37,8 @@ fn load_picture(root: &Path, meta: &Value) -> Result<photo::Picture> {
     Ok(pic)
 }
 
-fn migrate(db: &Connection, file: &Path) -> Result<Value> {
-    if db.prepare("SELECT 1 FROM containers")?.exists([])? {
+pub(crate) fn migrate(db: &Connection, file: &Path) -> Result<Value> {
+    if db.prepare("SELECT 1 FROM containers UNION ALL SELECT 1 FROM batches UNION ALL SELECT 1 FROM types")?.exists([])? {
         return Err(Error::new(409, "Erstimport nur in einen leeren Bestand."));
     }
     let path = external(file)?;
@@ -88,7 +88,7 @@ fn migrate(db: &Connection, file: &Path) -> Result<Value> {
         store::add_coins(db, &uid, &Value::Array(items), true)?;
     }
     if let Some(cover) = photos.get("einband") {
-        store::save_pic(db, id, None, "einband", &load_picture(dir, cover)?)?;
+        store::save_pic(db, Some(id), None, "einband", &load_picture(dir, cover)?)?;
     }
     db.execute(
         "UPDATE containers SET updated=?, country=? WHERE id=?",
@@ -131,6 +131,16 @@ fn put<W: Write>(archive: &mut tar::Builder<W>, name: &str, data: &[u8]) -> io::
 
 pub fn bundle<W: Write>(db: &Connection, uid: &str, output: W) -> Result<()> {
     let mut batch = store::one_batch(db, store::key(uid)?)?;
+    // Für die Serie nur ihre eigenen Bildmarkierungen exportieren.
+    // Der heutige Ort kann vom Aufnahmeort in serie.json abweichen.
+    batch["zuordnungen"]=Value::Array(store::json_rows(db,
+        "SELECT json_object('id',printf('M%04d',m.num),'version',m.version,
+             'fotoVorn',c.front,'fotoHinten',c.back,'vorn',json(c.front_region),'hinten',json(c.back_region),
+             'reihe',c.row_no,'fach',c.pocket,'lage',c.position,
+             'ort',json_object('album',coalesce(m.box,a.box),'blatt',a.sheet,'bereich',m.area,
+                   'reihe',m.row_no,'fach',m.pocket,'lage',m.position))
+         FROM captures c JOIN coins m ON c.num=m.num LEFT JOIN areas a ON a.id=m.area
+         WHERE c.batch=? ORDER BY c.rowid",[uid])?);
     let mut archive = tar::Builder::new(GzEncoder::new(output, Compression::fast()));
     let mut stmt = db.prepare(
         "SELECT p.digest,f.avif FROM pictures p JOIN files f ON p.id=f.id
@@ -294,6 +304,13 @@ mod tests {
         });
         let pictures = [("vorn".to_owned(), photo::picture(png, "bild.png")?)];
         let uid = store::new_batch(&db, &info, &pictures)?;
+        store::apply_batch(
+            &db,
+            &uid,
+            &json!({"serie":uid,"ausgaben":{"T":{"name":"Test"}},
+            "muenzen":[{"typ":"T","reihe":1,"fach":2,"vorn":[32,32,8,0]}]}),
+        )?;
+        crate::orte::move_coin(&db, "M0001", &json!({"version":1,"ort":null}))?;
         let mut bytes = vec![];
         bundle(&db, &uid, &mut bytes)?;
         let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
@@ -309,6 +326,8 @@ mod tests {
         let template: Value = serde_json::from_slice(&files["ergebnis.json"])?;
         assert_eq!(template, json!({"serie":uid, "ausgaben":{}, "muenzen":[]}));
         let manifest: Value = serde_json::from_slice(&files["serie.json"])?;
+        assert_eq!(manifest["zuordnungen"][0]["fach"], 2);
+        assert!(manifest["zuordnungen"][0]["ort"]["fach"].is_null());
         let photo = &manifest["fotos"][0];
         let avif = &files["1-vorn.avif"];
         assert_eq!(&avif[4..12], b"ftypavif");
