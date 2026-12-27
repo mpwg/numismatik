@@ -51,7 +51,7 @@ Der Link **REST-API** im Katalog öffnet `/api/v1/openapi.json`. Die OpenAPI-3.1
 | Checklisten `/checklisten` und `/checklisten/{id}` | `GET /checklisten` und `/checklisten/{id}` | Lesen | Checklisten, Navigation |
 | Liste anlegen, ergänzen, umbenennen, abhaken oder löschen | `POST /checklisten`, `PATCH` und `DELETE` auf `/checklisten/{id}` und `/checklisten/{id}/{eintrag}` | Bearbeiten | Checklisten, konkurrierende Änderungen |
 | Aufbewahrung `/aufbewahrung`, `/aufbewahrung/{id}` und `/bereiche/{id}` | `GET /aufbewahrung`, `/bereiche`, jeweils auch mit `/{id}` | Lesen | Orte, Migration |
-| Behälter und Bereiche anlegen, benennen, Bereiche verschieben | `POST /aufbewahrung`, `/bereiche`, jeweils `PATCH` mit `/{id}` | Bearbeiten | Ortswechsel, Konflikt |
+| Behälter und Bereiche anlegen, benennen, Einband auswählen, Bereiche verschieben | `POST /aufbewahrung`, `/bereiche`, jeweils `PATCH` mit `/{id}` | Bearbeiten | Ortswechsel, Konflikt |
 | Beim Exemplar **Umlagern**, in der Reihe **Fächer tauschen oder Fotos ersetzen** | `POST /muenzen/{id}/ort`, `/umsortieren` | Bearbeiten | Belegung, Bildtausch |
 | Foto `/fotos/{id}`, Ausschnitt wählen | `GET /fotos/{id}`, `/vorschau/{id}`, `/fotos/{id}/ausschnitt` | Lesen | Bildabruf, Formular |
 | Eingang `/aufnahmen`, Serie `/aufnahmen/{id}`, Entwurf mit `/entwurf`, Paket laden | `GET /aufnahmen`, `/aufnahmen/{id}`, dazu `/entwurf` und `/export` | Lesen | Aufnahme, Export |
@@ -164,6 +164,12 @@ Weitere Jahrstatus sind `abgelesen` und `vermutet`. Einschätzungen lauten `Kein
 
 Für jedes bekannte Exemplar im Formular die Inventarnummer wählen. Die Vorschau zeigt Zuordnung und Ortswechsel. Im Ergebnis-JSON stehen für ein bekanntes Exemplar etwa `{"bestand":"M0042","version":3,"vorn":[40,40,52,0]}` bei einer einseitigen Aufnahme. Ohne `ort` bleibt es an seinem bisherigen Platz. Bei einem neuen Exemplar das Feld `bestand` weglassen und `typ` setzen. Ohne abweichendes Ziel gilt dann der Aufnahmeort. `bestand: null` hält einen ungeklärten Eintrag im Entwurf und verhindert die Übernahme. Bildkoordinaten, Lage auf dem Foto und heutiger Aufbewahrungsort sind getrennte Angaben.
 
+## Einband auswählen
+
+Das Einbandfoto bei einer Aufnahme als Detail hochladen. Nach der Übernahme unter **Aufbewahrung** den Behälter öffnen, **Einband auswählen** und die Auswahl speichern. Ein früherer Einband bleibt auswählbar. **Kein Einband** hebt die Zuordnung auf. Alle Fotos bleiben mit ihren ursprünglichen Aufnahmen verbunden.
+
+Die Rolle **Bearbeiten** kann mit `PATCH /api/v1/aufbewahrung/{id}` die aktuelle Behälterversion und die Bildkennung senden, etwa `{"version":1,"einband":"bild1"}`. Zulässig sind ein ursprünglicher Einband oder ein Detailfoto einer erfassten Serie desselben Behälters. `einband: null` entfernt die Zuordnung. Ohne das Feld bleibt die Auswahl erhalten. Name und Einband können gemeinsam geändert werden. Eine veraltete Version führt zu HTTP 409.
+
 ## Eine abgeschlossene Serie ergänzen
 
 Unter **Aufnahmen** bei der erfassten Serie **Wieder öffnen** wählen. Die optionale Kontrollzahl umfasst alle Stücke auf dem Blatt einschließlich der bereits erfassten. Die Bildfelder können leer bleiben. Bei neuen Gesamtaufnahmen die Wendeart passend zu diesen Bildern wählen. Das Archiv sichert den bisherigen Stand und behält alle alten Fotos. Vorhandene Stücke bleiben mit ihren bisherigen Ausschnitten, Inventarnummern und Korrekturen im Katalog.
@@ -218,9 +224,9 @@ Vor jeder Serienübernahme entsteht automatisch eine vollständige, geprüfte Ko
 
 Die Sicherung auf ein unabhängiges Medium kopieren und regelmäßig zurückspielen. Für den Wiederanlauf den Dienst stoppen, das bisherige Datenverzeichnis erhalten und eine geprüfte Sicherung in ein neues leeres Datenvolume als `archiv.sqlite3` einspielen. Schreibrechte für den Containerbenutzer setzen. Anschließend Dienst starten und Bestand, Bilder und Integrität prüfen. Keine offene Datenbank ohne ihre WAL-Dateien kopieren.
 
-### Umstieg von Datenbankversion 3, 4 oder 5
+### Umstieg von Datenbankversion 3 bis 6
 
-Zuerst mit dem bisherigen Programm eine Online-Sicherung anlegen und auf einer separaten Kopie testen. Beim ersten Öffnen mit der neuen Version sichert das Archiv den bisherigen Stand automatisch in einer geprüften Datei neben der Datenbank. Dafür muss Platz für eine vollständige Kopie vorhanden sein. Die Migration auf Schema 6 ergänzt fehlende Checklisten und Entwurfstabellen und trennt Bereiche, aktuelle Belegung, Bildzuordnungen und Übernahmebelege. Eine fehlgeschlagene Prüfung bricht die Umstellung ab. Vorhandene Entwürfe müssen erneut geprüft werden. Der frühere Datenbestand kann bereits überschriebene Belege nicht wiederherstellen. Aus alten Daten abgeleitete Belege sind mit `unvollstaendig` gekennzeichnet. Für eine Rückkehr den Dienst stoppen, den neuen Bestand separat erhalten und die vorherige Sicherung mit dem bisherigen Programm aus einem leeren Datenverzeichnis starten.
+Zuerst mit dem bisherigen Programm eine Online-Sicherung anlegen und auf einer separaten Kopie testen. Beim ersten Öffnen mit der neuen Version sichert das Archiv den bisherigen Stand automatisch in einer geprüften Datei neben der Datenbank. Dafür muss Platz für eine vollständige Kopie vorhanden sein. Schema 7 speichert die Bildkennung des Einbands am Behälter und übernimmt vorhandene Einbände automatisch. Für Datenbanken vor Schema 6 ergänzt die Migration fehlende Checklisten und Entwurfstabellen und trennt Bereiche, aktuelle Belegung, Bildzuordnungen und Übernahmebelege. Eine fehlgeschlagene Prüfung bricht die Umstellung ab. Bei der Umstellung von Datenbanken vor Schema 6 müssen vorhandene Entwürfe erneut geprüft werden. Der frühere Datenbestand kann bereits überschriebene Belege nicht wiederherstellen. Aus alten Daten abgeleitete Belege sind mit `unvollstaendig` gekennzeichnet. Für eine Rückkehr den Dienst stoppen, den neuen Bestand separat erhalten und die vorherige Sicherung mit dem bisherigen Programm aus einem leeren Datenverzeichnis starten.
 
 ### Umstieg von Datenbankversion 1 oder 2
 

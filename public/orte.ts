@@ -138,6 +138,55 @@ function boxForm(box?: Album) {
   );
 }
 
+function coverPanel(data: Collection, box: Album, edit: boolean) {
+  const photos = Object.values(data.fotos).filter(
+    (p) => p.album === box.id && (p.seite === 'detail' || p.seite === 'einband'),
+  );
+  const current = photos.find((p) => p.id === box.einband);
+  if (current)
+    content.append(
+      node(
+        'a',
+        { class: 'cover', href: '/fotos/' + current.id },
+        node('img', { src: current.vorschau, alt: 'Einband von ' + box.name }),
+      ),
+    );
+  if (!edit || !photos.length) return;
+  const options = node('div', { class: 'cover-options' });
+  for (const [index, p] of [null, ...photos].entries()) {
+    const value = p?.id ?? '';
+    const id = 'cover-' + index;
+    const title = p
+      ? p.seite === 'einband'
+        ? 'Ursprünglicher Einband'
+        : (p.blatt ? 'Blatt ' + p.blatt + ' · ' : '') + 'Detail ' + index
+      : 'Kein Einband';
+    options.append(
+      node(
+        'label',
+        { for: id },
+        node('input', { id, type: 'radio', name: 'einband', value, checked: value === (box.einband ?? '') }),
+        title,
+        p && node('img', { src: p.vorschau, alt: '', loading: 'lazy' }),
+      ),
+    );
+  }
+  const form = action(
+    'Einband speichern',
+    [node('fieldset', {}, node('legend', {}, 'Einband auswählen'), options)],
+    async () => {
+      const selected = options.querySelector<HTMLInputElement>('input:checked')!;
+      await api<Album>('/aufbewahrung/' + box.id, 'PATCH', {
+        version: box.version,
+        einband: selected.value || null,
+      });
+      location.reload();
+    },
+  );
+  form.setAttribute('aria-label', 'Einband auswählen');
+  content.append(group(current ? 'Einband ändern' : 'Einband auswählen', form));
+}
+
 function areaForm(data: Collection, box: Album, area?: Bereich) {
   const boxes = select(
     Object.values(data.alben).map((b) => [b.id, b.name + ' · ' + b.id]),
@@ -389,6 +438,7 @@ function storage(data: Collection, edit: boolean) {
   } else {
     heading(box.name, overview);
     content.append(span('position', box.art + ' · ' + box.id));
+    coverPanel(data, box, edit);
     if (edit) content.append(group('Behälter umbenennen', boxForm(box)));
     const children = areas.filter((a) => a.album === box.id).sort((a, b) => a.blatt - b.blatt);
     if (children.length)

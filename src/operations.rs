@@ -20,7 +20,7 @@ pub(super) fn routes() -> Router<App> {
     Router::new()
         .merge(uploads)
         .route("/api/v1/aufbewahrung", get(places).post(create_box))
-        .route("/api/v1/aufbewahrung/{id}", get(box_info).patch(rename_box))
+        .route("/api/v1/aufbewahrung/{id}", get(box_info).patch(edit_box))
         .route("/api/v1/bereiche", get(areas).post(create_area))
         .route("/api/v1/bereiche/{id}", get(area).patch(edit_area))
         .route("/api/v1/muenzen/{id}/ort", post(move_coin))
@@ -64,7 +64,7 @@ async fn create_box(State(app): State<App>, Json(data): Json<Value>) -> Output {
         .await
         .map(Json)
 }
-async fn rename_box(
+async fn edit_box(
     State(app): State<App>,
     Path(id): Path<String>,
     Json(data): Json<Value>,

@@ -132,6 +132,42 @@
   border: 1px solid var(--line);
   border-radius: 6px;
 }
+#workspace .cover {
+  display: block;
+  width: fit-content;
+  margin-block: 1rem;
+}
+#workspace .cover img {
+  max-height: 12rem;
+}
+#workspace .cover-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr));
+  gap: 0.75rem;
+}
+#workspace .cover-options label {
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  padding: 0.75rem;
+  min-height: 3rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+#workspace .cover-options label:has(:checked) {
+  border-color: var(--ruby);
+  color: var(--ruby);
+}
+#workspace .cover-options input {
+  width: 1.25rem;
+  height: 1.25rem;
+  min-height: 0;
+  accent-color: var(--ruby);
+}
+#workspace .cover-options img {
+  grid-column: 1 / -1;
+  max-height: 9rem;
+}
 #workspace .picture a {
   display: inline-block;
   margin: 8px;

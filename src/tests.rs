@@ -534,8 +534,9 @@ fn verify_upgrade(version: i64) -> crate::Result<()> {
     let db = crate::init(&path)?;
     assert_eq!(
         db.query_one("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        6
+        crate::SCHEMA_VERSION
     );
+    assert_eq!(crate::orte::box_info(&db, "TEST")?["einband"], "pic");
     for table in ["files", "previews"] {
         let mut stmt = db.prepare(&format!("SELECT * FROM {table}"))?;
         assert!(stmt.column_names().eq(["id", "avif"]));
@@ -880,7 +881,7 @@ fn checklist_migration_backs_up_existing_catalog_once() -> crate::Result<()> {
         let mut before = None;
         for _ in 0..2 {
             let upgraded = crate::init(&path)?;
-            assert_eq!(crate::schema_version(&upgraded)?, 6);
+            assert_eq!(crate::schema_version(&upgraded)?, crate::SCHEMA_VERSION);
             let catalog = crate::store::collection(&upgraded)?;
             assert_eq!(catalog["muenzen"][0]["id"], "M9876");
             assert_eq!(catalog["muenzen"][1]["fach"], 2);
@@ -927,11 +928,11 @@ fn checklist_migration_aborts_on_invalid_backup_or_schema() -> crate::Result<()>
     assert_eq!(crate::schema_version(&db)?, 3);
     assert!(db.prepare("SELECT * FROM drafts").is_err());
     assert!(db.prepare("SELECT * FROM checklists").is_err());
-    db.execute_batch("PRAGMA user_version=7")?;
+    db.execute_batch("PRAGMA user_version=8")?;
     assert!(crate::init(&path).is_err());
     assert_eq!(
         db.query_one("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        7
+        8
     );
     Ok(())
 }
@@ -1385,6 +1386,109 @@ async fn contract_matches_routes_methods_and_effective_roles() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn cover_changes_keep_images_and_check_ownership_version_and_role() -> crate::Result<()> {
+    let (dir, app) = fixture();
+    let db = crate::connect(&dir.path().join("test.sqlite3"))?;
+    db.execute_batch(
+        "INSERT INTO containers(id,name,kind) VALUES ('A','Album A','Album'),('B','Album B','Album');
+         INSERT INTO batches(id,box,mode,notes,finished) VALUES
+            ('done','A','einseitig','',CURRENT_TIMESTAMP),('open','A','einseitig','',NULL);
+         INSERT INTO pictures VALUES
+            ('front','A','done','vorn',64,64,'1','png',''),
+            ('detail','A','done','detail',64,64,'2','png',''),
+            ('pending','A','open','detail',64,64,'3','png',''),
+            ('other','B',NULL,'einband',64,64,'4','png',''),
+            ('original','A',NULL,'einband',64,64,'5','png','');",
+    )?;
+    let path = "/api/v1/aufbewahrung/A";
+    let patch = async |data: Value, status: StatusCode| {
+        json_body(
+            send(
+                &app,
+                authenticated("bearbeiten", "PATCH", path),
+                data.to_string(),
+                status,
+            )
+            .await,
+        )
+        .await
+    };
+    let select = json!({"version":1,"einband":"detail"});
+    send(
+        &app,
+        authenticated("lesen", "PATCH", path),
+        select.to_string(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    for bad in [
+        json!("front"),
+        json!("pending"),
+        json!("other"),
+        json!("missing"),
+        json!(42),
+    ] {
+        patch(
+            json!({"version":1,"einband":bad,"name":"Falsch"}),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    patch(json!({"version":1}), StatusCode::BAD_REQUEST).await;
+    let ok = StatusCode::OK;
+    let saved = patch(select.clone(), ok).await;
+    assert_eq!(saved["name"], "Album A");
+    assert_eq!(saved["einband"], "detail");
+    assert_eq!(saved["version"], 2);
+    patch(select, StatusCode::CONFLICT).await;
+    assert_eq!(
+        patch(json!({"version":2,"einband":"detail"}), ok).await,
+        saved
+    );
+    db.execute("UPDATE batches SET finished=NULL WHERE id='done'", [])?;
+    let collection = crate::store::collection(&db)?;
+    assert_eq!(collection["fotos"]["detail"]["seite"], "detail");
+    assert_eq!(collection["alben"]["A"], saved);
+    assert_eq!(
+        patch(json!({"version":2,"name":"Neu"}), ok).await["einband"],
+        "detail"
+    );
+    let combined = patch(json!({"version":3,"name":"Test","einband":"original"}), ok).await;
+    assert_eq!(combined["einband"], "original");
+    assert_eq!(combined["version"], 4);
+    let cleared = patch(json!({"version":4,"einband":null}), ok).await;
+    assert_eq!(cleared["name"], "Test");
+    assert!(cleared["einband"].is_null());
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM pictures", [], |r| r.get::<_, i64>(0))?,
+        5
+    );
+    Ok(())
+}
+
+#[test]
+fn schema_six_preserves_the_original_cover_and_container_version() -> crate::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.sqlite3");
+    let db = crate::init(&path)?;
+    db.execute_batch(
+        "ALTER TABLE containers DROP COLUMN cover;
+         INSERT INTO containers(id,name,kind,version) VALUES('A','Test','Album',3);
+         INSERT INTO pictures VALUES('pic','A',NULL,'einband',64,64,'1','png','');
+         PRAGMA user_version=6;",
+    )?;
+    drop(db);
+    let db = crate::init(&path)?;
+    let album = crate::orte::box_info(&db, "A")?;
+    assert_eq!(album["version"], 3);
+    assert_eq!(album["einband"], "pic");
+    crate::orte::save_box(&db, Some("A"), &json!({"version":3,"einband":null}))?;
+    drop(db);
+    assert!(crate::orte::box_info(&crate::init(&path)?, "A")?["einband"].is_null());
+    Ok(())
 }
 
 #[tokio::test]
