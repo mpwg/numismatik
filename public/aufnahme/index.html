@@ -7,33 +7,18 @@
   <meta name="referrer" content="no-referrer">
   <title>Fotoaufnahme · Münzarchiv</title>
   <link rel="stylesheet" href="/aufnahme/aufnahme.css">
+  <link rel="stylesheet" href="/navigation.css" />
   <script type="module" src="/aufnahme/aufnahme.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Zum Inhalt</a>
-  <header>
-    <div class="wrap row">
-      <a class="brand" href="/vergleich">
-        <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
-          <circle cx="20" cy="20" r="18"/><circle cx="20" cy="20" r="15.5" stroke-dasharray="1 2"/>
-          <g id="petals"><ellipse cx="20" cy="12" rx="3" ry="5.5"/><ellipse cx="20" cy="28" rx="3" ry="5.5"/></g>
-          <use href="#petals" transform="rotate(45 20 20)"/><use href="#petals" transform="rotate(90 20 20)"/>
-          <use href="#petals" transform="rotate(135 20 20)"/><circle cx="20" cy="20" r="2.5"/>
-        </svg>Münzarchiv
-      </a>
-      <a class="back" href="/vergleich">← Zum Katalog</a>
-    </div>
-  </header>
+  {{navigation}}
   <main class="wrap" id="main">
     <div class="hero row">
       <div>
         <p class="kicker" id="section">Fotoaufnahme</p>
         <h1 id="heading">Aufnahmen</h1>
       </div>
-      <nav aria-label="Fotoaufnahme">
-        <a id="inbox" href="/aufnahmen">Eingang</a>
-        <a id="create" href="/aufnahmen/neu" hidden>Fotos aufnehmen</a>
-      </nav>
     </div>
     <noscript>Bitte aktiviere JavaScript, um Fotos zu speichern und den Eingang anzusehen.</noscript>
     <p id="loadStatus" role="status">Aufnahmen werden geladen …</p>

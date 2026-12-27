@@ -55,6 +55,8 @@
 !/src/operations.rs
 !/src/reports.rs
 !/public/navigation.ts
+!/public/navigation.css
+!/public/navigation.html
 !/public/export.ts
 !/public/aufnahme/zuordnung.ts
 !/public/auswertung.ts

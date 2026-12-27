@@ -429,6 +429,7 @@ async fn export(State(app): State<App>, Path(id): Path<String>) -> Result<Respon
 fn page(template: &str) -> axum::routing::MethodRouter<App> {
     let html = Bytes::from(
         template
+            .replace("{{navigation}}", include_str!("../public/navigation.html"))
             .replace("{{version}}", env!("CARGO_PKG_VERSION"))
             .replace("{{repository}}", env!("CARGO_PKG_REPOSITORY")),
     );
@@ -446,7 +447,7 @@ async fn missing(uri: axum::http::Uri) -> Response {
             StatusCode::NOT_FOUND,
             axum::response::Html(concat!(
                 "<!doctype html><html lang=de><meta charset=utf-8><title>Seite fehlt</title>",
-                "<h1>Seite nicht gefunden</h1><a href=/vergleich>Zum Archiv</a>"
+                "<h1>Seite nicht gefunden</h1><a href=/muenzen>Zum Archiv</a>"
             )),
         )
             .into_response()
@@ -611,6 +612,10 @@ pub(crate) fn router(state: App) -> Router {
         (
             "/orte.js",
             include_bytes!(concat!(env!("OUT_DIR"), "/orte.js")),
+        ),
+        (
+            "/navigation.css",
+            include_bytes!("../public/navigation.css"),
         ),
         ("/orte.css", include_bytes!("../public/orte.css")),
         ("/archiv.css", include_bytes!("../public/archiv.css")),

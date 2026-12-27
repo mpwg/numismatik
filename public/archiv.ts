@@ -27,7 +27,18 @@ import {
   type Photo,
   type Side,
 } from './export.js';
-import { address, coinPath, destination, fieldIds, fields, type View } from './navigation.js';
+import {
+  address,
+  coinPath,
+  destination,
+  fieldIds,
+  fields,
+  mountNavigation,
+  paths,
+  reviewCount,
+  type Role,
+  type View,
+} from './navigation.js';
 
 interface Member {
   c: Coin;
@@ -86,8 +97,11 @@ const money = new Intl.NumberFormat('de-AT', { style: 'currency', currency: 'EUR
 let canEdit = false;
 let typing = false;
 let pageTitle = '';
+let role: Role = 'lesen';
+let highlighted: { view: View; label: string } | undefined;
+
 let returnTo = '';
-let view: View = 'compare',
+let view: View = 'coins',
   results: Coin[] = [],
   possible: Coin[] = [],
   detailItems: Coin[] = [],
@@ -425,9 +439,19 @@ function updateHeader() {
   );
 }
 
+// Münzdialoge wechseln die Adresse ohne einen neuen Seitenaufruf.
+// Die Navigation nur bei einem Ansichtswechsel neu aufbauen, nicht bei jedem Filter.
+function highlight(target: View) {
+  if (target !== highlighted?.view) {
+    highlighted = { view: target, label: mountNavigation(role, paths[target]) };
+    reviewCount(selected().length);
+  }
+  return highlighted.label;
+}
+
 function refreshPicks() {
   const n = selected().length;
-  text('num', n);
+  reviewCount(n);
   text('num2', '(' + n + ')');
   const more = results.filter((c) => !c.ausgewaehlt);
   $('pickall').disabled = writing || !more.length;
@@ -680,13 +704,7 @@ async function route(target: NonNullable<ReturnType<typeof destination>>) {
   results = [];
   possible = [];
   typing = false;
-  document.querySelectorAll<HTMLAnchorElement>('nav a').forEach((el) => {
-    el.classList.toggle('on', el.dataset.view === view);
-    if (el.dataset.view === view) {
-      el.setAttribute('aria-current', 'page');
-      pageTitle = el.textContent + ' · Münzarchiv';
-    } else el.removeAttribute('aria-current');
-  });
+  pageTitle = highlight(view) + ' · Münzarchiv';
   document.title = pageTitle;
   $('hero').hidden = false;
   $('missing').hidden = true;
@@ -776,6 +794,7 @@ async function restore() {
     }
     editing = false;
     $('detail').close();
+    highlight(view);
     document.title = pageTitle;
     if (!detailChanged && returnTo === location.pathname + location.search && !$('hero').hidden) {
       if (!document.activeElement?.closest('a[data-id], dialog[open]')) restoreFocus();
@@ -1117,6 +1136,7 @@ function show(id: string, side: Side = 'vorn', items?: Coin[]) {
   const c = book.get(id);
   if (!c) return;
   current = c;
+  highlight('coins');
   document.title = c.id + ' · ' + label(c) + ' · Münzarchiv';
   returnTo = history.state?.from || '';
   $('back').href = returnTo || '/muenzen';
@@ -1631,18 +1651,13 @@ function events() {
 
 async function initialize() {
   $('reload').onclick = () => location.reload();
-  for (let i = 0; i < 8; i++) {
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('transform', 'rotate(' + 45 * i + ' 20 20)');
-    path.setAttribute('d', 'M20 17Q15 15 20 8Q25 15 20 17Z');
-    $('flower').append(path);
-  }
   for (const value of priorities) $('rating').add(new Option(value, value));
   const response = await fetch('/api/v1/sitzung', { cache: 'no-store' });
   if (!response.ok) throw requestError(response);
-  const { rolle }: { rolle: 'lesen' | 'bearbeiten' | 'verwalten' } = await response.json();
+  const { rolle }: { rolle: Role } = await response.json();
+  role = rolle;
   canEdit = rolle === 'bearbeiten' || rolle === 'verwalten';
-  $('admin').hidden = rolle !== 'verwalten';
+  highlight(destination(new URL(location.href))?.view ?? 'coins');
   document.querySelectorAll<HTMLElement>('[data-write]').forEach((el) => {
     el.hidden = !canEdit;
   });

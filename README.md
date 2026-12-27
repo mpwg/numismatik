@@ -76,9 +76,23 @@ X-Numismatik: 1
 
 Die bisherigen Einstiege `/`, `/index.html` und `/aufnahme/` bleiben erreichbar. Für bestehende Clients bleiben die unversionierten Pfade unter `/api/bestand`, `/api/listen`, `/api/muenzen`, `/api/fotos`, `/api/vorschau` und `/api/serien` mit derselben Rollenprüfung erhalten. Alte `/api/serien` sind Fotoaufnahmen und heißen jetzt `/api/v1/aufnahmen`. Das neue `/api/v1/serien` enthält Prägeserien. Die Weboberfläche verwendet ausschließlich v1. Der lokale Befehl für das einmalige Upgrade sehr alter Datenbanken und die Offline-Wiederherstellung bleiben Betriebsaufgaben.
 
+## Navigation
+
+Die Startseite, das Logo und **Sammlung** öffnen die Münzübersicht. Am Desktop zeigt die zweite Zeile die Unterseiten des aktiven Bereichs. Auf dem Smartphone wählst du links den Hauptbereich und rechts die Unterseite.
+
+| Bereich | Einstieg | Weitere Ziele |
+| --- | --- | --- |
+| Sammlung | Münzen | Vergleich, Prägeserien, Fotos, Blätter, Checklisten |
+| Prüfen | Prüfliste | Begutachtung, Wert & Quellen |
+| Aufbewahrung | Behälter | Blätter und Einlagen im gewählten Behälter |
+| Aufnahmen | Eingang | Neue Aufnahme, Serien, Entwürfe und Belege |
+| Verwaltung | Übersicht | Sicherungen, Integrität und Erstimport |
+
+**Neue Aufnahme** ist ab der Rolle Bearbeiten verfügbar. Nur die Rolle Verwalten sieht die Verwaltung. Beim Verlassen einer neuen Aufnahme oder eines Entwurfs warnt das Archiv vor ungespeicherten Änderungen. Wenn du den Wechsel abbrichst, bleiben Eingaben und ausgewählte Fotos erhalten.
+
 ## Bilder erfassen und auswerten
 
-1. **Aufnahmen → Fotos aufnehmen** öffnen. Wendeart und bei Bedarf Behälter und Blatt eintragen. Für lose Stücke kann beides entfallen. Im Album bestimmen die leeren und belegten Fächer der Vorderansicht die Nummerierung. Auf einem Tablett jede Münze einzeln am selben Platz wenden. Geschlossene Verpackungen geschlossen lassen.
+1. **Aufnahmen → Neue Aufnahme** öffnen. Wendeart und bei Bedarf Behälter und Blatt eintragen. Für lose Stücke kann beides entfallen. Im Album bestimmen die leeren und belegten Fächer der Vorderansicht die Nummerierung. Auf einem Tablett jede Münze einzeln am selben Platz wenden. Geschlossene Verpackungen geschlossen lassen.
 2. Fotos in guter Auflösung hinzufügen. Einzelbilder in JPEG, PNG, WebP, HEIC und AVIF sind möglich. Eine Serie umfasst eine oder zwei Ansichten und bis zu vier Detailbildern. Grenzen sind 30 MiB je Bild, 55 Megapixel, 16 384 Pixel je Kante und 120 MiB je Anfrage einschließlich Formular. Optional die Stückzahl zur Gegenkontrolle notieren. Bei offenen Serien lässt sich die Kontrollzahl ändern oder entfernen. Fotos werden aufrecht ausgerichtet und verlustbehaftet als AVIF gespeichert, in voller Auflösung mit Qualität 82 und als Vorschau mit Qualität 62. Das gilt auch für AVIF-Eingaben. Mehrere Münzen auf demselben Foto teilen sich das Bild. Der Katalog speichert den SHA-256-Wert der Eingabedatei zur Dublettenprüfung. Originale für spätere Detailprüfungen separat sichern.
 3. Über **Aufnahmen** das Paket der offenen Serie herunterladen. Es enthält die ausgerichteten AVIF-Ansichten in voller Auflösung, `serie.json` und das Gerüst `ergebnis.json`. Nur privat weiterverarbeiten. Die Zuordnung kann mit Bildassistenz oder von Hand erfolgen. Es läuft kein externer Erkennungsdienst im Hintergrund.
 4. Eine Ergebnisdatei mit der echten Serienkennung aus dem Paket erstellen und unter **Entwurf bearbeiten** einlesen. Alternativ einen gemeinsamen Entwurf mit Codex bearbeiten. Die Stücke lassen sich einzeln korrigieren. Im Formular lassen sich neue Typen anlegen und bekannte Münzen über ihre Inventarnummer zuordnen. Weitere Felder sind im JSON-Editor verfügbar. Unfertige Stände mit **Entwurf speichern** sichern und später fortsetzen. Mit **Speichern und prüfen** die Vorschau erstellen und erst nach Abgleich der Fächer übernehmen. Eine Übernahme vergibt nur für neue physische Stücke eine Inventarnummer. Bekannte Exemplare bekommen einen zusätzlichen Bildbezug. Neue Typen brauchen jeweils einen eindeutigen Schlüssel. Bestehende Typen lassen sich über ihren Schlüssel wiederverwenden.

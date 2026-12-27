@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { mountNavigation, type Role } from './navigation.js';
 import { node, span, type Content } from './dom.js';
 import {
   standort,
@@ -40,9 +41,9 @@ const group = (name: string, ...items: Content[]) => node('details', {}, node('s
 function heading(text: string, ...trail: HTMLElement[]) {
   document.title = text + ' · Münzarchiv';
   document.querySelector('#heading')!.textContent = text;
-  document
-    .querySelector('#trail')!
-    .replaceChildren(link('/vergleich', 'Katalog'), ...trail.flatMap((a) => ['  /  ', a]));
+  const parents = document.querySelector<HTMLElement>('#trail')!;
+  parents.hidden = !trail.length;
+  parents.replaceChildren(...trail.flatMap((link, index) => (index ? [' / ', link] : [link])));
 }
 function message(error: unknown) {
   return error instanceof Error ? error.message : 'Bitte erneut versuchen.';
@@ -588,14 +589,9 @@ async function administration() {
   }
 }
 async function start() {
-  const { rolle } = await api<{ rolle: 'lesen' | 'bearbeiten' | 'verwalten' }>('/sitzung');
+  const { rolle } = await api<{ rolle: Role }>('/sitzung');
   const edit = rolle !== 'lesen';
-  document.querySelector<HTMLElement>('#admin')!.hidden = rolle !== 'verwalten';
-  document.querySelector<HTMLElement>('#new')!.hidden = !edit;
-  const current = section === 'bereiche' ? 'aufbewahrung' : section;
-  const item = [...document.querySelectorAll('nav a')].find((a) => a.getAttribute('href') === '/' + current);
-  item?.setAttribute('aria-current', 'page');
-  item?.classList.add('on');
+  mountNavigation(rolle);
   if (section === 'verwaltung') await administration();
   else {
     const data = await api<Collection>('/bestand');
