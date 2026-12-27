@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { mountNavigation, type Role } from '../navigation.js';
 import { type Issue, seriesLine } from '../werte.js';
 
 import {
@@ -80,7 +81,7 @@ interface Slot {
 const tags = {
   resume:'dialog', resumeTitle:'h2', resumeInfo:'p', resumeForm:'form', dismissResume:'button',
   resumeError:'p', resumeStatus:'p', occupied:'p',
-  heading:'h1', section:'p', create:'a', inbox:'a', object:'div', eingang:'section', guide:'aside',
+  heading:'h1', section:'p', object:'div', eingang:'section', guide:'aside',
   draft:'section', draftInfo:'span', draftForm:'form', draftFields:'fieldset', toSeries:'a',
   types:'datalist', removePiece:'button', sheet:'label', pager:'nav',
   draftNote:'textarea', draftPhotos:'div', draftStatus:'p', draftError:'p', piece:'select',
@@ -175,6 +176,46 @@ function photo(url: string, label: string, full = url, first = false) {
   return link;
 }
 
+// Aufnahme und Entwurf sind getrennte Seiten. Nur solange Änderungen offen sind,
+// ist beim Neuladen oder Schließen eine Browserwarnung nötig.
+let dirty = false;
+function warn(event: BeforeUnloadEvent) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+function setDirty(value: boolean) {
+  dirty = value;
+  if (dirty) window.addEventListener('beforeunload', warn);
+  else window.removeEventListener('beforeunload', warn);
+}
+
+document.addEventListener('click', event => {
+  if (!dirty || event.defaultPrevented || event.button !== 0 ||
+      event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
+  const link = event.target instanceof Element && event.target.closest('a');
+  if (!link || link.target || link.hasAttribute('download') || link.hash) return;
+  if (!confirm('Seite verlassen und ungespeicherte Änderungen verwerfen?')) {
+    event.preventDefault();
+    return;
+  }
+  // Keine zweite Nachfrage beim anschließenden Entladen.
+  window.removeEventListener('beforeunload', warn);
+});
+window.addEventListener('pageshow', () => setDirty(dirty));
+
+function captureValues() {
+  const fields = form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
+    'input:not([type=file]), select, textarea'
+  );
+  return JSON.stringify(Array.from(fields, field => field.value));
+}
+
+let initialValues = '';
+function checkCapture() {
+  setDirty(Object.values(slots).some(slot => slot.files.length > 0) || captureValues() !== initialValues);
+}
+
 function sizeError() {
   const files = Object.values(slots).flatMap(slot => slot.input.disabled ? [] : slot.files);
   if (files.some(file => !file.size || file.size > 30 * 1024 ** 2)) return 'Wähle Bilder mit bis zu 30 MiB und ohne leere Dateien.';
@@ -206,6 +247,7 @@ function addSlot(id: 'front' | 'back' | 'details', name: Side, title: string, li
     notice($('error'), error);
     notice($('saved'));
     render();
+    checkCapture();
   };
   function render() {
     slot.urls.forEach(url => URL.revokeObjectURL(url));
@@ -228,6 +270,7 @@ function addSlot(id: 'front' | 'back' | 'details', name: Side, title: string, li
         slot.files.splice(i, 1);
         notice($('error'));
         render();
+        checkCapture();
         pick.focus();
       };
       caption.append(remove);
@@ -474,7 +517,6 @@ function seriesCard(s: Series, first: boolean, data?: Draft) {
 
 function showQueue(series: Series[], url: URL) {
   $('eingang').hidden = false;
-  $('inbox').setAttribute('aria-current', 'page');
   const page = queuePage(url, series.length);
   $('counter').textContent = series.length ?
     series.filter(s => s.status === 'offen').length + ' offen · ' + series.length + ' insgesamt' : 'Noch keine Aufnahmen.';
@@ -570,9 +612,9 @@ function showReceipt(receipt: Receipt) {
 async function start(url: URL) {
   const redirect = legacyTarget(url);
   if (redirect) return location.replace(redirect);
-  const {rolle} = await request<{rolle: 'lesen' | 'bearbeiten' | 'verwalten'}>('/api/v1/sitzung');
+  const {rolle} = await request<{rolle: Role}>('/api/v1/sitzung');
   canEdit = rolle === 'bearbeiten' || rolle === 'verwalten';
-  $('create').hidden = !canEdit;
+  mountNavigation(rolle);
   notice($('loadStatus'));
   if (url.pathname === '/aufnahmen') {
     title('Eingang');
@@ -581,8 +623,10 @@ async function start(url: URL) {
   if (url.pathname === '/aufnahmen/neu') {
     title('Fotos aufnehmen', 'Neue Serie');
     if (!canEdit) throw new Error('Zum Aufnehmen von Fotos brauchst du Bearbeitungsrechte.');
-    $('create').setAttribute('aria-current', 'page');
     setContainers((await request<{alben: Container[]}>(base)).alben);
+    initialValues = captureValues();
+    form.addEventListener('input', checkCapture);
+    form.addEventListener('change', checkCapture);
     form.hidden = $('guide').hidden = false;
     return;
   }
@@ -676,6 +720,8 @@ form.onsubmit = async event => {
     }
     setContainers(containers, serie.album ?? '');
     $('blatt').value = serie.blatt ? String(Math.min(99999, serie.blatt + 1)) : '';
+    initialValues = captureValues();
+    setDirty(false);
     notice($('saved'), 'Serie gespeichert. ');
     $('saved').append(anchor('Serie ansehen', seriesUrl(serie.id)), ' · ',
       anchor('Entwurf bearbeiten', seriesUrl(serie.id) + '/entwurf'));
@@ -723,19 +769,15 @@ function editDraft(data: Draft, path: string, catalog: Catalog) {
   let result = data.ergebnis;
   const newTypes = new Set<string>();
   let version = data.version;
-  let dirty = false;
   let rawChanged = false;
   const message = (text: string) => notice($('draftStatus'), text);
   const failure = (text = '') => notice($('draftError'), text);
-  const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
   const changed = () => {
-    if (!dirty) window.addEventListener('beforeunload', warn);
-    dirty = true;
+    setDirty(true);
     message('Noch nicht gespeichert');
   };
   const clean = () => {
-    dirty = false;
-    window.removeEventListener('beforeunload', warn);
+    setDirty(false);
     message('Version ' + version + ' · ' + result.muenzen.length + ' Stück im Entwurf');
   };
 

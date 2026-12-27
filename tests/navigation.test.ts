@@ -1,15 +1,64 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from 'bun:test';
-import { address, destination, paths } from '../public/navigation';
+import { address, destination, navigation, paths } from '../public/navigation';
 import { csv, standort, suchen, type Coin, type Collection } from '../public/export';
 
 const ziel = (pfad: string) => destination(new URL(pfad, 'https://archiv.example'));
 
 test('Hauptansichten und alte Einstiege haben eindeutige Ziele', () => {
   for (const [view, path] of Object.entries(paths)) expect(ziel(path)?.view).toBe(view);
-  for (const path of ['/', '/index.html']) expect(ziel(path + '?q=Probe')?.params.get('q')).toBe('Probe');
+  for (const path of ['/', '/index.html']) {
+    const target = ziel(path + '?q=Probe');
+    expect(target?.view).toBe('coins');
+    expect(target?.params.get('q')).toBe('Probe');
+  }
   for (const path of ['/fehlt', '/muenzen/M0042/edit', '/checklisten/%', '/muenzen/M%2F0042'])
     expect(ziel(path)).toBeNull();
+});
+
+test('Die Navigation ordnet Direktlinks ihrer Übersicht zu', () => {
+  for (const [path, start, page] of [
+    ['/', '/muenzen', '/muenzen'],
+    ['/index.html', '/muenzen', '/muenzen'],
+    ['/vergleich', '/muenzen', '/vergleich'],
+    ['/muenzen/M42', '/muenzen', '/muenzen'],
+    ['/fotos/F3', '/muenzen', '/fotos'],
+    ['/checklisten/L1', '/muenzen', '/checklisten'],
+    ['/begutachtung', '/pruefliste', '/begutachtung'],
+    ['/werte', '/pruefliste', '/werte'],
+    ['/aufbewahrung/A', '/aufbewahrung', '/aufbewahrung'],
+    ['/bereiche/B1', '/aufbewahrung', '/aufbewahrung'],
+    ['/aufnahmen/neu', '/aufnahmen', '/aufnahmen/neu'],
+    ['/aufnahmen/S1/entwurf', '/aufnahmen', '/aufnahmen'],
+    ['/belege/X', '/aufnahmen', '/aufnahmen'],
+    ['/verwaltung/erstimport', '/verwaltung', '/verwaltung/erstimport'],
+  ]) {
+    const state = navigation(path, 'verwalten');
+    expect(state.area.start).toBe(start);
+    expect(state.page.href).toBe(page);
+  }
+});
+
+test('Serie, Entwurf und Beleg bleiben vom Eingang unterscheidbar', () => {
+  expect(navigation('/aufnahmen/S1', 'lesen').detail).toBe('Serie');
+  expect(navigation('/aufnahmen/S1/entwurf', 'bearbeiten').detail).toBe('Entwurf');
+  expect(navigation('/belege/B1', 'verwalten').detail).toBe('Beleg');
+  expect(navigation('/aufnahmen/neu', 'bearbeiten').detail).toBeUndefined();
+  expect(navigation('/aufnahmen', 'lesen').detail).toBeUndefined();
+});
+
+test('Nur erlaubte Bereiche und Aktionen sind erreichbar, in stabiler Reihenfolge', () => {
+  for (const role of ['lesen', 'bearbeiten', 'verwalten'] as const) {
+    const { areas, area, canCreate } = navigation('/aufnahmen', role);
+    const starts = ['/muenzen', '/pruefliste', '/aufbewahrung', '/aufnahmen'];
+    if (role === 'verwalten') starts.push('/verwaltung');
+    expect(areas.map((a) => a.start)).toEqual(starts);
+    expect(canCreate).toBe(role !== 'lesen');
+    expect(area.pages.some((p) => p.href === '/aufnahmen/neu')).toBe(canCreate);
+    const pages = areas.flatMap((a) => a.pages.map((p) => p.href));
+    for (const path of Object.values(paths)) expect(pages.filter((p) => p === path)).toHaveLength(1);
+    expect(new Set(pages).size).toBe(pages.length);
+  }
 });
 
 test('Nur Trefferlisten enthalten Suchparameter und Seitenzahlen', () => {

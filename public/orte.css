@@ -1,15 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-header .brand,
-header .action {
-  color: inherit;
-  text-decoration: none;
-}
 #workspace {
   max-width: 1120px;
+  padding-top: 32px;
   overflow-wrap: anywhere;
 }
 #trail {
-  padding-block: 32px 12px;
+  padding-bottom: 12px;
   color: var(--soft);
   font-size: 0.9rem;
 }

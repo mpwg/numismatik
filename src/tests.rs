@@ -356,6 +356,7 @@ async fn only_compiled_browser_scripts_are_served() {
     let (_dir, app) = fixture();
     for path in [
         "archiv",
+        "navigation",
         "werte",
         "dom",
         "katalog",
@@ -385,6 +386,44 @@ async fn only_compiled_browser_scripts_are_served() {
         )
         .await;
     }
+}
+
+#[tokio::test]
+async fn archive_pages_share_navigation() {
+    let (_dir, app) = fixture();
+    let header = include_str!("../public/navigation.html");
+    for path in [
+        "/",
+        "/vergleich",
+        "/muenzen/M1",
+        "/fotos/F1",
+        "/bereiche/B1",
+        "/aufnahmen",
+        "/aufnahmen/neu",
+        "/aufnahmen/S1/entwurf",
+        "/belege/B1",
+        "/verwaltung",
+    ] {
+        let res = send(
+            &app,
+            request(PROXY, HOST, path),
+            Body::empty(),
+            StatusCode::OK,
+        )
+        .await;
+        let html = String::from_utf8(bytes(res).await).unwrap();
+        assert_eq!(html.matches(header).count(), 1, "{path}");
+        assert!(html.contains("href=\"/navigation.css\""), "{path}");
+        assert!(html.contains("class=\"brand\" href=\"/muenzen\""), "{path}");
+    }
+    let css = send(
+        &app,
+        request(PROXY, HOST, "/navigation.css"),
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(css.headers()["content-type"], "text/css; charset=utf-8");
 }
 
 #[tokio::test]
