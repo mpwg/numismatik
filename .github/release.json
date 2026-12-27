@@ -1,10 +1,9 @@
 {
-  "version": "0.6.0",
-  "revision": "b0c87d25d579e1595d1558fb74e215cda58e7375",
+  "version": "0.7.0",
+  "revision": "b5b9e812b604401c2517abb2c6bc1640bea96028",
   "notes": [
-    "Alle Archivseiten verwenden dieselbe Navigation mit den Bereichen Sammlung, Prüfen, Aufbewahrung, Aufnahmen und Verwaltung. Die sichtbaren Ziele richten sich nach der Rolle.",
-    "Auf dem Smartphone wählst du den Bereich und die Unterseite in zwei Feldern nebeneinander. Auf dem Desktop stehen die Unterseiten in einer zweiten Zeile.",
-    "Die Startseite, das Logo und der Bereich Sammlung öffnen die Münzübersicht. Den Vergleich erreichst du weiterhin direkt über `/vergleich`.",
-    "Beim Verlassen einer neuen Aufnahme oder eines Entwurfs warnt das Archiv vor ungespeicherten Änderungen. Brichst du den Wechsel ab, bleiben Fotos und Eingaben erhalten."
+    "Unter Aufbewahrung kannst du ein Detailfoto einer erfassten Serie als Einband des zugehörigen Behälters auswählen. Die Auswahl lässt sich wechseln oder entfernen. Die Fotos bleiben in ihrer Serie erhalten.",
+    "Auch über die REST-API und das MCP-Werkzeug `einband_setzen` lässt sich der Einband ändern. Die Anwendung prüft die Behälterversion und die Zuordnung des Bildes.",
+    "Beim ersten Start sichert die Anwendung die bisherige Datenbank und übernimmt vorhandene Einbände in Schema 7. Plane dafür Platz für eine vollständige Datenbankkopie ein."
   ]
 }
