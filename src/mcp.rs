@@ -107,6 +107,13 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             false,
         ),
         tool(
+            "einband_setzen",
+            "Einband mit aktueller Behälterversion festlegen. Bildkennung eines Einbands oder Detailfotos einer erfassten Serie dieses Behälters angeben. null entfernt nur die Zuordnung.",
+            json!({"album":text,"version":{"type":"integer","minimum":1},"einband":{"type":["string","null"],"minLength":1,"maxLength":40}}),
+            &["album", "version", "einband"],
+            true,
+        ),
+        tool(
             "muenze_aendern",
             "Nur geänderte Felder mit gelesener Version senden. Für Wertspannen beide Grenzen, Quelle und Stand (JJJJ-MM-TT) angeben.",
             json!({"id":text,"version":version,"felder":{"type":"object","properties":edit,"additionalProperties":false}}),
@@ -198,8 +205,7 @@ fn search(db: &Connection, a: &Value) -> Result<Value> {
         }
         "bereiche"=>"SELECT json_object('id',id,'album',box,'blatt',sheet,'name',name,'version',version),'' FROM areas ORDER BY box,sheet",
         "alben" => {
-            "SELECT json_object('id',id,'name',name,'version',version,'art',kind,'land',country,'einband',
-                 (SELECT id FROM pictures WHERE box=containers.id AND side='einband')),'' FROM containers ORDER BY id"
+            "SELECT json_object('id',id,'name',name,'version',version,'art',kind,'land',country,'einband',cover),'' FROM containers ORDER BY id"
         }
         "ausgaben" => "SELECT json_set(details,'$.id',id),'' FROM types ORDER BY id",
         _ => return Err(Error::bad("Unbekannter Bereich.")),
@@ -343,6 +349,11 @@ fn execute(db: &Connection, name: &str, a: &Value) -> Result<Value> {
             )?;
             Ok(json!({"muenze":coin,"ausgabe":serde_json::from_str::<Value>(&details)?}))
         }
+        "einband_setzen" => crate::orte::save_box(
+            db,
+            Some(string(a, "album")?),
+            &json!({"version":a["version"],"einband":a["einband"]}),
+        ),
         "muenze_aendern" => {
             let mut fields = a["felder"].clone();
             check(
@@ -473,6 +484,27 @@ mod tests {
             .unwrap();
         assert_eq!(page["gesamt"], 1);
         assert_eq!(page["treffer"][0]["id"], "A");
+        db.execute_batch(
+            "INSERT INTO pictures VALUES('cover','A',NULL,'einband',64,64,'1','png','');",
+        )?;
+        let args = json!({"album":"A","version":1,"einband":"cover"});
+        assert!(call("einband_setzen", json!({"album":"A","version":1})).is_err());
+        let saved = call("einband_setzen", args.clone())?
+            .structured_content
+            .unwrap();
+        assert_eq!(saved["version"], 2);
+        assert_eq!(call("einband_setzen", args).unwrap_err().status, 409);
+        let page = call("suchen", json!({"bereich":"alben"}))?
+            .structured_content
+            .unwrap();
+        assert_eq!(page["treffer"][0]["einband"], "cover");
+        let cleared = call(
+            "einband_setzen",
+            json!({"album":"A","version":2,"einband":null}),
+        )?
+        .structured_content
+        .unwrap();
+        assert!(cleared["einband"].is_null());
         Ok(())
     }
 }

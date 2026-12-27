@@ -117,6 +117,12 @@ pub fn save_pic(
         "INSERT INTO previews(id,avif) VALUES(?,?)",
         params![pic.id, pic.preview],
     )?;
+    if side == "einband" {
+        db.execute(
+            "UPDATE containers SET cover=? WHERE id=?",
+            params![pic.id, box_id],
+        )?;
+    }
     Ok(())
 }
 
@@ -284,6 +290,7 @@ fn photo_rows(db: &Connection, uid: Option<&str>, finished_only: bool) -> Result
          FROM pictures p LEFT JOIN batches b ON b.id=p.batch
          WHERE (?1 IS NULL OR p.batch=?1)
            AND (NOT ?2 OR p.batch IS NULL OR b.finished IS NOT NULL
+                OR EXISTS(SELECT 1 FROM containers c WHERE c.id=p.box AND c.cover=p.id)
                 OR EXISTS(SELECT 1 FROM captures m WHERE m.batch=p.batch AND (m.front=p.id OR m.back=p.id)))
          ORDER BY p.side='detail',p.rowid",
         params![uid, finished_only],
@@ -334,8 +341,8 @@ pub fn boxes(db: &Connection) -> Result<Value> {
 pub(crate) fn box_rows(db: &Connection, id: Option<&str>) -> Result<Vec<Value>> {
     json_rows(db,
         "SELECT json_object(
-            'id',c.id, 'name',c.name, 'art',c.kind, 'land',c.country, 'stand',c.updated, 'einband',p.id,'version',c.version)
-         FROM containers c LEFT JOIN pictures p ON c.id=p.box AND p.side='einband'
+            'id',c.id, 'name',c.name, 'art',c.kind, 'land',c.country, 'stand',c.updated, 'einband',c.cover,'version',c.version)
+         FROM containers c
          WHERE ?1 IS NULL OR c.id COLLATE BINARY=?1 ORDER BY c.id",
         [id],
     )

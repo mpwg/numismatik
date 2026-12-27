@@ -133,12 +133,12 @@ fn connect(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 fn schema_version(db: &Connection) -> Result<i64> {
     let version = db.query_one("PRAGMA user_version", [], |r| r.get(0))?;
     check(
-        matches!(version, 0 | 3 | 4 | 5 | SCHEMA_VERSION),
+        matches!(version, 0 | 3..=SCHEMA_VERSION),
         if matches!(version, 1 | 2) {
             "Älterer Bestand. Eine externe Sicherung erstellen und die Kopie mit upgrade umstellen."
         } else {
@@ -165,7 +165,11 @@ fn migrate_schema(db: &mut Connection) -> Result<()> {
         if version < 5 {
             tx.execute_batch(listen::SCHEMA)?;
         }
-        if tx
+        if version == 6 {
+            tx.execute_batch(
+                "ALTER TABLE containers ADD COLUMN cover TEXT REFERENCES pictures(id);",
+            )?;
+        } else if tx
             .prepare("SELECT 1 FROM sqlite_schema WHERE name='coins'")?
             .exists([])?
         {
@@ -174,6 +178,10 @@ fn migrate_schema(db: &mut Connection) -> Result<()> {
             check(version == 0, "Ungültiges Datenbankschema.")?;
             tx.execute_batch(include_str!("schema.sql"))?;
         }
+        tx.execute_batch(
+            "UPDATE containers SET cover=p.id FROM pictures p
+             WHERE containers.id=p.box AND p.side='einband';",
+        )?;
         check(
             !tx.prepare("PRAGMA foreign_key_check")?.exists([])?
                 && tx.query_one("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))?

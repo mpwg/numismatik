@@ -103,14 +103,42 @@ fn check_version(input: &Value, current: &Value) -> Result<()> {
 }
 
 pub fn save_box(db: &Connection, id: Option<&str>, data: &Value) -> Result<Value> {
-    let name = store::text(data, "name", "", 120, true)?;
     let id = if let Some(id) = id {
-        fields(data, &["name", "version"])?;
-        check_version(data, &box_info(db, id)?)?;
-        db.execute("UPDATE containers SET name=?,version=version+1,updated=date('now') WHERE id=? AND name<>?", [name,id,name])?;
+        fields(data, &["name", "einband", "version"])?;
+        check(
+            data.get("name").is_some() || data.get("einband").is_some(),
+            "Änderung fehlt.",
+        )?;
+        let current = box_info(db, id)?;
+        check_version(data, &current)?;
+        let name = store::text(
+            data,
+            "name",
+            current["name"].as_str().unwrap_or_default(),
+            120,
+            true,
+        )?;
+        let cover = data.get("einband").unwrap_or(&current["einband"]);
+        if !cover.is_null() && cover != &current["einband"] {
+            let photo = store::key(cover.as_str().unwrap_or_default())?;
+            check(
+                db.prepare(
+                    "SELECT 1 FROM pictures p LEFT JOIN batches b ON b.id=p.batch
+                     WHERE p.id=? AND p.box=? AND (p.side='einband'
+                       OR (p.side='detail' AND b.finished IS NOT NULL))",
+                )?
+                .exists(params![photo, id])?,
+                "Einband oder Detailfoto einer erfassten Serie dieses Behälters wählen.",
+            )?;
+        }
+        if current["name"] != name || current["einband"] != *cover {
+            db.execute("UPDATE containers SET name=?,cover=?,version=version+1,updated=date('now') WHERE id=?",
+                params![name,cover.as_str(),id])?;
+        }
         id
     } else {
         fields(data, &["id", "name", "art"])?;
+        let name = store::text(data, "name", "", 120, true)?;
         let id = store::key(data["id"].as_str().unwrap_or_default())?;
         let kind = data["art"].as_str().unwrap_or_default();
         check(

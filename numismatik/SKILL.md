@@ -14,6 +14,10 @@ Nutze die Werkzeuge des MCP-Servers `numismatik`. Arbeite im Rahmen des Auftrags
 - `muenze` liefert die Details, `muenze_aendern` erhält id, gelesene version und nur die geänderten felder. Bei Konflikten neu lesen, fremde Änderungen erhalten und bei Widersprüchen nachfragen. Für die Begutachtung ausgewaehlt und frage verwenden.
 - Bei Wertrecherche nur öffentliche Merkmale suchen. Tatsächliche Verkäufe, Erhaltung, Variante, Währung und Datum prüfen. Katalogrichtwerte und belegte Spanne des einzelnen Stücks unterscheiden. Für wertMin und wertMax in EUR auch wertQuelle und wertStand (JJJJ-MM-TT) angeben. Ohne belastbare Belege keine Preise erfinden. Prüfbedarf in pruefen festhalten.
 
+## Einband zuordnen
+
+Ein eindeutig zugehöriges Einbandfoto bei der Aufnahme als `--detail` mit einem Blatt übertragen. Nach der Übernahme die Bildkennung mit `serie` und `foto` prüfen. Unter `suchen` im Bereich alben die aktuelle Behälterversion und einen eventuell vorhandenen Einband abgleichen. Mit `einband_setzen` die Kennung als `einband` zusammen mit `album` und `version` übergeben. Erlaubt sind ein ursprünglicher Einband oder ein Detailfoto einer erfassten Serie desselben Behälters. Nur auf Auftrag einen bestehenden Einband ersetzen oder mit `einband: null` die Zuordnung lösen. Danach die Auswahl erneut lesen. Bei Versionskonflikten zuerst den aktuellen Stand prüfen.
+
 ## Belegte Fächer tauschen
 
 1. Nur bei beauftragter Korrektur einer erfassten Serie die aktuelle Belegung unter `serie.vorhanden` mit `suchen` und `muenze` abgleichen. Der Entwurf unter `ergebnis` dokumentiert die Aufnahme. Die Inventarnummer gehört zum physischen Stück. Bei unklarer Zuordnung nachfragen.

@@ -400,8 +400,8 @@ fn paths() -> Value {
         Method::PATCH,
         "/aufbewahrung/{id}",
         "behaelterUmbenennen",
-        "Behälter umbenennen",
-        Json("Behaeltername"),
+        "Namen oder Einband des Behälters ändern",
+        Json("BehaelterAenderung"),
         data("Behaelter"),
     );
     add(
@@ -705,7 +705,15 @@ fn schemas() -> Value {
 fn place_schemas(s: &mut Value) {
     let container = json!({"id":schema("Kennung"),"art":schema("Art"),"name":nonblank(120)});
     s["NeuerBehaelter"] = complete(container.clone());
-    s["Behaeltername"] = complete(json!({"name":nonblank(120),"version":version()}));
+    let mut cover = nullable(schema("Kennung"));
+    cover["description"] = json!(
+        "Bildkennung eines Einbands oder Detailfotos einer erfassten Serie desselben Behälters. null entfernt nur die Zuordnung. Ohne das Feld bleibt der Einband erhalten."
+    );
+    s["BehaelterAenderung"] = object(
+        json!({"name":nonblank(120),"version":version(),"einband":cover}),
+        &["version"],
+    );
+    s["BehaelterAenderung"]["anyOf"] = json!([{"required":["name"]},{"required":["einband"]}]);
     s["Behaelter"] = complete(extend(
         container,
         json!({
