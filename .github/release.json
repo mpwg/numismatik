@@ -1,10 +1,10 @@
 {
-  "version": "0.8.0",
-  "revision": "89a86be88c9b850e821b16f4d83e886323e073d0",
+  "version": "0.9.0",
+  "revision": "de5a7473706dadbdf891dd86d3359cc772586e59",
   "notes": [
-    "Der Münzbestand zeigt die ersten 32 Treffer als bedienbare Links. Bilder und die vollständige Suche laden im Hintergrund. Einzelne Stücke lassen sich ohne Abruf des gesamten Bestands öffnen.",
-    "Beim Umlagern ohne Änderung bleibt das Fach erhalten. Bei paralleler Bearbeitung bleibt der eigene Entwurf zugänglich. Eine ergänzte Serie prüft vor der Übernahme den Fotosatz und die aktuelle Belegung.",
-    "Wiederholte Aufträge für Tausch, Fotoersatz und Erstimport werden erkannt. Für Sicherungen, Bildprüfung, Startschutz und den lesenden MCP-Zugang gibt es neue Betriebsoptionen.",
-    "Beim ersten Start stellt die Anwendung das Archiv auf SQLite-Schema 8 um. Vorher erstellt sie eine geprüfte Vollkopie. Dafür freien Platz in Größe des Archivs einplanen. Vor der Übernahme älterer Entwürfe die Vorschau neu erstellen."
+    "Die Münzsammlung startet mit Suche, zuletzt erfassten Stücken und offenen Prüfungen. Albumminiaturen und digitale Blätter verbinden Münzen, Fächer und Prägeserien. Breite Blätter lassen sich auf dem Smartphone reihenweise öffnen.",
+    "Fünf Auswertungen zeigen Bestand, Mehrfachstücke, Serien und Jahrgänge, belegte Werte und Erfassungsqualität. Jede Kennzahl führt zu den zugehörigen Stücken.",
+    "Neue Fotos lassen sich direkt an vorhandenen Münzen speichern und später manuell oder im Chat prüfen. Für Änderungen im Chat gibt es eine Vorschau, eine Freigabe mit Versionsprüfung und eine Sicherung. Hauptbilder lassen sich nur als vollständiges Paar derselben Aufnahme auswählen.",
+    "Beim ersten Start stellt die Anwendung das Archiv auf SQLite-Schema 9 um. Die bisherige Fotohistorie bleibt erhalten. Vor der Migration erstellt der Dienst eine geprüfte Vollkopie. Dafür freien Platz in Größe des Archivs vorsehen."
   ]
 }
