@@ -54,7 +54,7 @@
 **/serie.json
 **/ergebnis.json
 **/index.json
-**/bestand.json
+**/*bestand*.json
 **/sammlung.json
 **/*.jsonl
 **/*.ndjson
