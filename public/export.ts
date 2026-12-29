@@ -46,6 +46,7 @@ interface Aufnahme {
 
 export interface Coin extends Editable, Aufnahme {
   neueFotos?: number;
+  fotoAuftraege?: string[];
   id: string;
   version: number;
   bereich: string | null;
@@ -194,6 +195,8 @@ export const normalize = (value: string) =>
     .replace(/\b(blatt|reihe|fach)\s*0*(\d+)\b/g, '$1#$2')
     .trim();
 
+export const weiterePruefung = (c: Coin) => !c.neueFotos && c.typSicher && c.jahrStatus === 'abgelesen';
+
 export const pruefen = (c: Coin, priority: number) =>
   !!c.neueFotos ||
   priority === 2 ||
@@ -313,6 +316,10 @@ export function suchindex(daten: Collection) {
       if (
         (p.begutachtung === '1' && !c.ausgewaehlt) ||
         (p.pruefliste === '1' && !pruefen(c, priority(c))) ||
+        (p.grund === 'weitere' && (!weiterePruefung(c) || !pruefen(c, priority(c)))) ||
+        (p.grund === 'fotos' && !c.neueFotos) ||
+        (p.grund === 'jahr' && c.jahrStatus === 'abgelesen') ||
+        (p.grund === 'typ' && c.typSicher) ||
         (p.hinweis === 'alle' && !priority(c)) ||
         (p.hinweis === 'zuerst' && priority(c) !== 2) ||
         (p.hinweis === 'weitere' && priority(c) !== 1) ||

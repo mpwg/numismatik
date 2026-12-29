@@ -497,6 +497,7 @@ mod tests {
         let mut expected = original.clone();
         expected["version"] = json!(2);
         expected["neueFotos"] = json!(1);
+        expected["fotoAuftraege"] = json!(["Jahrgang", "Erhaltung"]);
         assert!(expected["album"].is_null());
         assert_eq!(orte::coin(&db, COIN)?, expected);
         assert_eq!(
@@ -697,6 +698,7 @@ mod tests {
         assert_eq!(saved, write(&mut db, |tx| review(tx, req))?);
         let mut expected = old;
         expected["version"] = json!(3);
+        expected["fotoAuftraege"] = json!(["Erhaltung"]);
         expected["jahr"] = json!(1966);
         expected["jahrStatus"] = json!("abgelesen");
         assert_eq!(orte::coin(&db, COIN)?, expected);

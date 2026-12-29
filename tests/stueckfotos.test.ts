@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from 'bun:test';
-import { istHistorie, prueftext, zusammenstellen } from '../public/stueckfotos';
+import type { Coin } from '../public/export';
+import { fotoVergleich, istHistorie, prueftext, zusammenstellen } from '../public/stueckfotos';
 
 const paar = {
   id: 'TEST-V', art: 'paar' as const, bilder: ['TEST-V', 'TEST-H'],
@@ -9,6 +10,28 @@ const paar = {
 const historie = { id: 'M0001', version: 3, fotos: [paar] };
 const vorn = new File(['A'], 'a.png', { type: 'image/png' });
 const hinten = new File(['B'], 'b.heic', { type: 'image/heic' });
+
+test('Fotoabgleich zeigt Änderungen nur bei einer neueren Fassung desselben Stücks', () => {
+  const alt: Coin = {
+    id: 'M0001', version: 3, typ: 'TEST', typSicher: true, land: 'AT', jahr: null, jahrStatus: 'offen',
+    album: null, bereich: null, blatt: null, reihe: null, fach: null, lage: null, aufnahmen: [],
+    fotoVorn: 'a', vorn: [5, 5, 10, 0], fotoHinten: null, hinten: null, paarung: 'einzeln',
+    praegestaette: '', praegequalitaet: '', erhaltung: '', beobachtung: '', pruefen: '',
+    einschaetzung: 'Offen', frage: '', ausgewaehlt: false,
+    wertMin: null, wertMax: null, wertQuelle: '', wertStand: '',
+  };
+  expect(fotoVergleich(alt, alt)).toBeUndefined();
+  expect(() => fotoVergleich(alt, { ...alt, version: 2 })).toThrow();
+  expect(() => fotoVergleich(alt, { ...alt, id: 'M0002', version: 4 })).toThrow();
+  expect(fotoVergleich(alt, { ...alt, version: 4 })).toEqual([]);
+  expect(fotoVergleich(alt, {
+    ...alt, version: 5, album: 'TEST', blatt: 2, beobachtung: 'Lesbar', ausgewaehlt: true,
+  })).toEqual([
+    { name: 'Standort', bisher: 'Lose', aktuell: 'TEST · Blatt 2' },
+    { name: 'Beobachtung', bisher: '–', aktuell: 'Lesbar' },
+    { name: 'Zur Begutachtung', bisher: 'Nein', aktuell: 'Ja' },
+  ]);
+});
 
 test('Fotohistorie akzeptiert nur zugeordnete Bilder und bekannte, eindeutige Prüfaufträge', () => {
   expect(istHistorie(historie)).toBe(true);

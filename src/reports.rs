@@ -47,6 +47,7 @@ pub(super) const FILTERS: &[&str] = &[
     "sortierung",
     "seite",
     "pruefliste",
+    "grund",
     "begutachtung",
     "standort",
 ];
@@ -58,6 +59,7 @@ fn validate(filters: &Filters) -> Result<()> {
                 "seite" | "blatt" => v.parse::<u32>().is_ok_and(|n| n > 0),
                 "pruefliste" | "begutachtung" | "wert" | "standort" => matches!(v, "0" | "1"),
                 "sortierung" => matches!(v, "platz" | "jahr" | "hoch" | "niedrig"),
+                "grund" => matches!(v, "jahr" | "fotos" | "typ" | "weitere"),
                 "jahrstatus" => matches!(v, "abgelesen" | "vermutet" | "offen"),
                 "hinweis" => matches!(v, "zuerst" | "weitere" | "alle"),
                 k => FILTERS.contains(&k) && v.len() <= 2048,

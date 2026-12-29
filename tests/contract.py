@@ -75,12 +75,17 @@ def verify(api):
     assert api.get(API + "/vorschau/" + entry["bilder"][0]).ok
     current = api.get(url).json()
     validate(schemas["Exemplar"], current, "Münze mit Vormerkung")
-    assert current["muenze"] == dict(coin, neueFotos=1, version=coin["version"] + 1)
+    assert current["muenze"] == dict(coin, neueFotos=1, fotoAuftraege=["Jahrgang", "Erhaltung"],
+                                     version=coin["version"] + 1)
+    pending = API + "/muenzen?pruefliste=1&grund=fotos"
+    assert api.get(pending).json()["gesamt"] == 1
+    assert api.get(API + "/muenzen?grund=fehler").status == 400
     mark = {"offen": False, "version": saved["version"], "auftraege": []}
     validate(schemas["Fotopruefung"], mark, "Prüfstatus ändern")
     closed = api.patch(extra + "/" + entry["id"], headers=HEADERS, fail_on_status_code=True, data=mark).json()
     validate(schemas["Zusatzfotos"], closed, "Prüfung abschließen")
     assert not closed["fotos"][0]["offen"]
+    assert api.get(pending).json()["gesamt"] == 0
     saved = api.post(extra, headers=HEADERS, fail_on_status_code=True, multipart={
         "version": str(closed["version"]), "vorn": photo([44, 55, 66]), "hinten": photo([77, 88, 99])
     }).json()

@@ -466,7 +466,10 @@ fn selected_coins(
             '$.lage',m.position, '$.typ',m.type_id, '$.fotoVorn',m.front,
             '$.fotoHinten',m.back, '$.version',m.version),
             json_object('neueFotos',nullif((SELECT count(*) FROM supplements s
-                WHERE s.num=m.num AND s.pending=1),0)))
+                WHERE s.num=m.num AND s.pending=1),0),
+              'fotoAuftraege',json(nullif((SELECT json_group_array(DISTINCT j.value)
+                FROM supplements s, json_each(s.topics) j
+                WHERE s.num=m.num AND s.pending=1),'[]'))))
          FROM coins m LEFT JOIN areas a ON m.area=a.id
          WHERE {condition} ORDER BY m.num"),
         args,

@@ -133,6 +133,29 @@
   letter-spacing: -0.02em;
   margin: 0;
 }
+.sf-konflikt {
+  padding: 1rem;
+  background: var(--mx-wash);
+  border-inline-start: 0.25rem solid var(--mx-wine);
+  border-radius: 0.5rem;
+}
+.sf-konflikt h2 {
+  font-size: 1.25rem;
+  color: var(--mx-wine);
+}
+.sf-konflikt dt {
+  font-weight: 600;
+}
+.sf-konflikt dd {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.25rem;
+  margin: 0 0 0.75rem;
+  white-space: pre-wrap;
+}
+.sf-konflikt dd span:first-child {
+  color: var(--mx-muted);
+}
 .sf fieldset {
   min-inline-size: 0;
   margin: 0;

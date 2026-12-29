@@ -93,6 +93,7 @@ fn filters(names: &[&str]) -> Vec<Value> {
             "wert" => ("1 beschränkt auf Stücke mit Preisspanne oder Katalogpreis.", flag()),
             "sortierung" => ("Sortierung nach Platz, Jahr oder Wert. Standard ist die Priorität, bei Begutachtung der Platz.", choices(&["platz","jahr","hoch","niedrig"])),
             "seite" => ("Nur bei der Münzsuche wirksam. Ab Seite 1 jeweils bis zu 32 Treffer pro Gruppe.", integer(1, u32::MAX)),
+            "grund" => ("Prüfgrund der Münze.", choices(&["fotos","jahr","typ","weitere"])),
             "pruefliste" => ("1 beschränkt auf Stücke mit Prüfbedarf.", flag()),
             "begutachtung" => ("1 beschränkt auf ausgewählte Stücke und aktiviert das Begutachtungsformat für CSV. Beim Bericht immer aktiv.", flag()),
             "standort" => ("1 ergänzt die Standortangabe im Begutachtungsbericht und im CSV für die Begutachtung. Das reguläre CSV und die Münzsuche enthalten immer Ortsdaten.", flag()),
@@ -809,6 +810,8 @@ fn schemas() -> Value {
 
 fn supplemental_schemas(s: &mut Value) {
     for coin in ["Muenze", "Katalogstueck"] {
+        s[coin]["properties"]["fotoAuftraege"] = json!({"type":"array","minItems":1,
+            "uniqueItems":true,"items":{"type":"string","enum":crate::zusatzfotos::TOPICS}});
         s[coin]["properties"]["neueFotos"] = json!({"type":"integer","minimum":1,
             "description":"Offene Fotoaufnahmen dieser Münze. Fehlt bei null offenen Vormerkungen."});
     }

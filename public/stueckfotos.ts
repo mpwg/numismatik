@@ -2,6 +2,7 @@
 import { api, identifier, identified, isCoin, record, RequestError, versioned } from './api.js';
 import { button, node, span } from './dom.js';
 import type { Coin, Side } from './export.js';
+import { standort } from './labels.js';
 import { coinPath } from './navigation.js';
 
 const arten = {
@@ -188,8 +189,38 @@ function auswahl(seite: Seite, dateien: Map<Seite, File>, melden: () => void) {
 
 type Schreiben = (pfad: string, methode: 'PATCH' | 'POST', daten: object) => Promise<void>;
 
+async function stueck(id: string) {
+  const antwort = await api(coinPath(id), (v): v is { muenze: Coin } =>
+    record(v) && isCoin(v.muenze) && v.muenze.id === id);
+  return antwort.muenze;
+}
+
+export function fotoVergleich(alt: Coin, neu: Coin) {
+  if (neu.id !== alt.id || neu.version < alt.version) throw new Error('Der Archivstand passt nicht zur Aufnahme.');
+  // Auch eine bereits vorhandene Datei liefert 409, aber keine neue Stückversion.
+  if (neu.version === alt.version) return;
+  const angaben = (c: Coin) => new Map<string, unknown>([
+    ['Münztyp', c.typ], ['Bestimmung sicher', c.typSicher], ['Land', c.land],
+    ['Jahrgang', c.jahr], ['Lesesicherheit', c.jahrStatus], ['Prägestätte', c.praegestaette],
+    ['Erhaltung', c.erhaltung], ['Prägequalität', c.praegequalitaet], ['Gegenansicht', c.paarung],
+    ['Standort', standort(c)], ['Vorderseite', c.fotoVorn], ['Rückseite', c.fotoHinten],
+    ['Offene Aufnahmen', c.neueFotos ?? 0], ['Fotoprüfung', c.fotoAuftraege?.join(', ')],
+    ['Beobachtung', c.beobachtung], ['Einschätzung', c.einschaetzung], ['Prüfauftrag', c.pruefen],
+    ['Zur Begutachtung', c.ausgewaehlt], ['Frage zur Begutachtung', c.frage],
+    ['Wert von (€)', c.wertMin], ['Wert bis (€)', c.wertMax], ['Quelle', c.wertQuelle], ['Stand', c.wertStand],
+  ]);
+  const text = (wert: unknown) => typeof wert === 'boolean' ? (wert ? 'Ja' : 'Nein') : String(wert ?? '') || '–';
+  const vorher = angaben(alt);
+  return [...angaben(neu)].flatMap(([name, wert]) => {
+    const bisher = text(vorher.get(name));
+    const aktuell = text(wert);
+    return bisher === aktuell ? [] : [{ name, bisher, aktuell }];
+  });
+}
+
 function aufnahme(root: HTMLElement, coin: Coin, schreiben: Schreiben, crop: Optionen['crop']) {
-  const { id, version } = coin;
+  const { id } = coin;
+  let bezug = { ...coin };
   const dateien = new Map<Seite, File>();
   const melden = () => root.toggleAttribute('data-foto-offen', dateien.size > 0);
   const pruefung = auftrag();
@@ -198,6 +229,52 @@ function aufnahme(root: HTMLElement, coin: Coin, schreiben: Schreiben, crop: Opt
   const meldung = node('p', { role: 'status' });
   const ausschnitt = hinweis('Für Hauptbilder zeigt das Archiv den mittigen Ausschnitt. Münze mittig und formatfüllend fotografieren.');
   const speichern = node('button', { type: 'submit', class: 'sf-aktiv' }, 'Speichern und später prüfen');
+  const vergleich = node('section', { class: 'sf-konflikt', hidden: true, tabindex: -1 });
+  const bestaetigt = node('input', { type: 'checkbox', name: 'abgleich', required: true });
+  bestaetigt.onchange = () => { speichern.disabled = !bestaetigt.checked; };
+  async function abgleichen(konflikt: RequestError) {
+    formular.inert = true;
+    meldung.textContent = 'Aktuellen Stand laden …';
+    fehler.textContent = '';
+    try {
+      const aktuell = await stueck(id);
+      const unterschiede = fotoVergleich(bezug, aktuell);
+      if (!unterschiede) {
+        fehler.textContent = konflikt.message;
+        if (vergleich.contains(bestaetigt)) speichern.disabled = !bestaetigt.checked;
+        else {
+          vergleich.hidden = true;
+          speichern.disabled = false;
+        }
+        return;
+      }
+      bestaetigt.checked = false;
+      speichern.disabled = true;
+      speichern.textContent = 'Mit Version ' + aktuell.version + ' speichern';
+      vergleich.hidden = false;
+      vergleich.replaceChildren(
+        node('h2', {}, id + ' wurde geändert'),
+        hinweis('Version ' + bezug.version + ' → ' + aktuell.version +
+          '. Deine Aufnahme bleibt ausgewählt. Die aktuellen Angaben bleiben beim Speichern erhalten.'),
+        unterschiede.length ? node('dl', {}, unterschiede.flatMap(({ name, bisher, aktuell }) => [
+          node('dt', {}, name), node('dd', {}, span('', 'Bisher · ' + bisher), span('', 'Jetzt · ' + aktuell)),
+        ])) : hinweis('Die angezeigten Angaben stimmen überein.'),
+        node('label', {}, bestaetigt, span('', 'Ich habe den aktuellen Stand geprüft. Das Foto gehört zu ' + id + '.')));
+      // Ausschließlich der nächste ausdrücklich bestätigte Upload verwendet
+      // diesen Stand. Der Katalog behält bis zum Neuladen seine eigene Version.
+      bezug = aktuell;
+    } catch (error) {
+      speichern.disabled = true;
+      vergleich.hidden = false;
+      vergleich.replaceChildren(hinweis('Deine Aufnahme bleibt ausgewählt. ' + antwortfehler(error)),
+        aktion('Aktuellen Stand laden', () => void abgleichen(konflikt)));
+    } finally {
+      meldung.textContent = '';
+      formular.inert = false;
+      if (!vergleich.hidden) vergleich.focus();
+      if (fehler.textContent) fehler.scrollIntoView({ block: 'nearest' });
+    }
+  }
   let art: Art = 'detail';
   const anzeigen = () => {
     ausschnitt.hidden = art !== 'paar';
@@ -241,18 +318,19 @@ function aufnahme(root: HTMLElement, coin: Coin, schreiben: Schreiben, crop: Opt
   const abbrechen = aktion('Abbrechen', () => { if (verwerfen()) dialog.close(); });
   formular.append(motiv, auswahlfelder, ausschnitt,
     hinweis('JPEG, PNG, HEIC, HEIF, AVIF oder WebP. Höchstens 30 MiB und 55 Megapixel je Bild.'),
-    pruefung.feld, node('div', { class: 'sf-zeile' }, speichern, abbrechen));
+    pruefung.feld, vergleich, node('div', { class: 'sf-zeile' }, speichern, abbrechen));
   formular.onsubmit = async ev => {
     ev.preventDefault();
-    if (formular.inert) return;
+    if (formular.inert || speichern.disabled || (!vergleich.hidden && !bestaetigt.checked)) return;
     fehler.textContent = '';
     try {
-      const daten = zusammenstellen(version, art, dateien, pruefung.werte());
+      const daten = zusammenstellen(bezug.version, art, dateien, pruefung.werte());
       formular.inert = true;
       meldung.textContent = 'Aufnahme wird gesichert …';
       await schreiben('/zusatzfotos', 'POST', daten);
       dialog.close();
     } catch (error) {
+      if (error instanceof RequestError && error.status === 409) return abgleichen(error);
       formular.inert = false;
       meldung.textContent = '';
       fehler.textContent = antwortfehler(error);
@@ -377,8 +455,7 @@ export function renderStueckfotos(root: HTMLElement, coin: Coin, option: Optione
       if (!aufz.open || liste.hasChildNodes()) return;
       liste.textContent = 'Aufnahmen laden …';
       try {
-        const c = coin.aufnahmen.length ? coin : (await api(basis, (v): v is { muenze: Coin } =>
-          record(v) && isCoin(v.muenze) && v.muenze.id === id)).muenze;
+        const c = coin.aufnahmen.length ? coin : await stueck(id);
         if (c.version !== version) throw new Error('Münze wurde geändert. Bitte neu laden.');
         liste.replaceChildren(...c.aufnahmen.map(a => {
           const ausschnitt = (seite: Side) => a[seite] && option.crop?.({ ...c, ...a }, seite);
