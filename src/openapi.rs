@@ -248,6 +248,22 @@ fn paths() -> Value {
     );
     add(
         Method::GET,
+        "/start",
+        "startseite",
+        "Erste Treffer in Standardreihenfolge ohne Bilddaten lesen",
+        Empty,
+        data("Startseite"),
+    );
+    add(
+        Method::GET,
+        "/startbilder",
+        "startbilder",
+        "Kleine JPEG-Ausschnitte der ersten vier Treffer mit den zugehörigen Versionen lesen",
+        Empty,
+        data("Startbilder"),
+    );
+    add(
+        Method::GET,
         "/katalog",
         "katalogIndex",
         "Bestandsindex ohne historische Bildzuordnungen lesen",
@@ -902,6 +918,18 @@ fn coin_schemas(s: &mut Value) {
             "fotos":index("Foto"),"muenzen":array(schema(entry))
         }));
     }
+    s["Startseite"] = s["Katalog"].clone();
+    s["Startseite"]["properties"]["gesamt"] = count();
+    s["Startseite"]["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("gesamt"));
+    s["Startseite"]["properties"]["muenzen"]["maxItems"] = json!(32);
+    s["Startbilder"] = complete(json!({
+        "versionen":{"type":"object","additionalProperties":version(),"maxProperties":4},
+        "bilder":{"type":"object","maxProperties":8,"propertyNames":schema("Miniaturkennung"),
+            "additionalProperties":{"type":"string","contentEncoding":"base64","contentMediaType":"image/jpeg"}}
+    }));
     s["Einzelansicht"]["properties"]["muenzen"]["minItems"] = json!(1);
     s["Einzelansicht"]["properties"]["muenzen"]["maxItems"] = json!(1);
 }

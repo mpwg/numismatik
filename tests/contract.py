@@ -23,6 +23,7 @@ def verify(api):
             raise AssertionError(f"{path} akzeptiert eine ungültige Eingabe")
 
     for path, key in [
+        ("/start", ""), ("/startbilder", ""),
         ("/sitzung", ""), ("/bestand", ""), ("/katalog", ""),
         ("/muenzen", ""), ("/muenzen/{id}", coin["id"]),
         ("/muenzen/{id}/ansicht", coin["id"]), ("/muenzen/{id}/bewertung", coin["id"]),

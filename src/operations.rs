@@ -330,6 +330,7 @@ async fn first_import_binds_uploads_to_preview_and_rechecks_empty_archive() -> R
         origin: None,
         proxy: None,
         uploads: tokio::sync::Semaphore::new(2).into(),
+        snapshots: Default::default(),
         processing: tokio::sync::Semaphore::new(2).into(),
         reports: tokio::sync::Semaphore::new(2).into(),
     };

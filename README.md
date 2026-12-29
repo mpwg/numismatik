@@ -43,7 +43,7 @@ Der Link **REST-API** im Katalog öffnet `/api/v1/openapi.json`. Die OpenAPI-3.1
 
 | Bedienweg und Seite | API | Mindestrolle | Prüfung |
 | --- | --- | --- | --- |
-| Vergleich, Münzen, Fotos, Blätter und Prüfliste unter `/vergleich`, `/muenzen`, `/fotos`, `/blaetter`, `/pruefliste` | `GET /katalog`, `/bestand`, `/muenzen`, `/export.csv` | Lesen | Navigation, Suche, CSV |
+| Vergleich, Münzen, Fotos, Blätter und Prüfliste unter `/vergleich`, `/muenzen`, `/fotos`, `/blaetter`, `/pruefliste` | `GET /start`, `/startbilder`, `/katalog`, `/bestand`, `/muenzen`, `/export.csv` | Lesen | Navigation, Suche, CSV |
 | Prägeserien `/serien`, Wert und Quellen `/werte`, Händlerangebot im Münzdetail | `GET /serien?q=…`, `/werte`, `/muenzen/{id}/bewertung?kilopreis=…` | Lesen | Auswertung, Werte |
 | Exemplar `/muenzen/M0042`, Aufnahmen und Bildlagen | `GET /muenzen/{id}`, `/muenzen/{id}/ansicht` | Lesen | Direktlink, Containerwechsel |
 | Exemplar bearbeiten, Frage und Begutachtungsauswahl ändern | `PATCH /muenzen/{id}` | Bearbeiten | Korrektur, Versionskonflikt |
@@ -91,9 +91,25 @@ Die Startseite, das Logo und **Sammlung** öffnen die Münzübersicht. Am Deskto
 
 **Neue Aufnahme** ist ab der Rolle Bearbeiten verfügbar. Nur die Rolle Verwalten sieht die Verwaltung. Beim Verlassen einer neuen Aufnahme oder eines Entwurfs warnt das Archiv vor ungespeicherten Änderungen. Wenn du den Wechsel abbrichst, bleiben Eingaben und ausgewählte Fotos erhalten.
 
+## HTTP/3 am HTTPS-Einstieg
+
+Der private Reverse-Proxy übernimmt TLS und HTTP/3 für den Browser. Bei [Caddy](https://caddyserver.com/docs/json/apps/http/servers/protocols/) benötigt HTTP/3 einen erreichbaren UDP-Port für QUIC. TCP für HTTP/2 beibehalten. Nur innerhalb des freigegebenen privaten Netzes bereitstellen. Die Verbindung vom Proxy zum Archiv bleibt intern. Dafür sind weder öffentliche Portfreigaben am Archiv noch Änderungen an den Rollen erforderlich. Mit einem HTTP/3-fähigen curl lässt sich der Zugang ohne Übermittlung von Anmeldedaten prüfen.
+
+```sh
+curl --http3-only --silent --show-error --output /dev/null \
+  --write-out 'HTTP %{http_version} Status %{response_code}\n' \
+  "$PUBLIC_ORIGIN/api/v1/sitzung"
+```
+
+Hinter einem Anmeldeproxy mit der beschriebenen API-Konfiguration ist ohne Sitzung HTTP 3 mit Status 401 zu erwarten.
+
 ## Ladezeiten und Bildgrößen
 
-Der Katalog lädt die Sitzung und den Suchindex gemeinsam. Die Bildhistorie folgt beim Öffnen eines Stücks. Direktlinks laden nur die Angaben für die jeweilige Ansicht. Der vollständige Bestand mit Aufnahmehistorie bleibt unter `/api/v1/bestand` verfügbar. Die Such- und Sortierregeln im Browser und in der API verwenden dieselben TypeScript-Module. Bei der Seitensuche ergänzt der Dienst die Bildhistorie im selben Lesestand nur für die angezeigten Treffer.
+Beim Öffnen des Münzbestands lädt die Seite die Sitzung und bis zu 32 Treffer in der normalen Sortierung. Die ersten Stücke lassen sich sofort öffnen. Der vollständige Suchindex und die Bilder folgen parallel. Erst bei vollständigem Index sind Filter und Sammelaktionen freigegeben. Die Browser-Zeitmarken `start-bereit` und `katalog-bereit` unterscheiden beide Zeitpunkte.
+
+Der Dienst hält die zuletzt berechneten Antworten für `/api/v1/start`, `/api/v1/startbilder`, `/api/v1/katalog` und `/api/v1/bestand` im Arbeitsspeicher. Für jede Ansicht sind höchstens 32 MiB einschließlich komprimierter Fassung vorgesehen. Der Server prüft pro Abruf die Datenbankdatei und die SQLite-Änderungskennung auf derselben lesenden Verbindung. Nach einem Neustart oder einer Änderung wird die Ansicht neu berechnet. Ändert sich der Stand während einer Berechnung, wird das Ergebnis für den nächsten Abruf verworfen. Die ersten vier Stücke können kleine Bilder mit Versionsabgleich aus der Blattvorschau oder den vorberechneten Miniaturen beziehen.
+
+Die Bildhistorie folgt beim Öffnen eines Stücks. Direktlinks laden nur die Angaben für die jeweilige Ansicht. Der vollständige Bestand mit Aufnahmehistorie bleibt unter `/api/v1/bestand` verfügbar. Die Such- und Sortierregeln im Browser und in der API verwenden dieselben TypeScript-Module. Bei der Seitensuche ergänzt der Dienst die Bildhistorie im selben Lesestand nur für die angezeigten Treffer.
 
 Textantworten ab 512 Byte können mit gzip übertragen werden. Nur Programmdateien unter einer vom Inhalt abhängigen URL dürfen im privaten Browsercache bleiben. HTML, Archivdaten und Fotos werden mit `private, no-store` ausgeliefert. Im Netzwerkfenster des Browsers zeigt `Server-Timing` die Zeit bis zur API-Antwort. Upload, Bildverarbeitung und Auswertung sind getrennt begrenzt. Für den Empfang von Uploads gelten drei Minuten und insgesamt 120 MiB.
 

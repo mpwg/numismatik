@@ -102,17 +102,36 @@ export function isCoin(v: unknown): v is Coin {
     Array.isArray(v.aufnahmen) && v.aufnahmen.every(a => record(a) && identifier(a.serie) && capture(a, true));
 }
 
+function catalogResponse(v: unknown, compact: boolean): v is Collection {
+  if (!record(v) || !places(v) || !record(v.fotos) || !Object.values(v.fotos).every(isPhoto) ||
+      !record(v.ausgaben) || !Object.values(v.ausgaben).every(isIssue) || !Array.isArray(v.muenzen))
+    return false;
+  for (const coin of v.muenzen) {
+    // Der kompakte Suchindex liefert die Historie erst beim Öffnen des Stücks.
+    if (compact && record(coin)) coin.aufnahmen = [];
+    if (!isCoin(coin) || !Object.hasOwn(v.ausgaben, coin.typ)) return false;
+  }
+  return true;
+}
+
 export function readCatalog(path: string) {
   const compact = path === '/katalog' || path.startsWith('/bereiche/') || path.startsWith('/aufbewahrung/');
-  return api(path, (v): v is Collection => {
-    if (!record(v) || !places(v) || !record(v.fotos) || !Object.values(v.fotos).every(isPhoto) ||
-        !record(v.ausgaben) || !Object.values(v.ausgaben).every(isIssue) || !Array.isArray(v.muenzen))
-      return false;
-    for (const coin of v.muenzen) {
-      // Der kompakte Suchindex liefert die Historie erst beim Öffnen des Stücks.
-      if (compact && record(coin)) coin.aufnahmen = [];
-      if (!isCoin(coin) || !Object.hasOwn(v.ausgaben, coin.typ)) return false;
-    }
-    return true;
-  });
+  return api(path, (v): v is Collection => catalogResponse(v, compact));
+}
+
+export type StartPage = Collection & { gesamt: number };
+export type StartImages = { bilder: Record<string, string>; versionen: Record<string, number> };
+
+export function readStart(pageSize: number) {
+  return api('/start', (v): v is StartPage =>
+    record(v) && typeof v.gesamt === 'number' && Number.isSafeInteger(v.gesamt) &&
+    catalogResponse(v, true) && v.muenzen.length === Math.min(pageSize, v.gesamt),
+  );
+}
+
+export function readStartImages() {
+  return api('/startbilder', (v): v is StartImages =>
+    record(v) && record(v.bilder) && Object.values(v.bilder).every(identifier) &&
+    record(v.versionen) && Object.values(v.versionen).every(Number.isSafeInteger),
+  );
 }

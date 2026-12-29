@@ -74,6 +74,7 @@ fn fixture() -> (TempDir, Router) {
         origin: Some(ORIGIN.into()),
         processing: Arc::new(Semaphore::new(1)),
         uploads: Arc::new(Semaphore::new(1)),
+        snapshots: Arc::default(),
         reports: Arc::new(Semaphore::new(1)),
     });
     (dir, router)

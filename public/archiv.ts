@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { api, isCoin, isIssue, readCatalog, record, RequestError, session } from './api.js';
+import {
+  api, isCoin, isIssue, readCatalog, readStart, readStartImages, record, RequestError, session,
+  type StartPage, type StartImages,
+} from './api.js';
 import { katalog, type Auswahl } from './katalog.js';
 import { checklisten } from './listen.js';
 import { node, button, span, type Attributes, type Content } from './dom.js';
@@ -56,6 +59,7 @@ interface SheetGroup {
 }
 
 type PrintQueue = Map<Photo, ((img: HTMLImageElement) => void)[]>;
+type FirstImages = Promise<StartImages | null>;
 type Controls = Record<'q' | 'seriesSearch' | 'priced' | 'includePlace', HTMLInputElement> &
   Record<
     'box' | 'area' | 'blatt' | 'typ' | 'rating' | 'status' | 'sort' | 'rarity' | 'page' | 'sheetId',
@@ -94,6 +98,7 @@ const book = new Map<string, Coin>(),
 const sheetGroups: SheetGroup[] = [];
 let collection: Collection;
 let search: ReturnType<typeof suchindex>;
+let firstPage: StartPage | undefined;
 const pageSize = 32;
 const byName = new Intl.Collator('de', { numeric: true }).compare;
 const money = new Intl.NumberFormat('de-AT', { style: 'currency', currency: 'EUR' });
@@ -197,7 +202,7 @@ function image(p: Photo, alt: string, eager: boolean) {
 
 // Die sichtbare Fläche ist der Münzkreis. Das stark vergrößerte, versetzte
 // Blatt dahinter wäre für natives Lazy Loading häufig schon im Sichtbereich.
-function crop(c: Coin, side: Side, large = false) {
+function crop(c: Coin, side: Side, large = false, firstImages?: FirstImages) {
   const p = photoFor(c, side);
   const coords = c[side];
   if (!p || !coords) return span('crop', span('missing', 'Kein Foto'));
@@ -216,9 +221,9 @@ function crop(c: Coin, side: Side, large = false) {
     });
     host.replaceChildren(img);
   };
-  const load = () => {
+  const load = (jpeg?: string) => {
     const key = side === 'vorn' ? c.miniVorn : c.miniHinten;
-    if (large || key !== true) return loadSheet();
+    if (large || (!jpeg && key !== true)) return loadSheet();
     const img = node('img', { alt: c.id + ' · ' + side, decoding: 'async' });
     Object.assign(img.style, {
       inset: '0',
@@ -227,11 +232,18 @@ function crop(c: Coin, side: Side, large = false) {
       transformOrigin: 'center',
       transform: 'rotate(' + a + 'deg)',
     });
-    img.addEventListener('error', loadSheet, { once: true });
-    img.src = '/api/v1/miniaturen/' + encodeURIComponent(c.id) + '-' + side;
+    img.addEventListener('error', jpeg ? () => load() : loadSheet, { once: true });
+    img.src = jpeg ? 'data:image/jpeg;base64,' + jpeg : '/api/v1/miniaturen/' + encodeURIComponent(c.id) + '-' + side;
     host.replaceChildren(img);
   };
-  if (large || typeof IntersectionObserver === 'undefined') load();
+  if (firstImages) {
+    const version = c.version;
+    void firstImages.then(data => {
+      if (!host.isConnected) return;
+      const current = data?.versionen[c.id] === version && c.version === version;
+      load(current ? data.bilder[c.id + '-' + side] : undefined);
+    });
+  } else if (large || typeof IntersectionObserver === 'undefined') load();
   else {
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
@@ -347,6 +359,7 @@ function picker(c: Coin) {
     node('input', {
       type: 'checkbox',
       checked: c.ausgewaehlt,
+      disabled: !!firstPage,
       'data-pick': c.id,
       'aria-label': c.id + ' zur Begutachtung',
     }),
@@ -354,12 +367,12 @@ function picker(c: Coin) {
   );
 }
 
-function pictureButton(c: Coin, cls = 'pair') {
+function pictureButton(c: Coin, cls = 'pair', firstImages?: FirstImages) {
   return coinLink(
     c,
     cls,
     { 'aria-label': 'Fotos und Details für ' + c.id },
-    imageSides.map((s) => crop(c, s)),
+    imageSides.map((s) => crop(c, s, false, firstImages)),
   );
 }
 
@@ -368,12 +381,12 @@ function valueHint(c: Coin) {
   return hint ? span('hint', hint) : null;
 }
 
-function row(c: Coin) {
+function row(c: Coin, firstImages?: FirstImages) {
   return node(
     'article',
     { class: 'line' },
     picker(c),
-    pictureButton(c),
+    pictureButton(c, 'pair', firstImages),
     node(
       'div',
       { class: 'entry' },
@@ -478,7 +491,7 @@ function updateHeader() {
 function highlight(target: View) {
   if (target !== highlighted?.view) {
     highlighted = { view: target, label: mountNavigation(role, paths[target]) };
-    reviewCount(selected().length);
+    if (!firstPage) reviewCount(selected().length);
   }
   return highlighted.label;
 }
@@ -516,32 +529,31 @@ function fillPages() {
   $('pageNext').disabled = page + 1 >= n;
 }
 
-function renderPage() {
+function comparisonRows(slice: Coin[], images?: FirstImages) {
+  const titles = [
+    'Wahl',
+    'Beide Seiten',
+    'Münze und Fundort',
+    view === 'check' ? 'Offene Prüfung' : 'Fotoeindruck und Besonderheiten',
+    'Sammlerwert',
+  ];
+  $('comparison').replaceChildren(
+    node('div', { class: 'line labels' }, titles.map((t) => span('', t))),
+    ...slice.map((c, i) => row(c, i < 4 ? images : undefined)),
+  );
+}
+
+function renderPage(previous?: readonly Coin[]) {
   fillPages();
   const slice = results.slice(page * pageSize, (page + 1) * pageSize);
   if (view === 'expert') {
     renderList(slice);
   } else {
-    $('comparison').replaceChildren();
     $('grid').replaceChildren();
+    if (view === 'all' || !slice.length) $('comparison').replaceChildren();
+    else if (previous?.length !== slice.length || !slice.every((c, i) => c === previous[i]))
+      comparisonRows(slice);
     if (view === 'all') $('grid').append(...slice.map(card));
-    else if (slice.length) {
-      const titles = [
-        'Wahl',
-        'Beide Seiten',
-        'Münze und Fundort',
-        view === 'check' ? 'Offene Prüfung' : 'Fotoeindruck und Besonderheiten',
-        'Sammlerwert',
-      ];
-      $('comparison').append(
-        node(
-          'div',
-          { class: 'line labels' },
-          titles.map((t) => span('', t)),
-        ),
-        ...slice.map(row),
-      );
-    }
     $('empty').hidden = !!results.length || !!possible.length;
     $('locations').disabled = $('addMatches').disabled = !results.length && !possible.length;
     $('export').disabled = !results.length;
@@ -557,7 +569,7 @@ function renderPage() {
   refreshPicks();
 }
 
-function filter(reset = true) {
+function filter(reset = true, previous?: readonly Coin[]) {
   if (reset) page = 0;
   if (view === 'expert') results = selected().sort(seat);
   else if (!$('catalog').hidden) {
@@ -589,7 +601,7 @@ function filter(reset = true) {
       $('breakdown').append(review);
     }
   } else return;
-  renderPage();
+  renderPage(previous);
 }
 
 function parameters(): Record<string, string> {
@@ -733,6 +745,7 @@ function missing(message: string) {
 }
 
 async function route(target: NonNullable<ReturnType<typeof destination>>) {
+  if (firstPage) return;
   if (view === 'lists') lists.schliessen();
   view = target.view;
   const { params } = target;
@@ -1154,7 +1167,7 @@ function details(c: Coin) {
         'div',
         { class: 'actions' },
         picker(c),
-        button('link', { id: 'addCoin' }, 'Zur Liste hinzufügen'),
+        button('link', { id: 'addCoin', disabled: !!firstPage }, 'Zur Liste hinzufügen'),
         button('solid', { id: 'edit' }, 'Bearbeiten'),
       ),
     single ? button('link', { id: 'compareCoin' }, 'Im gesamten Bestand vergleichen') : finder.details(c),
@@ -1235,6 +1248,15 @@ async function withCatalog(c: Coin, action: (coin: Coin) => void) {
   }
 }
 
+function detailPager(c: Coin, items?: Coin[]) {
+  detailItems = items ?? (history.state?.from && results.includes(c) ? results : [c]);
+  const i = detailItems.indexOf(c);
+  $('counter').parentElement!.hidden = detailItems.length < 2;
+  text('counter', i + 1 + ' von ' + detailItems.length);
+  $('prev').disabled = i <= 0;
+  $('next').disabled = i < 0 || i === detailItems.length - 1;
+}
+
 function show(id: string, side: Side = 'vorn', items?: Coin[]) {
   const c = book.get(id);
   if (!c) return;
@@ -1245,14 +1267,9 @@ function show(id: string, side: Side = 'vorn', items?: Coin[]) {
   $('back').href = returnTo || '/muenzen';
   text('back', returnTo ? 'Zurück' : 'Zum Bestand');
   editing = false;
-  detailItems = items ?? (history.state?.from && results.includes(c) ? results : [c]);
-  const i = detailItems.indexOf(c);
+  detailPager(c, items);
   $('detailError').hidden = true;
   text('did', c.id);
-  $('counter').parentElement!.hidden = detailItems.length < 2;
-  text('counter', i + 1 + ' von ' + detailItems.length);
-  $('prev').disabled = i <= 0;
-  $('next').disabled = i < 0 || i === detailItems.length - 1;
   const figures = imageSides.map((s) => {
     const photo = photoFor(c, s);
     const caption = 'Aufnahme ' + s;
@@ -1688,6 +1705,7 @@ function events() {
   });
   for (const id of [...fieldIds, 'priced']) {
     $(id).oninput = () => {
+      if (firstPage) return pendingSearch();
       if (id === 'box') {
         fillSheets();
         updateHeader();
@@ -1773,18 +1791,78 @@ function events() {
   });
 }
 
+function pendingSearch() {
+  const query = !!$('q').value.trim();
+  $('comparison').hidden = query;
+  text('hits', query ? 'Die Suche startet, sobald der Katalog geladen ist …' : 'Suche wird vorbereitet …');
+}
+
+// Die erste Seite ist eine geordnete Auswahl, kein vollständiger Suchbestand.
+// Nur einzelne Stücke öffnen, bis alle Treffer für Filter und Sammelaktionen feststehen.
+function showStart(data: StartPage) {
+  pageTitle = document.title = highlight('coins') + ' · Münzarchiv';
+  text('albumName', 'Bestandsübersicht');
+  text('heading', 'Münzbestand');
+  text('meta', count(data.gesamt));
+  $('hero').hidden = $('catalog').hidden = false;
+  $('intro').hidden = $('checktext').hidden = true;
+  const controls = $('catalog').querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>(
+    'button, select, input:not(#q)',
+  );
+  controls.forEach(control => { control.disabled = true; });
+  pendingSearch();
+  if (data.muenzen.length) comparisonRows(data.muenzen, readStartImages().catch(() => null));
+  $('loading').hidden = true;
+  performance.mark('start-bereit');
+
+  async function complete() {
+    const full = await readCollection('/katalog');
+    firstPage = undefined;
+    single = false;
+    applyCollection(full, false);
+    controls.forEach(control => { control.disabled = false; });
+    $('comparison').hidden = false;
+    $('welcome').hidden = !!book.size;
+    filter(false, data.muenzen);
+    updateHeader();
+    if ($('q').value && !$('detail').open) updateUrl(true);
+    if ($('detail').open && current) {
+      if (book.get(current.id) !== current) {
+        show(current.id);
+        report(new Error(conflict));
+      } else {
+        // Dialog und Fokus erhalten, nur die bisher fehlenden Vergleiche ergänzen.
+        detailPager(current);
+        if (canEdit) $('addCoin').removeAttribute('disabled');
+        const compare = $('compareCoin');
+        const focused = document.activeElement === compare;
+        const details = finder.details(current);
+        compare.replaceWith(details);
+        if (focused) details.querySelector('summary')?.focus({ preventScroll: true });
+      }
+    }
+    performance.mark('katalog-bereit');
+  }
+  return complete();
+}
+
 async function initialize() {
   $('reload').onclick = () => location.reload();
   for (const value of priorities) $('rating').add(new Option(value, value));
   const target = destination(new URL(location.href));
   const source = target?.view === 'coins' && target.id ? sourceView() : null;
   const direct = target?.view === 'coins' && !source ? target.id : '';
+  const start = target?.view === 'coins' && !target.id && !location.search;
   // Auch nach einem Neuladen im Dialog braucht das Blatt alle bisherigen Bildlagen.
   const sheets = target?.view === 'pages' || source?.view === 'pages';
   const [{ rolle }, data] = await Promise.all([
     session(),
-    readCollection(direct ? coinPath(direct) + '/ansicht' : sheets ? '/bestand' : '/katalog'),
+    start
+      ? readStart(pageSize).catch(() => readCollection('/katalog'))
+      : readCollection(direct ? coinPath(direct) + '/ansicht' : sheets ? '/bestand' : '/katalog'),
   ]);
+  if (start && 'gesamt' in data && typeof data.gesamt === 'number')
+    firstPage = { ...data, gesamt: data.gesamt };
   role = rolle;
   canEdit = rolle === 'bearbeiten' || rolle === 'verwalten';
   highlight(destination(new URL(location.href))?.view ?? 'coins');
@@ -1794,15 +1872,24 @@ async function initialize() {
   if (!canEdit) {
     text('privacy', 'PDF und CSV enthalten keine Wertfelder. Prüfe eigene Texte auf private Angaben.');
   }
-  single = !!direct;
+  single = !!direct || !!firstPage;
   applyCollection(data, false);
-  refreshPicks();
   events();
+  if (firstPage) {
+    catalogLoad = showStart(firstPage);
+    await catalogLoad;
+    catalogLoad = undefined;
+    return;
+  }
+  refreshPicks();
   if (direct) {
     if (location.search || location.hash) history.replaceState(history.state, '', coinPath(direct));
     if (book.has(direct)) show(direct);
     else missing('Münze nicht gefunden');
-  } else await restore();
+  } else {
+    await restore();
+    performance.mark('katalog-bereit');
+  }
   $('loading').hidden = true;
 }
 
@@ -1855,10 +1942,15 @@ function applyCollection(data: Collection, refresh: boolean) {
   }
   for (const coin of data.muenzen) {
     const older = book.get(coin.id);
+    if (older?.version === coin.version) {
+      older.miniVorn = coin.miniVorn;
+      older.miniHinten = coin.miniHinten;
+    }
     book.set(coin.id, older && (saves.has(coin.id) || older.version >= coin.version) ? older : coin);
   }
   collection = { ...data, muenzen: getAll() };
   search = suchindex(collection);
+  if (firstPage) return;
   $('box').length = $('typ').length = 1;
   $('box').add(new Option('Lose', 'lose'));
   for (const key of albums.keys()) $('box').add(new Option(albumText(key), ortFilter(key)));

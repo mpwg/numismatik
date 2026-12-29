@@ -67,6 +67,52 @@ fn validate(filters: &Filters) -> Result<()> {
     }
     Ok(())
 }
+// Die Reihenfolge stammt aus der gleichen Auswertung wie die reguläre API.
+// Nur die ersten 32 Treffer, ihre Typen und die nötigen Fotoangaben senden.
+pub(super) fn start(db: &rusqlite::Connection) -> Result<Value> {
+    let mut data = store::report_data(db, false)?;
+    let result: Value = serde_json::from_str(&evaluate(
+        json!({"daten":data,"filter":{},"format":"liste"}).to_string(),
+    )?)?;
+    data["gesamt"] = result["gesamt"].clone();
+    data["muenzen"] = result["sicher"].clone();
+    let mut kinds = std::collections::HashSet::new();
+    let mut ids = std::collections::HashSet::new();
+    for coin in data["muenzen"]
+        .as_array()
+        .ok_or_else(|| Error::bad("Trefferliste fehlt."))?
+    {
+        if let Some(kind) = coin["typ"].as_str() {
+            kinds.insert(kind.to_owned());
+        }
+        for field in ["fotoVorn", "fotoHinten"] {
+            if let Some(id) = coin[field].as_str() {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    if let Some(types) = data["ausgaben"].as_object_mut() {
+        types.retain(|kind, _| kinds.contains(kind));
+    }
+    let mut photos = store::photo_rows(db, None, true)?;
+    photos.retain(|p| p["id"].as_str().is_some_and(|id| ids.contains(id)));
+    data["fotos"] = store::by_id(photos)?;
+    Ok(data)
+}
+
+pub(super) fn pictures(db: &rusqlite::Connection, data: &Value) -> Result<Value> {
+    let coins = data["muenzen"]
+        .as_array()
+        .ok_or_else(|| Error::bad("Trefferliste fehlt."))?;
+    let mut versions = json!({});
+    for coin in coins.iter().take(4) {
+        if let Some(id) = coin["id"].as_str() {
+            versions[id] = coin["version"].clone();
+        }
+    }
+    Ok(json!({"versionen":versions,"bilder":crate::thumbnails::initial(db,coins,&data["fotos"])}))
+}
+
 async fn report(
     a: App,
     mode: &'static str,

@@ -297,7 +297,11 @@ const PHOTO_SELECT: &str = "SELECT json_object(
             'url','/api/v1/fotos/' || p.id, 'vorschau','/api/v1/vorschau/' || p.id)
          FROM pictures p LEFT JOIN batches b ON b.id=p.batch";
 
-fn photo_rows(db: &Connection, uid: Option<&str>, finished_only: bool) -> Result<Vec<Value>> {
+pub(crate) fn photo_rows(
+    db: &Connection,
+    uid: Option<&str>,
+    finished_only: bool,
+) -> Result<Vec<Value>> {
     json_rows(
         db,
         &format!("{PHOTO_SELECT}

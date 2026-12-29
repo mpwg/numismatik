@@ -7,13 +7,15 @@ mod openapi;
 mod operations;
 #[path = "reports.rs"]
 mod reports;
+#[path = "snapshots.rs"]
+mod snapshots;
 use crate::{Error, Result, check, cli, connect, listen, photo, store};
 use access::Role;
 use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Request, State},
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
@@ -43,6 +45,7 @@ pub(crate) struct App {
     pub processing: Arc<Semaphore>,
     pub uploads: Arc<Semaphore>,
     pub reports: Arc<Semaphore>,
+    pub snapshots: Arc<snapshots::Snapshots>,
 }
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -172,13 +175,42 @@ async fn receive<T>(input: impl Future<Output = Result<T>>) -> Result<T> {
 }
 
 impl App {
+    // Die erste Seite nach dem Dienststart und nach einer Schreibserie
+    // vorbereiten. Andere Prozesse dürfen jederzeit in dieselbe DB schreiben,
+    // deshalb prüft der Cache jede Anfrage gegen den SQLite-Stand.
+    fn prepare_views(&self) {
+        let state = self.clone();
+        tokio::spawn(async move {
+            let Ok(permit) = state.reports.clone().try_acquire_owned() else {
+                return;
+            };
+            let warm = state.clone();
+            let ready = blocking(move || {
+                let _permit = permit;
+                warm.snapshots.start(&warm.db)?;
+                warm.snapshots.get(&warm.db, false)?;
+                Ok(())
+            })
+            .await;
+            if ready.is_ok()
+                && let Ok(permit) = state.processing.clone().try_acquire_owned()
+            {
+                let _ = blocking(move || {
+                    let _permit = permit;
+                    state.snapshots.pictures(&state.db)
+                })
+                .await;
+            }
+        });
+    }
+
     async fn transaction<T: Send + 'static>(
         &self,
         write: bool,
         op: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let path = self.db.clone();
-        blocking(move || {
+        let reply = blocking(move || {
             let mut db = connect(&path)?;
             let behavior = if write {
                 TransactionBehavior::Immediate
@@ -190,7 +222,11 @@ impl App {
             tx.commit()?;
             Ok(result)
         })
-        .await
+        .await?;
+        if write {
+            self.prepare_views();
+        }
+        Ok(reply)
     }
 }
 
@@ -201,11 +237,52 @@ async fn health(State(app): State<App>) -> Result<Json<Value>> {
     })
     .await
 }
-async fn catalog(State(app): State<App>) -> Result<Json<Value>> {
-    app.transaction(false, store::collection).await.map(Json)
+enum View {
+    Full,
+    Catalog,
+    Start,
+    Pictures,
 }
-async fn index(State(app): State<App>) -> Result<Json<Value>> {
-    app.transaction(false, store::catalog_index).await.map(Json)
+
+async fn snapshot(app: App, headers: HeaderMap, view: View) -> Result<Response> {
+    let data = blocking(move || match view {
+        View::Full => app.snapshots.get(&app.db, true),
+        View::Catalog => app.snapshots.get(&app.db, false),
+        View::Start => app.snapshots.start(&app.db),
+        View::Pictures => app.snapshots.pictures(&app.db),
+    })
+    .await?;
+    // Browser bieten gzip meist ohne Gewichtung an. Andere Formen verhandelt
+    // wie bei den übrigen Routen die äußere Kompressionsschicht.
+    let gzip = data.raw.len() >= 512
+        && headers
+            .get_all(header::ACCEPT_ENCODING)
+            .iter()
+            .filter_map(|h| h.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .any(|coding| coding.trim().eq_ignore_ascii_case("gzip"));
+    let mut response = (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::VARY, "Accept-Encoding"),
+        ],
+        if gzip { data.gzip } else { data.raw },
+    )
+        .into_response();
+    if gzip {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    Ok(response)
+}
+
+async fn catalog(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
+    snapshot(app, headers, View::Full).await
+}
+
+async fn index(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
+    snapshot(app, headers, View::Catalog).await
 }
 
 async fn scoped(app: App, id: String, scope: store::Scope) -> Result<Json<Value>> {
@@ -563,9 +640,22 @@ fn page(template: &str) -> axum::routing::MethodRouter<App> {
             html = html.replace(&quoted, &format!("\"{}\"", asset_path(path, content)));
         }
     }
+    let start = Bytes::from(html.replace(
+        "<title>",
+        concat!(
+            r#"<link rel="preload" as="fetch" href="/api/v1/start" crossorigin>"#,
+            r#"<link rel="preload" as="fetch" href="/api/v1/sitzung" crossorigin>"#,
+            "<title>"
+        ),
+    ));
     let html = Bytes::from(html);
-    get(move || {
-        let body = html.clone();
+    get(move |uri: axum::http::Uri| {
+        let body =
+            if matches!(uri.path(), "/" | "/muenzen" | "/index.html") && uri.query().is_none() {
+                start.clone()
+            } else {
+                html.clone()
+            };
         async move { axum::response::Html(body) }
     })
 }
@@ -673,6 +763,14 @@ pub(crate) fn router(state: App) -> Router {
         .route("/api/v1/sitzung", get(session))
         .route("/api/v1/bestand", get(catalog))
         .route("/api/v1/katalog", get(index))
+        .route(
+            "/api/v1/start",
+            get(|State(a), h: HeaderMap| snapshot(a, h, View::Start)),
+        )
+        .route(
+            "/api/v1/startbilder",
+            get(|State(a), h: HeaderMap| snapshot(a, h, View::Pictures)),
+        )
         .route("/api/v1/miniaturen/{id}", get(thumbnail))
         .route("/api/v1/muenzen/{id}/ansicht", get(coin_view))
         .route(
@@ -801,14 +899,17 @@ pub async fn serve(db: PathBuf) -> Result<()> {
             }),
         "HTTPS-Ursprung und Proxy-IP gemeinsam konfigurieren.",
     )?;
-    let app = router(App {
+    let state = App {
         db,
         proxy,
         origin,
         processing: Arc::new(Semaphore::new(1)),
         uploads: Arc::new(Semaphore::new(1)),
+        snapshots: Arc::default(),
         reports: Arc::new(Semaphore::new(1)),
-    });
+    };
+    state.prepare_views();
+    let app = router(state);
     let addr = env::var("LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(
