@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Ein Längenpräfix (u32, Netzwerkreihenfolge), JSON und die Bilddaten in Reihenfolge.
-use crate::{Error, Result, check, connect, orte, photo, store};
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use crate::{Error, Result, check, db, orte, photo, store};
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -55,15 +55,10 @@ pub fn import(mut input: impl Read, path: &Path) -> Result<Value> {
     if input.read(&mut [0])? != 0 {
         return Err(Error::bad("Zusätzliche Daten."));
     }
-    let mut db = connect(path)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let result = if let Some(plan) = order {
-        reorder(&tx, plan, &pictures)?
-    } else {
-        json!({"serie":store::new_batch(&tx, &serie, &pictures)?})
-    };
-    tx.commit()?;
-    Ok(result)
+    db::write(path, |tx| match order {
+        Some(plan) => reorder(tx, plan, &pictures),
+        None => Ok(json!({"serie":store::new_batch(tx, &serie, &pictures)?})),
+    })
 }
 pub fn receive(path: &Path) -> Result<()> {
     let result = import(io::stdin().lock(), path)?;
@@ -360,52 +355,56 @@ pub(crate) fn reorder(
         }
         result["sicherung"] = json!(crate::draft::backup(db)?);
     }
-    db.execute_batch("SAVEPOINT tausch")?;
-    store::add_types(db, &Value::Object(plan.ausgaben))?;
-    let created = with_images && series.is_none();
-    if created {
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        db.execute("INSERT INTO batches(id,box,sheet,area,mode,notes,finished) VALUES(?,?,?,?,'wenden','Nahaufnahmen',CURRENT_TIMESTAMP)",
+    let preview = approval.is_none();
+    let apply = |db: &rusqlite::Connection| -> Result<Value> {
+        store::add_types(db, &Value::Object(plan.ausgaben))?;
+        let created = with_images && series.is_none();
+        if created {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            db.execute("INSERT INTO batches(id,box,sheet,area,mode,notes,finished) VALUES(?,?,?,?,'wenden','Nahaufnahmen',CURRENT_TIMESTAMP)",
             params![id,album,batch["blatt"].as_i64(),batch["bereich"].as_str()])?;
-        series = Some(id);
-    }
-    for (i, (side, pic)) in photos.iter().enumerate() {
-        let side = if created && i < 2 {
-            side.as_str()
-        } else {
-            "detail"
-        };
-        store::save_pic(db, Some(album), series.as_deref(), side, pic)?;
-    }
-    if with_images && approval.is_some() {
-        result["serie"] = json!(series);
-    }
-    // Negative Fächer sind ausschließlich innerhalb dieser Transaktion sichtbar.
-    for change in &writes {
-        db.execute("UPDATE coins SET pocket=-pocket WHERE num=?", [change.num])?;
-    }
-    for (p, change) in plan.plaetze.iter().zip(writes) {
-        db.execute(
-            "INSERT INTO changes(num,version,previous) VALUES(?,?,?)",
-            params![change.num, p.version, change.previous.to_string()],
-        )?;
-        if with_images {
-            db.execute("INSERT INTO captures(num,batch,front,back,front_region,back_region,row_no,pocket,position)
+            series = Some(id);
+        }
+        for (i, (side, pic)) in photos.iter().enumerate() {
+            let side = if created && i < 2 {
+                side.as_str()
+            } else {
+                "detail"
+            };
+            store::save_pic(db, Some(album), series.as_deref(), side, pic)?;
+        }
+        if with_images && approval.is_some() {
+            result["serie"] = json!(series);
+        }
+        // Negative Fächer sind ausschließlich innerhalb dieser Transaktion sichtbar.
+        for change in &writes {
+            db.execute("UPDATE coins SET pocket=-pocket WHERE num=?", [change.num])?;
+        }
+        for (p, change) in plan.plaetze.iter().zip(writes) {
+            db.execute(
+                "INSERT INTO changes(num,version,previous) VALUES(?,?,?)",
+                params![change.num, p.version, change.previous.to_string()],
+            )?;
+            if with_images {
+                db.execute("INSERT INTO captures(num,batch,front,back,front_region,back_region,row_no,pocket,position)
                 VALUES(?,?,?,?,?,?,?,?,'einzeln')",params![change.num,series,change.front,change.back,
                 change.details["vorn"].to_string(),change.details["hinten"].to_string(),plan.reihe,p.fach])?;
-        }
-        db.execute("UPDATE coins SET pocket=?,type_id=?,front=?,back=?,details=?,version=version+1 WHERE num=?",
+            }
+            db.execute("UPDATE coins SET pocket=?,type_id=?,front=?,back=?,details=?,version=version+1 WHERE num=?",
             params![p.fach,change.typ,change.front,change.back,change.details.to_string(),change.num])?;
-    }
-    db.execute(
-        "UPDATE containers SET updated=date('now') WHERE id=?",
-        [album],
-    )?;
-    if let Some(approval) = approval {
-        approval.save(db, &result)?;
+        }
+        db.execute(
+            "UPDATE containers SET updated=date('now') WHERE id=?",
+            [album],
+        )?;
+        if let Some(approval) = approval {
+            approval.save(db, &result)?;
+        }
+        Ok(result)
+    };
+    if preview {
+        db::simulate(db, apply)
     } else {
-        db.execute_batch("ROLLBACK TO tausch")?;
+        apply(db)
     }
-    db.execute_batch("RELEASE tausch")?;
-    Ok(result)
 }

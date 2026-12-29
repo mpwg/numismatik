@@ -15,7 +15,9 @@ mod thumbnails;
 mod web;
 mod zusatzfotos;
 
-use db::{SCHEMA_VERSION, connect, init, open_existing, read_current, schema_version, upgrade};
+#[cfg(test)]
+use db::connect;
+use db::{SCHEMA_VERSION, init, open_existing, read_current, schema_version, upgrade};
 use std::{
     env, fmt, fs, io,
     path::{Path, PathBuf},

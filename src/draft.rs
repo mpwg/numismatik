@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Sämtliche Schreibaufrufe laufen in einer IMMEDIATE-Transaktion.
-use crate::{Error, Result, check, cli, connect, orte, store};
+use crate::{Error, Result, check, cli, db, orte, store};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -73,7 +73,7 @@ fn backup_file(db: &Connection, migration: bool) -> Result<String> {
         "sicherung"
     };
     let name = format!("{prefix}-{}.sqlite3", Uuid::new_v4().simple());
-    cli::backup(&connect(path)?, &path.with_file_name(&name))?;
+    cli::backup(&db::inspect(path)?, &path.with_file_name(&name))?;
     if !migration {
         crate::retention::register(path, &name)?;
     }

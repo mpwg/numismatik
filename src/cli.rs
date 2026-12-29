@@ -491,23 +491,17 @@ pub fn run(db: &mut Connection, args: &[String]) -> Result<()> {
                 serde_json::from_slice(&fs::read(external(Path::new(file))?)?)?
             };
             let uid = field(&data, "serie")?;
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let op = match action {
                 "save" => "speichern",
                 "preview" => "pruefen",
                 _ => "uebernehmen",
             };
-            let result = crate::draft::run(&tx, uid, op, &data)?;
-            tx.commit()?;
-            result
+            crate::db::write_on(db, |tx| crate::draft::run(tx, uid, op, &data))?
         }
         "migrate" => {
             require_empty(db)?;
             let prepared = prepare_local(Path::new(file))?;
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let result = migrate(&tx, prepared)?;
-            tx.commit()?;
-            result
+            crate::db::write_on(db, |tx| migrate(tx, prepared))?
         }
         _ => {
             let tx = db.transaction()?;

@@ -14,12 +14,20 @@ pub(crate) fn inspect(path: &Path) -> Result<Connection> {
 
 /// Eine konsistente Sicht für alle Abfragen desselben Auftrags.
 pub(crate) fn read<T>(path: &Path, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-    run(inspect(path)?, TransactionBehavior::Deferred, op)
+    run(&mut inspect(path)?, TransactionBehavior::Deferred, op)
 }
 
 /// Die Schreibsperre gilt bereits beim Versionsabgleich und bei der Sicherung.
 pub(crate) fn write<T>(path: &Path, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-    run(connect(path)?, TransactionBehavior::Immediate, op)
+    write_on(&mut connect(path)?, op)
+}
+
+/// Die CLI behält die beim Start geprüfte Verbindung auch nach dem Einlesen der Eingabe.
+pub(crate) fn write_on<T>(
+    db: &mut Connection,
+    op: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    run(db, TransactionBehavior::Immediate, op)
 }
 
 /// Eine Vorschau führt die tatsächlichen Schreibschritte aus. Der äußere
@@ -33,7 +41,7 @@ pub(crate) fn simulate<T>(db: &Connection, op: impl FnOnce(&Connection) -> Resul
 }
 
 fn run<T>(
-    mut db: Connection,
+    db: &mut Connection,
     behavior: TransactionBehavior,
     op: impl FnOnce(&Connection) -> Result<T>,
 ) -> Result<T> {
