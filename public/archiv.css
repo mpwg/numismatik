@@ -374,8 +374,8 @@ dialog::backdrop {
   gap: 12px;
 }
 .icon {
-  width: 35px;
-  height: 35px;
+  min-width: 44px;
+  min-height: 44px;
   display: grid;
   place-items: center;
   border: 1px solid var(--line);
@@ -1105,7 +1105,7 @@ dialog,
 }
 #editor {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
   gap: 12px;
 }
 #editor :is(.wide, h2) {
@@ -1122,14 +1122,15 @@ dialog,
   grid-template-rows: auto 1fr;
   gap: 4px;
   color: var(--soft);
-  font-size: 13px;
+  font-size: .88rem;
 }
 #editor :is(input, textarea, select) {
   width: 100%;
   color: var(--ink);
   background: var(--paper);
   font: inherit;
-  font-size: 15px;
+  font-size: 1rem;
+  min-height: 44px;
   padding-inline: 8px;
 }
 #editor textarea {
@@ -1285,9 +1286,22 @@ textarea:focus-visible {
 #filters {
   display: none;
 }
-#editor {
-  scroll-margin-top: 74px;
+#detail { scroll-padding-top: 5rem; }
+#detail :is(.actions button, .detail-ort a, #back, .detailbar button, .picker) {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 44px;
 }
+#detail .detailbar { flex-wrap: wrap; }
+#detail #close { margin-left: auto; }
+#detail .detailbar > div:first-child {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .55rem;
+}
+#editor { scroll-margin-top: .5rem; }
 .evidence .photos {
   width: 100%;
 }
@@ -1307,9 +1321,7 @@ textarea:focus-visible {
   .tools:has(#filters[aria-expanded='true']) .search {
     flex-basis: 70%;
   }
-  #editor {
-    scroll-margin-top: 70px;
-  }
+  #detail { scroll-padding-top: 7rem; }
 }
 @media (max-width: 590px) {
   .hero {
@@ -1760,6 +1772,13 @@ textarea:focus-visible {
     gap: 6px;
   }
 }
+@media (width < 30rem) {
+  #detail .detailbar .pager {
+    order: 1;
+    flex-basis: 100%;
+    justify-content: center;
+  }
+}
 /* Übersicht und Wege durch die Sammlung */
 .collection-view {
   padding-block: clamp(1.4rem, 3.65vw, 3.65rem) 2rem;
@@ -1900,6 +1919,7 @@ textarea:focus-visible {
   .home-counts strong { font-size: 1.42rem; }
 }
 @container home (width < 17rem) {
+  .home h1 { font-size: 1.6rem; }
   .home-counts, .home-recent { grid-template-columns: minmax(0, 1fr); }
   .home-counts a + a { border: 0; padding-left: 0; }
   .home-search > .mx-icon { display: none; }
