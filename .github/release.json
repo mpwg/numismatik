@@ -1,9 +1,10 @@
 {
-  "version": "0.7.0",
-  "revision": "b5b9e812b604401c2517abb2c6bc1640bea96028",
+  "version": "0.8.0",
+  "revision": "89a86be88c9b850e821b16f4d83e886323e073d0",
   "notes": [
-    "Unter Aufbewahrung kannst du ein Detailfoto einer erfassten Serie als Einband des zugehörigen Behälters auswählen. Die Auswahl lässt sich wechseln oder entfernen. Die Fotos bleiben in ihrer Serie erhalten.",
-    "Auch über die REST-API und das MCP-Werkzeug `einband_setzen` lässt sich der Einband ändern. Die Anwendung prüft die Behälterversion und die Zuordnung des Bildes.",
-    "Beim ersten Start sichert die Anwendung die bisherige Datenbank und übernimmt vorhandene Einbände in Schema 7. Plane dafür Platz für eine vollständige Datenbankkopie ein."
+    "Der Münzbestand zeigt die ersten 32 Treffer als bedienbare Links. Bilder und die vollständige Suche laden im Hintergrund. Einzelne Stücke lassen sich ohne Abruf des gesamten Bestands öffnen.",
+    "Beim Umlagern ohne Änderung bleibt das Fach erhalten. Bei paralleler Bearbeitung bleibt der eigene Entwurf zugänglich. Eine ergänzte Serie prüft vor der Übernahme den Fotosatz und die aktuelle Belegung.",
+    "Wiederholte Aufträge für Tausch, Fotoersatz und Erstimport werden erkannt. Für Sicherungen, Bildprüfung, Startschutz und den lesenden MCP-Zugang gibt es neue Betriebsoptionen.",
+    "Beim ersten Start stellt die Anwendung das Archiv auf SQLite-Schema 8 um. Vorher erstellt sie eine geprüfte Vollkopie. Dafür freien Platz in Größe des Archivs einplanen. Vor der Übernahme älterer Entwürfe die Vorschau neu erstellen."
   ]
 }
