@@ -394,6 +394,46 @@ async fn only_compiled_browser_scripts_are_served() {
 }
 
 #[tokio::test]
+async fn start_script_is_allowed_only_by_its_exact_hash_on_the_start_page() {
+    use base64::prelude::*;
+    use sha2::{Digest, Sha256};
+    let (_dir, app) = fixture();
+    for path in ["/", "/muenzen?q=Test"] {
+        let response = send(
+            &app,
+            request(PROXY, HOST, path),
+            Body::empty(),
+            StatusCode::OK,
+        )
+        .await;
+        let policy = response.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let html = String::from_utf8(bytes(response).await).unwrap();
+        let inline = html
+            .split_once("<script>")
+            .map(|(_, rest)| rest.split_once("</script>").unwrap().0);
+        let scripts = policy
+            .split(';')
+            .map(str::trim)
+            .find(|s| s.starts_with("script-src"));
+        if path == "/" {
+            let hash = BASE64_STANDARD.encode(Sha256::digest(
+                inline.expect("Startskript fehlt").as_bytes(),
+            ));
+            assert_eq!(
+                scripts.unwrap(),
+                format!("script-src 'self' 'sha256-{hash}'")
+            );
+        } else {
+            assert!(inline.is_none() && scripts.is_none());
+            assert!(policy.starts_with("default-src 'self';"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn static_assets_are_versioned_and_only_authentically_cached() {
     use std::io::Read;
     let (_dir, app) = fixture();

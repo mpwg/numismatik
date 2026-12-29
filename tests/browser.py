@@ -349,7 +349,8 @@ def first_page(page, paths):
     expect(picture).to_be_focused()
     expect(page.locator("#export")).to_be_enabled()
     assert page.locator(photo).evaluate("img => window.firstImage === img")
-    assert paths.count(API + "/startbilder") == 1, paths
+    for endpoint in ("/sitzung", "/start", "/startbilder"):
+        assert paths.count(API + endpoint) == 1, (endpoint, paths.count(API + endpoint))
 
     paths.clear()
     page.goto("/index.html")

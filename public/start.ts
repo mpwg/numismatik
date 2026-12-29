@@ -50,7 +50,12 @@ function present(data: StartPage, role: Role) {
 // Ist das Hauptmodul bereits angekommen, kann es direkt selbst rendern.
 const pending = Promise.all([session(), readStart(pageSize).catch(() => null)]);
 window.archivStart = pending;
-void pending.then(([{ rolle }, data]) => {
+void pending.then(async ([{ rolle }, data]) => {
+  if (document.readyState === 'loading') {
+    await new Promise<void>(resolve => {
+      document.addEventListener('readystatechange', () => resolve(), { once: true });
+    });
+  }
   if (window.archivStart === pending && data?.muenzen.length) present(data, rolle);
 }).catch(() => {
   // Das Hauptmodul meldet Fehler über dieselbe Promise ohne neue Anfrage.

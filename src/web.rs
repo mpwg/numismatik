@@ -80,6 +80,8 @@ fn authorised(state: &App, req: &Request, peer: IpAddr) -> bool {
             && get("origin").is_none_or(|o| o == expected)
             && get("sec-fetch-site") != Some("cross-site"))
 }
+const POLICY: &str = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+
 async fn boundary(
     State(state): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -128,6 +130,9 @@ async fn boundary(
             res.headers_mut().insert("server-timing", value);
         }
     }
+    res.headers_mut()
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static(POLICY));
     // Nur ein erfolgreich ausgeliefertes, unveränderliches Programm-Asset
     // trägt selbst eine Cache-Regel. Ablehnungen bleiben immer privat.
     res.headers_mut()
@@ -137,10 +142,6 @@ async fn boundary(
         ("referrer-policy", "no-referrer"),
         ("x-frame-options", "DENY"),
         ("x-content-type-options", "nosniff"),
-        (
-            "content-security-policy",
-            "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
-        ),
     ] {
         res.headers_mut()
             .insert(name, HeaderValue::from_static(value));
@@ -620,10 +621,6 @@ const ASSETS: &[(&str, &[u8])] = &[
         include_bytes!(concat!(env!("OUT_DIR"), "/listen.js")),
     ),
     (
-        "/start.js",
-        include_bytes!(concat!(env!("OUT_DIR"), "/pages/start.js")),
-    ),
-    (
         "/archiv.js",
         include_bytes!(concat!(env!("OUT_DIR"), "/pages/archiv.js")),
     ),
@@ -648,34 +645,38 @@ fn page(template: &str) -> axum::routing::MethodRouter<App> {
             html = html.replace(&quoted, &format!("\"{}\"", asset_path(path, content)));
         }
     }
-    let quick = asset_path(
-        "/start.js",
-        include_bytes!(concat!(env!("OUT_DIR"), "/pages/start.js")),
+    // WebKit verwendet Fetch-Preloads mit no-store nicht zuverlässig wieder.
+    // Das statische Startmodul fordert die Daten schon beim Lesen des Kopfs an.
+    // Ausschließlich dieser unveränderte Build darf als Inline-Skript laufen.
+    use base64::prelude::*;
+    let script = concat!(
+        "(()=>{",
+        include_str!(concat!(env!("OUT_DIR"), "/pages/start.js")),
+        "})();"
     );
-    let entry = format!(
-        r#"<script type="module" fetchpriority="high" src="{quick}"></script>
-    <script type="module" fetchpriority="low" src="#
-    );
+    let hash = BASE64_STANDARD.encode(Sha256::digest(script.as_bytes()));
+    let policy =
+        HeaderValue::try_from(format!("{POLICY}; script-src 'self' 'sha256-{hash}'")).unwrap();
     let start = Bytes::from(
-        html.replace(r#"<script type="module" src="#, &entry)
+        html.replace("<title>", &format!("<script>{script}</script><title>"))
             .replace(
-                "<title>",
-                concat!(
-                    r#"<link rel="preload" as="fetch" href="/api/v1/start" crossorigin>"#,
-                    r#"<link rel="preload" as="fetch" href="/api/v1/sitzung" crossorigin>"#,
-                    "<title>"
-                ),
+                r#"<script type="module" src="#,
+                r#"<script type="module" fetchpriority="low" src="#,
             ),
     );
     let html = Bytes::from(html);
     get(move |uri: axum::http::Uri| {
-        let body =
+        let response =
             if matches!(uri.path(), "/" | "/muenzen" | "/index.html") && uri.query().is_none() {
-                start.clone()
+                (
+                    [(header::CONTENT_SECURITY_POLICY, policy.clone())],
+                    axum::response::Html(start.clone()),
+                )
+                    .into_response()
             } else {
-                html.clone()
+                axum::response::Html(html.clone()).into_response()
             };
-        async move { axum::response::Html(body) }
+        async move { response }
     })
 }
 
