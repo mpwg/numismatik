@@ -33,6 +33,7 @@ fn main() {
         .args([
             "build",
             "public/archiv.ts",
+            "public/start.ts",
             "public/orte.ts",
             "public/aufnahme/aufnahme.ts",
             "--root=public",

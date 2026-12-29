@@ -569,6 +569,10 @@ const ASSETS: &[(&str, &[u8])] = &[
         include_bytes!(concat!(env!("OUT_DIR"), "/navigation.js")),
     ),
     (
+        "/labels.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/labels.js")),
+    ),
+    (
         "/export.js",
         include_bytes!(concat!(env!("OUT_DIR"), "/export.js")),
     ),
@@ -616,6 +620,10 @@ const ASSETS: &[(&str, &[u8])] = &[
         include_bytes!(concat!(env!("OUT_DIR"), "/listen.js")),
     ),
     (
+        "/start.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/pages/start.js")),
+    ),
+    (
         "/archiv.js",
         include_bytes!(concat!(env!("OUT_DIR"), "/pages/archiv.js")),
     ),
@@ -640,14 +648,25 @@ fn page(template: &str) -> axum::routing::MethodRouter<App> {
             html = html.replace(&quoted, &format!("\"{}\"", asset_path(path, content)));
         }
     }
-    let start = Bytes::from(html.replace(
-        "<title>",
-        concat!(
-            r#"<link rel="preload" as="fetch" href="/api/v1/start" crossorigin>"#,
-            r#"<link rel="preload" as="fetch" href="/api/v1/sitzung" crossorigin>"#,
-            "<title>"
-        ),
-    ));
+    let quick = asset_path(
+        "/start.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/pages/start.js")),
+    );
+    let entry = format!(
+        r#"<script type="module" fetchpriority="high" src="{quick}"></script>
+    <script type="module" fetchpriority="low" src="#
+    );
+    let start = Bytes::from(
+        html.replace(r#"<script type="module" src="#, &entry)
+            .replace(
+                "<title>",
+                concat!(
+                    r#"<link rel="preload" as="fetch" href="/api/v1/start" crossorigin>"#,
+                    r#"<link rel="preload" as="fetch" href="/api/v1/sitzung" crossorigin>"#,
+                    "<title>"
+                ),
+            ),
+    );
     let html = Bytes::from(html);
     get(move |uri: axum::http::Uri| {
         let body =

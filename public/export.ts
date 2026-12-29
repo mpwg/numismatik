@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Dieselben Regeln für Browser und REST-API. Kein DOM oder gebietsschemaabhängiger Vergleich.
+import { standort, titel, year } from './labels.js';
+export { standort, titel, year };
 import { merkmale, nennwertVon, treffer, zerlegen, type Merkmale } from './suche.js';
 import { asOf, assess, seriesInfo, type Issue } from './werte.js';
 
@@ -103,9 +105,6 @@ export interface Collection {
 
 type CsvCell = string | number | null | undefined;
 
-export const titel = (c: Coin, t?: CoinType) => (t?.name || 'Unbestimmt') + (c.typSicher ? '' : ' ?');
-export const year = (c: Coin) => (c.jahr ? c.jahr + (c.jahrStatus === 'vermutet' ? ' ?' : '') : 'Jahr offen');
-
 // Ein Behälter darf selbst „lose“ heißen. Der Doppelpunkt kommt in Kennungen nicht vor.
 export const ortFilter = (id: string | null) => (id === 'lose' ? ':lose' : (id ?? 'lose'));
 
@@ -141,19 +140,6 @@ export function korrektur(c: Coin, fields: Partial<Editable>, version = c.versio
   // Bei geänderter Typkennung gilt die alte Bestätigung nicht für den neuen Typ.
   if (changed.typ && fields.typSicher != null) changed.typSicher = fields.typSicher;
   return Object.keys(changed).length ? { ...changed, version } : null;
-}
-
-export function standort(c: Pick<Aufnahme, 'album' | 'blatt' | 'reihe' | 'fach' | 'lage'>) {
-  if (!c.album) return 'Lose';
-  return [
-    c.album,
-    c.blatt != null && 'Blatt ' + c.blatt,
-    c.reihe != null && 'Reihe ' + c.reihe,
-    c.fach != null && 'Fach ' + c.fach,
-    c.lage === 'einzeln' ? '' : c.lage,
-  ]
-    .filter(Boolean)
-    .join(' · ');
 }
 
 function kennung(a: string, b: string) {

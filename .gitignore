@@ -74,3 +74,5 @@
 !/public/api.ts
 !/tests/contract.py
 !/src/snapshots.rs
+!/public/start.ts
+!/public/labels.ts

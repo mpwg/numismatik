@@ -2,7 +2,7 @@
 
 import {
   api, isCoin, isIssue, readCatalog, readStart, readStartImages, record, RequestError, session,
-  type StartPage, type StartImages,
+  pageSize, type StartPage, type StartImages,
 } from './api.js';
 import { katalog, type Auswahl } from './katalog.js';
 import { checklisten } from './listen.js';
@@ -99,7 +99,6 @@ const sheetGroups: SheetGroup[] = [];
 let collection: Collection;
 let search: ReturnType<typeof suchindex>;
 let firstPage: StartPage | undefined;
-const pageSize = 32;
 const byName = new Intl.Collator('de', { numeric: true }).compare;
 const money = new Intl.NumberFormat('de-AT', { style: 'currency', currency: 'EUR' });
 let canEdit = false;
@@ -1811,9 +1810,15 @@ function showStart(data: StartPage) {
   );
   controls.forEach(control => { control.disabled = true; });
   pendingSearch();
+  const focused = document.activeElement?.closest<HTMLAnchorElement>('#comparison a[data-id]');
   if (data.muenzen.length) comparisonRows(data.muenzen, readStartImages().catch(() => null));
+  if (focused) {
+    Array.from($('comparison').querySelectorAll<HTMLAnchorElement>('a[data-id]'))
+      .find(link => link.dataset.id === focused.dataset.id && link.className === focused.className)
+      ?.focus({ preventScroll: true });
+  }
   $('loading').hidden = true;
-  performance.mark('start-bereit');
+  if (!performance.getEntriesByName('start-bereit').length) performance.mark('start-bereit');
 
   async function complete() {
     const full = await readCollection('/katalog');
@@ -1855,14 +1860,19 @@ async function initialize() {
   const start = target?.view === 'coins' && !target.id && !location.search;
   // Auch nach einem Neuladen im Dialog braucht das Blatt alle bisherigen Bildlagen.
   const sheets = target?.view === 'pages' || source?.view === 'pages';
-  const [{ rolle }, data] = await Promise.all([
+  const early = window.archivStart;
+  delete window.archivStart;
+  const [{ rolle }, initial] = early ? await early : await Promise.all([
     session(),
     start
       ? readStart(pageSize).catch(() => readCollection('/katalog'))
       : readCollection(direct ? coinPath(direct) + '/ansicht' : sheets ? '/bestand' : '/katalog'),
   ]);
+  const data = initial ?? await readCollection('/katalog');
   if (start && 'gesamt' in data && typeof data.gesamt === 'number')
     firstPage = { ...data, gesamt: data.gesamt };
+  if (document.body.dataset.navigation === rolle)
+    highlighted = { view: 'coins', label: 'Münzen' };
   role = rolle;
   canEdit = rolle === 'bearbeiten' || rolle === 'verwalten';
   highlight(destination(new URL(location.href))?.view ?? 'coins');
@@ -1988,6 +1998,12 @@ function renderValues() {
   );
 }
 initialize().catch((e) => {
+  if (firstPage) {
+    $('q').oninput = null;
+    $('q').disabled = true;
+    $('comparison').hidden = false;
+    text('hits', 'Suchindex nicht verfügbar. Bitte neu laden.');
+  }
   $('loading').hidden = true;
   report(e);
 });

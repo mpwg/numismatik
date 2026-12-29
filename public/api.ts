@@ -119,6 +119,13 @@ export function readCatalog(path: string) {
   return api(path, (v): v is Collection => catalogResponse(v, compact));
 }
 
+export const pageSize = 32;
+declare global {
+  interface Window {
+    archivStart?: Promise<[{ rolle: Role }, StartPage | null]>;
+  }
+}
+
 export type StartPage = Collection & { gesamt: number };
 export type StartImages = { bilder: Record<string, string>; versionen: Record<string, number> };
 

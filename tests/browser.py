@@ -20,6 +20,7 @@ SAMPLE = runpy.run_path(str(ROOT / "tests/container.py"))["sample"]
 API = "/api/v1"
 COIN = API + "/muenzen/M0001"
 HEADERS = {"X-Numismatik": "1"}
+COUNT = 33  # Mehr als die ersten 32 Treffer.
 
 
 @contextmanager
@@ -61,7 +62,7 @@ def seed(api):
 
     assert not api.get(API + "/bestand").json()["muenzen"]
     upload = post("/aufnahmen", multipart={
-        "modus": "einseitig", "anzahl": "3", "album": "TEST", "name": "Muster",
+        "modus": "einseitig", "anzahl": str(COUNT), "album": "TEST", "name": "Muster",
         "art": "Album", "blatt": "1",
         "vorn": {"name": "test.png", "mimeType": "image/png", "buffer": SAMPLE()},
     })
@@ -71,15 +72,16 @@ def seed(api):
         "serie": series,
         "ausgaben": {"TEST": {"name": "2 Groschen", "katalog": 745}, "T2": {"name": "Mustermünze"}},
         "muenzen": [
-            {"reihe": 1, "fach": i + 1, "typ": typ, "typSicher": True, "jahr": year,
-             "jahrStatus": "abgelesen", "vorn": [10 + 20 * i, 10, 9, 0]}
-            for i, (typ, year) in enumerate([("TEST", 1964), ("TEST", 1967), ("T2", 1955)])
+            {"reihe": 1, "fach": i + 1, "typ": "TEST" if i < 2 else "T2", "typSicher": True,
+             "jahr": [1964, 1967][i] if i < 2 else 1955, "jahrStatus": "abgelesen",
+             "vorn": [6 + 10 * (i % 6), 6 + 10 * (i // 6), 8, 90 if i == 0 else 0]}
+            for i in range(COUNT)
         ],
     }
     draft = post(path + "/entwurf", data={"serie": series, "version": 0, "ergebnis": result})
     preview = post(path + "/pruefen", data=draft)
     receipt = post(path + "/uebernehmen", data=dict(draft, vorschau=preview["vorschau"]))
-    assert receipt["nummern"] == ["M0001", "M0002", "M0003"]
+    assert receipt["nummern"] == [f"M{i:04}" for i in range(1, COUNT + 1)]
     checklist = post("/checklisten", data={"name": "Kontrolle", "muenzen": ["M0001"]})
     return series, checklist["id"], api.get(COIN).json()["muenze"]
 
@@ -126,15 +128,15 @@ def catalog(page, paths):
 
 def sheet_and_editor(page, paths, series):
     page.goto("/blaetter?serie=" + series)
-    expect(page.locator("#album .pin")).to_have_count(3)
+    expect(page.locator("#album .pin")).to_have_count(COUNT)
     page.locator(".sheet-index a[data-id=M0001]").click()
     expect(page.locator("#detail")).to_be_visible()
     page.reload()
     expect(page.locator("#detail")).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.locator("#detail")).to_be_hidden()
-    expect(page.locator(".sheet-index li")).to_have_count(3)
-    expect(page.locator("#album .pin")).to_have_count(3)
+    expect(page.locator(".sheet-index li")).to_have_count(COUNT)
+    expect(page.locator("#album .pin")).to_have_count(COUNT)
 
     paths.clear()
     page.goto("/muenzen/M0001")
@@ -237,7 +239,7 @@ def supplement(page, series, paths):
     paths.clear()
     page.goto("/aufnahmen/" + series)
     page.get_by_role("button", name="Wieder öffnen").press("Enter")
-    page.locator("#resumeForm [name=anzahl]").fill("4")
+    page.locator("#resumeForm [name=anzahl]").fill(str(COUNT + 1))
     page.locator("#resumeForm [type=submit]").press("Enter")
     expect(page.locator("#draftForm")).to_be_visible()
     image(page, "#draftPhotos img")
@@ -246,7 +248,7 @@ def supplement(page, series, paths):
     template = json.loads(raw.input_value())
     assert template["fotosatz"]["vorn"] and not template["muenzen"]
     extra = {"serie": series, "muenzen": [
-        {"reihe": 1, "fach": 4, "typ": "TEST", "typSicher": True, "vorn": [10, 30, 8, 0]},
+        {"reihe": 1, "fach": COUNT + 1, "typ": "TEST", "typSicher": True, "vorn": [36, 56, 8, 0]},
     ]}
 
     def load(data):
@@ -272,7 +274,7 @@ def supplement(page, series, paths):
     fits(page)
     page.keyboard.press("Escape")
     expect(page.locator("#review")).to_be_hidden()
-    assert len(page.request.get(API + "/bestand").json()["muenzen"]) == 3
+    assert len(page.request.get(API + "/bestand").json()["muenzen"]) == COUNT
 
 
 def invalid_responses(page, paths):
@@ -288,6 +290,111 @@ def invalid_responses(page, paths):
         page.goto(path)
         expect(page.locator(error)).to_contain_text("Ungültige Antwort")
         assert paths.count(API + endpoint) == 1, paths
+
+
+def first_page(page, paths):
+    # Beide Hintergrundantworten unabhängig anhalten, ohne auf ein bestimmtes Timing zu setzen.
+    page.add_init_script("""(() => {
+        const request = window.fetch;
+        const catalog = new Promise(resolve => window.finishCatalog = resolve);
+        const images = new Promise(resolve => window.finishImages = resolve);
+        window.fetch = async (...args) => {
+            const response = await request(...args);
+            if (args[0] === '/api/v1/start' && location.pathname === '/muenzen')
+                return Response.json({}, {status: 503});
+            if (args[0] === '/api/v1/katalog') await catalog;
+            if (args[0] === '/api/v1/startbilder') {
+                await images;
+                if (location.pathname === '/index.html') {
+                    const data = await response.json();
+                    data.versionen.M0001++;
+                    return Response.json(data);
+                }
+            }
+            return response;
+        };
+    })()""")
+
+    def finish():
+        page.evaluate("() => finishCatalog()")
+        page.wait_for_function("() => performance.getEntriesByName('katalog-bereit').length === 1")
+        assert paths.count(API + "/katalog") == 1, paths
+
+    paths.clear()
+    page.goto("/")
+    rows = page.locator("#comparison article")
+    picture = page.get_by_role("link", name="Fotos und Details für M0001")
+    photo = "#comparison .pair[data-id=M0001] img"
+    expect(rows).to_have_count(32)
+    expect(page.locator("#loading")).to_be_hidden()
+    expect(page.locator("#meta")).to_have_text(f"{COUNT} Münzen")
+    expect(page.locator("#hits")).to_contain_text("Suche")
+    for selector in ("#export", "#locations", "#pickall", "#typ", "[data-pick=M0001]"):
+        expect(page.locator(selector)).to_be_disabled()
+    assert not page.evaluate("performance.getEntriesByName('katalog-bereit').length")
+    expect(page.locator(photo)).to_have_count(0)
+    picture.press("Enter")
+    expect(page.locator("#detail")).to_be_visible()
+    expect(page.locator("#counter")).to_be_hidden()
+    page.evaluate("() => finishImages()")
+    image(page, photo)
+    assert page.locator(photo).evaluate("""img => {
+        window.firstImage = img;
+        return img.src.startsWith('data:image/jpeg;base64,') &&
+            img.naturalWidth === 96 && img.style.transform === 'rotate(90deg)';
+    }""")
+    finish()
+    expect(page.locator("#counter")).to_have_text(f"1 von {COUNT}")
+    page.keyboard.press("Escape")
+    expect(picture).to_be_focused()
+    expect(page.locator("#export")).to_be_enabled()
+    assert page.locator(photo).evaluate("img => window.firstImage === img")
+    assert paths.count(API + "/startbilder") == 1, paths
+
+    paths.clear()
+    page.goto("/index.html")
+    expect(rows).to_have_count(32)
+    page.evaluate("() => finishImages()")
+    image(page, photo)
+    assert page.locator(photo).evaluate("img => new URL(img.src).pathname.startsWith('/api/v1/vorschau/')")
+    search = page.locator("#q")
+    search.fill("M0033")
+    expect(page.locator("#comparison")).to_be_hidden()
+    expect(page.locator("#hits")).to_contain_text("Suche")
+    finish()
+    expect(search).to_be_focused()
+    expect(search).to_have_value("M0033")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("M0033")
+    assert urlsplit(page.url).query == "q=M0033"
+
+    for path in ("/muenzen", "/muenzen?q=M0033"):
+        paths.clear()
+        page.goto(path)
+        finish()
+        expect(rows).to_have_count(1 if "?" in path else 32)
+        assert (API + "/start" in paths) == ("?" not in path), paths
+        assert API + "/startbilder" not in paths, paths
+
+
+def links_before_main(context):
+    # Die erste Seite muss auch vor Ausführung des Hauptmoduls bedienbar sein.
+    page = context.new_page()
+    page.set_default_timeout(10000)
+    page.route("**/archiv.js", lambda route: route.abort(), times=1)
+    page.goto("/")
+    expect(page.locator("#comparison article")).to_have_count(32)
+    link = page.locator("#comparison .entry a[data-id=M0001]")
+    expect(link).to_be_visible()
+    expect(page.locator("#pickall")).to_be_disabled()
+    search = page.locator("#q")
+    search.fill("M0033")
+    expect(page.locator("#comparison")).to_be_hidden()
+    search.clear()
+    link.press("Enter")
+    page.wait_for_url("**/muenzen/M0001")
+    expect(page.locator("#detail")).to_be_visible()
+    page.close()
 
 
 def run(browser, width, height):
@@ -306,6 +413,8 @@ def run(browser, width, height):
         edit_during_refresh(page, checklist, coin)
         supplement(page, series, paths)
         invalid_responses(page, paths)
+        first_page(page, paths)
+        links_before_main(context)
         assert not errors, errors
 
 
