@@ -80,6 +80,8 @@ mod tests {
             proxy: Some(peer.ip()),
             origin: Some("https://test.example".into()),
             processing: Arc::new(Semaphore::new(1)),
+            uploads: Arc::new(Semaphore::new(1)),
+            reports: Arc::new(Semaphore::new(1)),
         });
         for (role, method, path, code) in [
             (None, "GET", "/api/v1/bestand", 401),

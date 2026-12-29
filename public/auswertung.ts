@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Dieser Einstieg wird nur für die eingebettete Auswertung im Rust-Dienst gebündelt.
 import {
+  bewertung,
   csv,
   frage,
-  katalogpreis,
   standort,
   suchen,
   suchindex,
@@ -11,7 +11,7 @@ import {
   type Collection,
   type Coin,
 } from './export.js';
-import { asOf, assess, seriesInfo, seriesFor, bankUrl, fxUrl, perPiece } from './werte.js';
+import { asOf, seriesInfo, seriesFor, bankUrl, fxUrl, perPiece } from './werte.js';
 import { merkmale } from './suche.js';
 
 export function auswertung(text: string): string {
@@ -52,13 +52,13 @@ export function auswertung(text: string): string {
   if (format === 'bewertung') {
     const c = daten.muenzen[0];
     const t = daten.ausgaben[c.typ];
-    const bewertung = assess(c, t?.katalog);
+    const { info, preis } = bewertung(c, t);
     return JSON.stringify({
       ...details(c),
-      bewertung,
+      bewertung: info,
       angebot:
-        filter.kilopreis && bewertung?.bank ? perPiece(bewertung.type.grams, Number(filter.kilopreis)) : null,
-      katalogpreis: katalogpreis(c, t),
+        filter.kilopreis && info?.bank ? perPiece(info.type.grams, Number(filter.kilopreis)) : null,
+      katalogpreis: preis,
       wertMin: c.wertMin,
       wertMax: c.wertMax,
       quelle: c.wertQuelle,

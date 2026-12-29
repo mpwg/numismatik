@@ -172,6 +172,27 @@
   display: inline-block;
   margin: 8px;
 }
+#workspace .reorder-preview figure {
+  margin: 0;
+  font-weight: normal;
+}
+#workspace .preview-photo {
+  position: relative;
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+#workspace .preview-photo img {
+  width: 100%;
+  max-height: none;
+}
+#workspace .region {
+  position: absolute;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border: 2px solid white;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--ruby);
+}
 #workspace .position {
   font: 1rem var(--mono);
   color: var(--gold);

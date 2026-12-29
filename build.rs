@@ -27,6 +27,27 @@ fn main() {
     );
 
     let out = env::var_os("OUT_DIR").expect("Cargo-Ausgabeverzeichnis fehlt");
+    // Jede Seite erhält ein eigenständiges Modul. Dessen Dateifingerabdruck
+    // wechselt damit auch bei Änderungen an transitiven Importen.
+    let status = Command::new("bun")
+        .args([
+            "build",
+            "public/archiv.ts",
+            "public/orte.ts",
+            "public/aufnahme/aufnahme.ts",
+            "--root=public",
+            "--target=browser",
+            "--format=esm",
+            "--minify",
+            "--outdir",
+        ])
+        .arg(std::path::Path::new(&out).join("pages"))
+        .status()
+        .expect("Bun fehlt.");
+    assert!(
+        status.success(),
+        "Seitenmodule konnten nicht gebaut werden."
+    );
     let status = Command::new("bun")
         .args([
             "build",

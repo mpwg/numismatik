@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { mountNavigation, type Role } from '../navigation.js';
+import { api, identified, identifier, isPhoto, readCatalog, readPlaces, record, RequestError, session } from '../api.js';
+import type { Album, Collection } from '../export.js';
+import { mountNavigation } from '../navigation.js';
 import { type Issue, seriesLine } from '../werte.js';
 
 import {
-  type KnownCoin, type Location, type Piece, coinText, identify, kindOf, legacyTarget,
-  locationText, pieceText, positionText, queuePage
+  type Location, type Piece, type PhotoSet, changeType, coinText, identify, kindOf,
+  legacyTarget, locationText, pieceText, positionText, queuePage, samePhotos, verifyPhotos
 } from './zuordnung.js';
 
 type Side = 'vorn' | 'hinten' | 'detail';
 type Mode = 'umblättern' | 'wenden' | 'einseitig';
 
-interface Container {
-  id: string;
-  name: string;
-  art: 'Album' | 'Dose' | 'Kiste' | 'Schachtel' | 'Tablett' | 'Etui' | 'Sonstiges';
-}
+type Container = Pick<Album, 'id' | 'name' | 'art'>;
 
 interface Series {
   id: string;
@@ -30,23 +28,24 @@ interface Series {
   status: 'offen' | 'erfasst';
   anzahl: number | null;
   notiz: string;
-  fotos: {id: string; seite: Side; url: string; vorschau?: string}[];
+  nachtrag: boolean;
+  fotosatz: PhotoSet;
+  fotos: {id: string; seite: Side; url: string; vorschau?: string; breite: number; hoehe: number}[];
 }
 
 interface DraftResult {
   serie: string;
+  fotosatz?: PhotoSet;
   muenzen: Piece[];
   ausgaben?: Record<string, Issue>;
 }
-interface Catalog {
-  muenzen: KnownCoin[];
-  alben: Record<string, Container>;
-  bereiche: Record<string, {id: string; album: string; blatt: number; name: string}>;
-}
+type Catalog = Pick<Collection, 'muenzen' | 'alben' | 'bereiche'>;
 
 interface Draft {
   ausgaben?: Record<string, Issue>;
   vorhanden?: (Location & {id: string})[];
+  bildbelegung?: (Location & {id: string})[];
+  abgleich?: (Location & {id: string; version: number})[];
   serie: Series;
   version: number;
   ergebnis: DraftResult;
@@ -58,7 +57,9 @@ interface Assignment {
   bekannt: number;
   vorschau: string;
   anzahl: number;
-  zuordnungen: {id: string | null; neu: boolean; ort: Location | null}[];
+  fotosatz: PhotoSet;
+  zuordnungen: {id: string | null; neu: boolean; ort: Location | null;
+    aufnahmeziel?: {album: string; blatt: number}}[];
 }
 
 interface Receipt extends Partial<Omit<Assignment, 'vorschau'>> {
@@ -80,7 +81,7 @@ interface Slot {
 
 const tags = {
   resume:'dialog', resumeTitle:'h2', resumeInfo:'p', resumeForm:'form', dismissResume:'button',
-  resumeError:'p', resumeStatus:'p', occupied:'p',
+  resumeError:'p', resumeStatus:'p', occupied:'div',
   heading:'h1', section:'p', object:'div', eingang:'section', guide:'aside',
   draft:'section', draftInfo:'span', draftForm:'form', draftFields:'fieldset', toSeries:'a',
   types:'datalist', removePiece:'button', sheet:'label', pager:'nav',
@@ -106,16 +107,15 @@ function $<K extends keyof typeof tags>(id: K) {
 }
 
 const form = $('aufnahme');
-const base = '/api/v1/aufnahmen';
+const base = '/aufnahmen';
 let canEdit = false;
-const headers = {'X-Numismatik': '1'};
 const hints: Record<Mode, string> = {
   'umblättern': 'Fotografiere zuerst die Vorderseite. Blättere dann wie in einem Buch um. Die Fächer liegen jetzt spiegelverkehrt.',
   'wenden': 'Drehe jede Münze einzeln um. Lass sie dabei an ihrem Platz und behalte die Blickrichtung bei.',
   'einseitig': 'Fotografiere alle Münzen von oben. Die Rückseite bleibt offen.'
 };
 let containers: Container[] = [];
-let pending: {path: string; body: string} | undefined;
+let pending: {path: string; body: {serie: string; version: number; vorschau: string}} | undefined;
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, text: string, className?: string) {
   const node = document.createElement(tag);
@@ -129,33 +129,38 @@ function notice(target: HTMLElement, text = '') {
   target.hidden = !text;
 }
 
-class RequestError extends Error {
-  readonly status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
-}
-
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function request<T extends object>(path: string, options?: RequestInit): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(path, options);
-  } catch {
-    throw new Error('Das Archiv ist nicht erreichbar. Prüfe die Verbindung und versuche es erneut.');
-  }
-  const result: (T & {error?: string}) | null = await response.json().catch(() => null);
-  if (!response.ok || !result || result.error) {
-    throw new RequestError(
-      result?.error || 'Das Archiv konnte die Anfrage nicht verarbeiten. Bitte erneut versuchen.',
-      response.status
-    );
-  }
-  return result;
+function assignments(items: unknown) {
+  return Array.isArray(items) && items.every(item => record(item) && typeof item.neu === 'boolean' &&
+    (identifier(item.id) || (item.neu && item.id === null)) && (item.ort === null || record(item.ort)));
+}
+
+function isReceipt(v: unknown): v is Receipt {
+  return identified(v) && identifier(v.serie) && identifier(v.erstellt) &&
+    (v.nummern == null || (Array.isArray(v.nummern) && v.nummern.every(identifier))) &&
+    (v.zuordnungen == null || assignments(v.zuordnungen));
+}
+
+function isSeries(v: unknown): v is Series {
+  return identified(v) && (v.status === 'offen' || v.status === 'erfasst') &&
+    typeof v.nachtrag === 'boolean' && Number.isSafeInteger(v.bestand) &&
+    record(v.fotosatz) && v.fotosatz.modus === v.modus &&
+    (v.status === 'erfasst' || identifier(v.fotosatz.vorn)) &&
+    Array.isArray(v.belege) && v.belege.every(identified) &&
+    Array.isArray(v.fotos) && v.fotos.every(isPhoto);
+}
+
+const seriesResponse = (v: unknown): v is {serie: Series} => record(v) && isSeries(v.serie);
+
+function isDraft(v: unknown): v is Draft {
+  return record(v) && isSeries(v.serie) && Number.isSafeInteger(v.version) &&
+    typeof v.notiz === 'string' && record(v.ergebnis) && v.ergebnis.serie === v.serie.id &&
+    Array.isArray(v.ergebnis.muenzen) && v.ergebnis.muenzen.every(record) &&
+    (v.ausgaben == null || record(v.ausgaben)) &&
+    [v.vorhanden, v.bildbelegung, v.abgleich].every(list => list == null || (Array.isArray(list) && list.every(identified)));
 }
 
 function photo(url: string, label: string, full = url, first = false) {
@@ -352,10 +357,7 @@ function countEditor(s: Series, path: string, info: HTMLParagraphElement) {
     fields.disabled = true;
     notice(failure);
     try {
-      const {serie} = await request<{serie: Series}>(path, {
-        method:'PATCH', headers:{...headers, 'Content-Type':'application/json'},
-        body:JSON.stringify({anzahl, bisher:s.anzahl ?? null})
-      });
+      const {serie} = await api(path, seriesResponse, 'PATCH', {anzahl, bisher:s.anzahl ?? null});
       s.anzahl = serie.anzahl;
       info.textContent = seriesInfo(s);
       reset();
@@ -427,7 +429,7 @@ function resumeSeries({serie:s, version}: Draft) {
     notice($('resumeError'));
     notice($('resumeStatus'), 'Sicherung und Entwurf werden angelegt …');
     try {
-      await request(base, {method:'POST', headers, body});
+      await api(base, seriesResponse, 'POST', body);
       dialog.close();
       location.assign(seriesUrl(s.id) + '/entwurf');
     } catch (error) {
@@ -501,18 +503,29 @@ function seriesCard(s: Series, first: boolean, data?: Draft) {
   if (data) {
     if (s.bereich) card.append(anchor('Bereich ' + s.bereich, '/bereiche/' + encodeURIComponent(s.bereich)));
     else if (s.album) card.append(anchor('Behälter ' + s.album, '/aufbewahrung/' + encodeURIComponent(s.album)));
-    if (data.vorhanden?.length) {
-      card.append(element('h3', 'Bereits erfasst'));
-      const list = element('ul', '');
-      for (const place of data.vorhanden) {
-        const item = element('li', '');
-        item.append(anchor(place.id, coinUrl(place.id)), ' ', positionText(place));
-        list.append(item);
-      }
-      card.append(list);
-    }
+    showOccupancy(card, data);
   }
   return card;
+}
+
+function showOccupancy(host: HTMLElement, data: Draft) {
+  if (!data.abgleich?.length) return;
+  const counted = new Set(data.vorhanden?.map(c => c.id));
+  const marked = new Map(data.bildbelegung?.map(c => [c.id, c]));
+  const list = element('ul', '');
+  for (const coin of data.abgleich) {
+    const item = element('li', '');
+    const link = anchor(coin.id, coinUrl(coin.id));
+    link.target = '_blank';
+    link.rel = 'noopener';
+    const place = marked.get(coin.id);
+    item.append(link, ' · Heute ' + locationText(coin),
+      place ? ' · Auf dem Foto ' + (positionText(place) || 'markiert') : '',
+      counted.has(coin.id) ? ' · mitgezählt' : ' · nur zum Abgleich');
+    list.append(item);
+  }
+  host.append(element('h3', 'Bisherige Stücke abgleichen'),
+    element('p', 'Bekannte Stücke über ihre Inventarnummer zuordnen. Das gilt auch für lose und umgelagerte Münzen.', 'muted'), list);
 }
 
 function showQueue(series: Series[], url: URL) {
@@ -570,17 +583,53 @@ function showSeries(data: Draft, draft: boolean) {
   }
 }
 
-function assignmentList(stats: Pick<Assignment, 'zuordnungen'>, draft?: Piece[]) {
+function previewImages(series: Series, piece: Piece) {
+  const views = element('div', '', 'review-images');
+  for (const side of ['vorn', 'hinten'] as const) {
+    const source = series.fotos.find(p => p.id === series.fotosatz[side]);
+    const coords = piece[side];
+    if (!source || !Array.isArray(coords) || coords.length !== 4 || !coords.every(Number.isFinite)) continue;
+    const [x, y, d, angle] = coords as number[];
+    const label = side === 'vorn' ? 'Vorderseite' : 'Rückseite';
+    const link = anchor('', source.url);
+    link.target = '_blank';
+    link.rel = 'noopener';
+    const frame = element('span', '', 'review-crop');
+    const img = new Image();
+    img.alt = label + ' im Gesamtfoto öffnen';
+    img.decoding = 'async';
+    img.loading = 'lazy';
+    img.onerror = () => { frame.textContent = 'Foto öffnen'; };
+    const size = d * 1.1;
+    Object.assign(img.style, {
+      aspectRatio: source.breite + ' / ' + source.hoehe,
+      width: 100 * source.breite / size + '%',
+      left: 50 - 100 * x / size + '%',
+      top: 50 - 100 * y / size + '%',
+      transformOrigin: 100 * x / source.breite + '% ' + 100 * y / source.hoehe + '%',
+      transform: 'rotate(' + angle + 'deg)',
+    });
+    img.src = source.vorschau || source.url;
+    frame.append(img);
+    link.append(frame, label);
+    views.append(link);
+  }
+  return views;
+}
+
+function assignmentList(stats: Pick<Assignment, 'zuordnungen'>, draft?: Piece[], series?: Series) {
   return stats.zuordnungen.map((entry, index) => {
     const piece = draft?.[index];
     const row = element('li', entry.neu ? 'Neu' : 'Zusätzliche Fotos');
     if (entry.id && (!draft || !entry.neu)) row.append(' ', anchor(entry.id, coinUrl(entry.id)));
     if (piece) {
-      const details = [piece.typ, piece.jahr, piece.jahrStatus, positionText(piece)].filter(Boolean);
+      const details = [piece.typ, piece.typ && (piece.typSicher ? 'Typ sicher' : 'Typ unsicher'),
+        piece.jahr, piece.jahrStatus || (entry.neu && 'Jahr offen'), positionText(piece)].filter(Boolean);
       if (details.length) row.append(' · ' + details.join(' · '));
+      if (series) row.append(previewImages(series, piece));
     }
     const action = piece && !entry.neu && piece.ort === undefined ? 'Ort bleibt' : 'Ziel';
-    row.append(element('div', action + ' · ' + locationText(entry.ort), 'muted'));
+    row.append(element('div', action + ' · ' + locationText({...entry.ort, ...entry.aufnahmeziel}), 'muted'));
     return row;
   });
 }
@@ -590,6 +639,12 @@ function showReceipt(receipt: Receipt) {
   title('Beleg ' + receipt.id, 'Übernahme');
   view.hidden = false;
   view.append(element('p', receipt.erstellt), anchor('Serie ' + receipt.serie, seriesUrl(receipt.serie)));
+  if (receipt.fotosatz) {
+    const photos = element('p', receipt.fotosatz.modus + ' · ');
+    photos.append(anchor('Vorderseite', '/fotos/' + encodeURIComponent(receipt.fotosatz.vorn)));
+    if (receipt.fotosatz.hinten) photos.append(' · ', anchor('Rückseite', '/fotos/' + encodeURIComponent(receipt.fotosatz.hinten)));
+    view.append(photos);
+  }
   if (receipt.sicherung) view.append(element('p', 'Vor der Übernahme wurde eine Sicherung erstellt.'));
   if (receipt.unvollstaendig) view.append(element('p', 'Dieser ältere Beleg ist nur teilweise erhalten.', 'warn'));
   if (receipt.anzahl != null) view.append(element('p', receipt.anzahl + ' Stück in der Serie'));
@@ -612,18 +667,20 @@ function showReceipt(receipt: Receipt) {
 async function start(url: URL) {
   const redirect = legacyTarget(url);
   if (redirect) return location.replace(redirect);
-  const {rolle} = await request<{rolle: Role}>('/api/v1/sitzung');
+  const {rolle} = await session();
   canEdit = rolle === 'bearbeiten' || rolle === 'verwalten';
   mountNavigation(rolle);
   notice($('loadStatus'));
   if (url.pathname === '/aufnahmen') {
     title('Eingang');
-    return showQueue((await request<{serien: Series[]}>(base)).serien, url);
+    const {serien} = await api(base, (v): v is {serien: Series[]} =>
+      record(v) && Array.isArray(v.serien) && v.serien.every(isSeries));
+    return showQueue(serien, url);
   }
   if (url.pathname === '/aufnahmen/neu') {
     title('Fotos aufnehmen', 'Neue Serie');
     if (!canEdit) throw new Error('Zum Aufnehmen von Fotos brauchst du Bearbeitungsrechte.');
-    setContainers((await request<{alben: Container[]}>(base)).alben);
+    setContainers(Object.values((await readPlaces()).alben));
     initialValues = captureValues();
     form.addEventListener('input', checkCapture);
     form.addEventListener('change', checkCapture);
@@ -632,23 +689,19 @@ async function start(url: URL) {
   }
   const receipt = /^\/belege\/([^/]+)$/.exec(url.pathname);
   if (receipt) {
-    const value = await request<Receipt>('/api/v1' + url.pathname);
+    const value = await api(url.pathname, isReceipt);
     if (value.id !== decodeURIComponent(receipt[1])) throw new Error('Beleg nicht gefunden.');
     return showReceipt(value);
   }
   const match = /^\/aufnahmen\/([^/]+)(\/entwurf)?$/.exec(url.pathname);
   if (!match) throw new Error('Aufnahme nicht gefunden.');
-  const data = await request<Draft>('/api/v1' + url.pathname);
+  const data = await api(url.pathname, isDraft);
   if (data.serie.id !== decodeURIComponent(match[1])) throw new Error('Serie nicht gefunden.');
   if (match[2] && canEdit && data.serie.status === 'offen') {
-    const catalog = await request<Catalog>('/api/v1/bestand');
+    const catalog = await readCatalog('/katalog');
     return editDraft(data, base + '/' + match[1], catalog);
   }
   showSeries(data, !!match[2]);
-}
-
-function postAssignment<T extends Assignment | Receipt>(path: string, body: string) {
-  return request<T>(path, {method:'POST', headers:{...headers, 'Content-Type':'application/json'}, body});
 }
 
 $('review').onclose = () => { pending = undefined; };
@@ -658,7 +711,7 @@ $('confirm').onclick = async () => {
   if (!pending || $('confirm').disabled) return;
   $('cancel').disabled = $('confirm').disabled = true;
   try {
-    const result = await postAssignment<Receipt>(pending.path + '/uebernehmen', pending.body);
+    const result = await api(pending.path + '/uebernehmen', isReceipt, 'POST', pending.body);
     $('review').close();
     location.replace(receiptUrl(result.id));
   } catch (error) {
@@ -708,7 +761,7 @@ form.onsubmit = async event => {
   $('fields').disabled = true;
   $('submit').textContent = 'Fotos werden gespeichert …';
   try {
-    const {serie} = await request<{serie: Series}>(base, {method:'POST', headers, body:data});
+    const {serie} = await api(base, seriesResponse, 'POST', data);
     for (const slot of Object.values(slots)) {
       slot.files = [];
       slot.render();
@@ -767,6 +820,7 @@ function editDraft(data: Draft, path: string, catalog: Catalog) {
   }
   if (data.serie.status !== 'offen') throw new Error('Serie bereits erfasst. Eingang aktualisieren.');
   let result = data.ergebnis;
+  if (!data.serie.nachtrag && result.fotosatz === undefined) result.fotosatz = data.serie.fotosatz;
   const newTypes = new Set<string>();
   let version = data.version;
   let rawChanged = false;
@@ -854,6 +908,16 @@ function editDraft(data: Draft, path: string, catalog: Catalog) {
     preview.setAttribute('aria-live', 'polite');
     const typeLabel = element('label', 'Name des neuen Münztyps', 'wide');
     const typeName = element('input', '');
+    const confirmed = element('input', '');
+    confirmed.type = 'checkbox';
+    confirmed.name = 'typSicher';
+    confirmed.checked = coin.typSicher === true;
+    confirmed.onchange = () => {
+      coin.typSicher = confirmed.checked;
+      updateSeries();
+      changed();
+      updateRaw();
+    };
     typeName.name = 'typName';
     typeName.maxLength = 2000;
     typeLabel.append(typeName);
@@ -897,13 +961,16 @@ function editDraft(data: Draft, path: string, catalog: Catalog) {
       }
       input.value = String(source[key] ?? '');
       input.oninput = () => {
-        if (kind === 'number') {
+        if (key === 'typ') {
+          changeType(coin, input.value);
+          confirmed.checked = coin.typSicher === true;
+          updateSeries();
+        } else if (kind === 'number') {
           if (input.value) source[key] = input.valueAsNumber;
           else if (key === 'jahr') source[key] = null;
           else delete source[key];
         } else if (input.value) source[key] = input.value;
         else delete source[key];
-        if (key === 'typ') updateSeries();
         changed();
         updateRaw();
       };
@@ -919,7 +986,9 @@ function editDraft(data: Draft, path: string, catalog: Catalog) {
       panel.append(element('h2', 'Neues Stück', 'wide'));
       field('typ', 'Typkennung', 'text', true);
       updateSeries();
-      panel.append(preview, typeLabel);
+      const confirmation = element('label', '', 'confirm-type wide');
+      confirmation.append(confirmed, 'Münztyp sicher bestimmt');
+      panel.append(preview, typeLabel, confirmation);
       field('jahr', 'Jahr', 'number');
       const label = element('label', 'Jahrstatus');
       const status = element('select', '');
@@ -1015,8 +1084,10 @@ function editDraft(data: Draft, path: string, catalog: Catalog) {
         !candidate.muenzen.every((c: unknown) => c && typeof c === 'object' && !Array.isArray(c))) {
       throw new Error('Die Ergebnisdatei passt nicht zu dieser Serie.');
     }
+    verifyPhotos(data.serie.fotosatz, 'fotosatz' in candidate ? candidate.fotosatz : undefined, data.serie.nachtrag);
     newTypes.clear();
     result = candidate as DraftResult;
+    result.fotosatz = data.serie.fotosatz;
     render();
     changed();
     failure();
@@ -1027,8 +1098,7 @@ function editDraft(data: Draft, path: string, catalog: Catalog) {
   $('toSeries').href = seriesUrl(id);
   $('toSeries').textContent = 'Zur Serie ' + id;
   $('draftInfo').textContent = seriesInfo(data.serie);
-  notice($('occupied'), data.vorhanden?.length ? 'Bereits in dieser Serie erfasst · ' +
-    data.vorhanden.map(p => [p.id, positionText(p)].filter(Boolean).join(' · ')).join(', ') : '');
+  showOccupancy($('occupied'), data);
   $('draftNote').value = data.notiz;
   $('draftNote').oninput = changed;
   $('draftPhotos').replaceChildren(...photoStrip(data.serie, true));
@@ -1038,6 +1108,17 @@ function editDraft(data: Draft, path: string, catalog: Catalog) {
   failure();
   render();
   clean();
+  if (!samePhotos(data.serie.fotosatz, result.fotosatz)) {
+    failure('Dieser Entwurf hat keinen passenden Fotosatz. Bitte mit den aktuellen Fotos neu zuordnen.');
+    const reset = element('button', 'Mit aktueller Vorlage neu beginnen', 'link');
+    reset.type = 'button';
+    reset.onclick = () => {
+      if (!confirm('Bisherige Zuordnungen im Editor verwerfen? Der gespeicherte Entwurf bleibt bis zum nächsten Speichern erhalten.')) return;
+      parse(JSON.stringify({serie:id, fotosatz:data.serie.fotosatz, muenzen:[], ausgaben:result.ausgaben}));
+      reset.remove();
+    };
+    $('occupied').append(reset);
+  }
   select.onchange = showPiece;
   $('addPiece').onclick = () => {
     result.muenzen.push({bestand: null});
@@ -1082,25 +1163,30 @@ function editDraft(data: Draft, path: string, catalog: Catalog) {
     failure();
     try {
       if (rawChanged) parse(raw.value);
+      verifyPhotos(data.serie.fotosatz, result.fotosatz, data.serie.nachtrag);
       if (dirty || version === 0) {
-        const body = JSON.stringify({serie:id, version, ergebnis:result, notiz:$('draftNote').value});
-        const saved = await request<{version:number}>(path + '/entwurf', {
-          method:'POST', headers:{...headers, 'Content-Type':'application/json'}, body
-        });
+        const body = {serie:id, version, ergebnis:result, notiz:$('draftNote').value};
+        const saved = await api(path + '/entwurf', (v): v is {version: number} =>
+          record(v) && v.serie === id && v.version === version + 1, 'POST', body);
         version = saved.version;
         render(select.selectedIndex);
         clean();
       }
       if (!review) return;
-      const stats = await postAssignment<Assignment>(path + '/pruefen', JSON.stringify({serie:id, version}));
-      if (!stats.vorschau || stats.zuordnungen?.length !== result.muenzen.length) {
+      const stats = await api(path + '/pruefen', (v): v is Assignment =>
+        record(v) && v.serie === id && v.version === version && identifier(v.vorschau) &&
+        [v.neu, v.bekannt, v.anzahl].every(Number.isSafeInteger) && assignments(v.zuordnungen) &&
+        record(v.fotosatz), 'POST', {serie:id, version});
+      if (!stats.vorschau || stats.zuordnungen?.length !== result.muenzen.length ||
+          !samePhotos(data.serie.fotosatz, stats.fotosatz)) {
         throw new Error('Die Vorschau ist unvollständig. Bitte prüfe den Entwurf erneut.');
       }
       $('reviewCount').textContent = 'Serie ' + id + ' · ' + seriesTitle(data.serie) + ' · ' + stats.neu + ' neu, ' +
         stats.bekannt + ' bekannt, insgesamt ' + stats.anzahl + ' Stück in der Serie. ' +
         'Vor der Übernahme wird automatisch eine Sicherung erstellt.';
-      $('places').replaceChildren(...assignmentList(stats, result.muenzen));
-      pending = {path, body:JSON.stringify({serie:id, version, vorschau:stats.vorschau})};
+      $('places').replaceChildren(...assignmentList(stats, result.muenzen, data.serie));
+      $('places').scrollTop = 0;
+      pending = {path, body:{serie:id, version, vorschau:stats.vorschau}};
       $('confirm').disabled = false;
       notice($('importError'));
       fields.disabled = false;
@@ -1108,9 +1194,17 @@ function editDraft(data: Draft, path: string, catalog: Catalog) {
     } catch (error) {
       failure(errorText(error));
       if (error instanceof RequestError && error.status === 409) {
+        $('compare').hidden = true;
+        $('reconcile').onclick = null;
         try {
-          const latest = await request<Draft>(path + '/entwurf');
+          const latest = await api(path + '/entwurf', isDraft);
           if (latest.serie.status !== 'offen') return failure('Serie bereits übernommen.');
+          if (!samePhotos(data.serie.fotosatz, latest.serie.fotosatz) ||
+              latest.serie.anzahl !== data.serie.anzahl ||
+              JSON.stringify(data.abgleich) !== JSON.stringify(latest.abgleich) ||
+              JSON.stringify(data.bildbelegung) !== JSON.stringify(latest.bildbelegung)) {
+            return failure('Fotos, Kontrollzahl oder Belegung haben sich geändert. Eigene Eingaben separat sichern, die Seite neu laden und die Zuordnungen prüfen.');
+          }
           if (latest.version === version) return;
           $('serverDraft').value = JSON.stringify({notiz:latest.notiz, ergebnis:latest.ergebnis}, null, 2);
           $('compare').hidden = false;

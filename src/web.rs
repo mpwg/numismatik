@@ -20,6 +20,7 @@ use axum::{
 };
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     env,
     io::{Seek, Write},
@@ -29,6 +30,10 @@ use std::{
 };
 use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
+use tower_http::compression::{
+    CompressionLayer, CompressionLevel, Predicate,
+    predicate::{NotForContentType, SizeAbove},
+};
 
 #[derive(Clone)]
 pub(crate) struct App {
@@ -36,6 +41,8 @@ pub(crate) struct App {
     pub proxy: Option<IpAddr>,
     pub origin: Option<String>,
     pub processing: Arc<Semaphore>,
+    pub uploads: Arc<Semaphore>,
+    pub reports: Arc<Semaphore>,
 }
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -76,6 +83,7 @@ async fn boundary(
     mut req: Request,
     next: Next,
 ) -> Response {
+    let start = std::time::Instant::now();
     let api = req.uri().path().starts_with("/api/");
     let mut res = if authorised(&state, &req, peer.ip()) {
         let local =
@@ -111,8 +119,18 @@ async fn boundary(
             res.headers_mut().insert(header::ALLOW, methods);
         }
     }
+    if api {
+        let duration = format!("app;dur={:.1}", start.elapsed().as_secs_f64() * 1000.);
+        if let Ok(value) = HeaderValue::try_from(duration) {
+            res.headers_mut().insert("server-timing", value);
+        }
+    }
+    // Nur ein erfolgreich ausgeliefertes, unveränderliches Programm-Asset
+    // trägt selbst eine Cache-Regel. Ablehnungen bleiben immer privat.
+    res.headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("private, no-store"));
     for (name, value) in [
-        ("cache-control", "private, no-store"),
         ("referrer-policy", "no-referrer"),
         ("x-frame-options", "DENY"),
         ("x-content-type-options", "nosniff"),
@@ -134,6 +152,25 @@ async fn blocking<T: Send + 'static>(
         .await
         .map_err(|_| Error::new(500, "Auftrag fehlgeschlagen."))?
 }
+// Eingehende Daten, Dekodierung und QuickJS dürfen einander nicht blockieren.
+// Teure Jobs behalten ihr Permit auch nach Abbruch der HTTP-Verbindung.
+async fn slot(queue: &Arc<Semaphore>) -> Result<tokio::sync::OwnedSemaphorePermit> {
+    let busy = || Error::new(503, "Verarbeitung belegt. Bitte später erneut versuchen.");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        queue.clone().acquire_owned(),
+    )
+    .await
+    .map_err(|_| busy())?
+    .map_err(|_| busy())
+}
+
+async fn receive<T>(input: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(std::time::Duration::from_secs(180), input)
+        .await
+        .map_err(|_| Error::new(408, "Zeitlimit für die Übertragung überschritten."))?
+}
+
 impl App {
     async fn transaction<T: Send + 'static>(
         &self,
@@ -167,6 +204,22 @@ async fn health(State(app): State<App>) -> Result<Json<Value>> {
 async fn catalog(State(app): State<App>) -> Result<Json<Value>> {
     app.transaction(false, store::collection).await.map(Json)
 }
+async fn index(State(app): State<App>) -> Result<Json<Value>> {
+    app.transaction(false, store::catalog_index).await.map(Json)
+}
+
+async fn scoped(app: App, id: String, scope: store::Scope) -> Result<Json<Value>> {
+    app.transaction(false, move |db| store::scoped_view(db, &id, scope))
+        .await
+        .map(Json)
+}
+
+async fn coin_view(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
+    app.transaction(false, move |db| store::coin_view(db, &id))
+        .await
+        .map(Json)
+}
+
 async fn specimen(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
     app.transaction(false, move |db| {
         let number = store::coin_number(&id)?;
@@ -187,15 +240,9 @@ async fn specimen(State(app): State<App>, Path(id): Path<String>) -> Result<Json
 }
 
 async fn one_list(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
-    app.transaction(false, move |db| {
-        listen::all(db)?["listen"]
-            .as_array()
-            .and_then(|lists| lists.iter().find(|list| list["id"] == id))
-            .cloned()
-            .map(Json)
-            .ok_or_else(|| Error::new(404, "Checkliste fehlt."))
-    })
-    .await
+    app.transaction(false, move |db| listen::one(db, &id))
+        .await
+        .map(Json)
 }
 
 async fn lists(State(app): State<App>) -> Result<Json<Value>> {
@@ -295,86 +342,92 @@ async fn apply(
         .map(Json)
 }
 async fn upload(State(app): State<App>, mut form: Multipart) -> Result<(StatusCode, Json<Value>)> {
-    let _permit = app
-        .processing
-        .acquire()
-        .await
-        .map_err(|_| Error::new(503, "Aufnahme belegt."))?;
-    let mut fields = json!({});
-    let mut images = Vec::new();
-    let mut visited = std::collections::BTreeSet::new();
-    let mut total = 0;
-    while let Some(mut item) = form
-        .next_field()
-        .await
-        .map_err(|e| Error::new(e.status().as_u16(), "Ungültige oder zu große Bildserie."))?
-    {
-        let name = item.name().unwrap_or("").to_owned();
-        check(
-            name == "detail" || visited.insert(name.clone()),
-            "Doppeltes Eingabefeld.",
-        )?;
-        let image = matches!(name.as_str(), "vorn" | "hinten" | "detail");
-        let filename = item
-            .file_name()
-            .unwrap_or("")
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or("")
-            .chars()
-            .take(200)
-            .collect::<String>();
-        let mut buf = Vec::new();
-        while let Some(chunk) = item
-            .chunk()
+    let _upload = slot(&app.uploads).await?;
+    let (fields, raw) = receive(async {
+        let mut fields = json!({});
+        let mut images = Vec::new();
+        let mut visited = std::collections::BTreeSet::new();
+        let mut total = 0;
+        while let Some(mut item) = form
+            .next_field()
             .await
-            .map_err(|e| Error::new(e.status().as_u16(), "Datei konnte nicht gelesen werden."))?
+            .map_err(|e| Error::new(e.status().as_u16(), "Ungültige oder zu große Bildserie."))?
         {
-            total += chunk.len();
-            if buf.len() + chunk.len() > if image { 30 * 1024 * 1024 } else { 8192 }
-                || total > 120 * 1024 * 1024
-            {
-                return Err(Error::new(
-                    413,
-                    "Datei zu groß. Höchstens 30 MiB je Bild und 120 MiB insgesamt.",
-                ));
+            let name = item.name().unwrap_or("").to_owned();
+            check(
+                name == "detail" || visited.insert(name.clone()),
+                "Doppeltes Eingabefeld.",
+            )?;
+            let image = matches!(name.as_str(), "vorn" | "hinten" | "detail");
+            let filename = item
+                .file_name()
+                .unwrap_or("")
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(200)
+                .collect::<String>();
+            let mut buf = Vec::new();
+            while let Some(chunk) = item.chunk().await.map_err(|e| {
+                Error::new(e.status().as_u16(), "Datei konnte nicht gelesen werden.")
+            })? {
+                total += chunk.len();
+                if buf.len() + chunk.len() > if image { 30 * 1024 * 1024 } else { 8192 }
+                    || total > 120 * 1024 * 1024
+                {
+                    return Err(Error::new(
+                        413,
+                        "Datei zu groß. Höchstens 30 MiB je Bild und 120 MiB insgesamt.",
+                    ));
+                }
+                buf.extend_from_slice(&chunk);
             }
-            buf.extend_from_slice(&chunk);
+            if image {
+                check(
+                    name != "detail" || images.iter().filter(|(k, _, _)| k == "detail").count() < 4,
+                    "Höchstens vier Detailaufnahmen.",
+                )?;
+                images.push((name, buf, filename));
+            } else {
+                check(
+                    matches!(
+                        name.as_str(),
+                        "album"
+                            | "name"
+                            | "art"
+                            | "modus"
+                            | "notiz"
+                            | "anzahl"
+                            | "blatt"
+                            | "wiederaufnahme"
+                            | "version"
+                    ),
+                    "Unerwartetes Eingabefeld.",
+                )?;
+                let text =
+                    String::from_utf8(buf).map_err(|_| Error::bad("Ungültiges Textfeld."))?;
+                fields[&name] = match name.as_str() {
+                    "anzahl" if text.is_empty() => Value::Null,
+                    "anzahl" | "blatt" | "version" => json!(
+                        text.parse::<u32>()
+                            .map_err(|_| Error::bad("Ungültige Zahl."))?
+                    ),
+                    _ => Value::String(text),
+                };
+            }
         }
-        if image {
-            check(
-                name != "detail" || images.iter().filter(|(k, _)| k == "detail").count() < 4,
-                "Höchstens vier Detailaufnahmen.",
-            )?;
-            let pic = blocking(move || photo::picture(buf, &filename)).await?;
-            images.push((name, pic));
-        } else {
-            check(
-                matches!(
-                    name.as_str(),
-                    "album"
-                        | "name"
-                        | "art"
-                        | "modus"
-                        | "notiz"
-                        | "anzahl"
-                        | "blatt"
-                        | "wiederaufnahme"
-                        | "version"
-                ),
-                "Unerwartetes Eingabefeld.",
-            )?;
-            let text = String::from_utf8(buf).map_err(|_| Error::bad("Ungültiges Textfeld."))?;
-            fields[&name] = match name.as_str() {
-                "anzahl" if text.is_empty() => Value::Null,
-                "anzahl" | "blatt" | "version" => json!(
-                    text.parse::<u32>()
-                        .map_err(|_| Error::bad("Ungültige Zahl."))?
-                ),
-                _ => Value::String(text),
-            };
-        }
-    }
+        Ok((fields, images))
+    })
+    .await?;
+    let permit = slot(&app.processing).await?;
+    let images = blocking(move || {
+        let _permit = permit;
+        raw.into_iter()
+            .map(|(name, data, filename)| Ok((name, photo::picture(data, &filename)?)))
+            .collect::<Result<Vec<_>>>()
+    })
+    .await?;
     app.transaction(true, move |db| {
         let uid = store::new_batch(db, &fields, &images)?;
         Ok((
@@ -384,6 +437,13 @@ async fn upload(State(app): State<App>, mut form: Multipart) -> Result<(StatusCo
     })
     .await
 }
+async fn thumbnail(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
+    let raw = app
+        .transaction(false, move |db| crate::thumbnails::read(db, &id))
+        .await?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg")], raw).into_response())
+}
+
 async fn image(app: App, id: String, small: bool) -> Result<Response> {
     let sql = if small {
         "SELECT avif FROM previews WHERE id=?"
@@ -426,13 +486,84 @@ async fn export(State(app): State<App>, Path(id): Path<String>) -> Result<Respon
         .into_response())
 }
 
+const ASSETS: &[(&str, &[u8])] = &[
+    (
+        "/navigation.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/navigation.js")),
+    ),
+    (
+        "/export.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/export.js")),
+    ),
+    (
+        "/aufnahme/zuordnung.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/aufnahme/zuordnung.js")),
+    ),
+    (
+        "/orte.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/pages/orte.js")),
+    ),
+    (
+        "/navigation.css",
+        include_bytes!("../public/navigation.css"),
+    ),
+    ("/orte.css", include_bytes!("../public/orte.css")),
+    ("/archiv.css", include_bytes!("../public/archiv.css")),
+    ("/listen.css", include_bytes!("../public/listen.css")),
+    (
+        "/aufnahme/aufnahme.css",
+        include_bytes!("../public/aufnahme/aufnahme.css"),
+    ),
+    (
+        "/werte.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/werte.js")),
+    ),
+    (
+        "/suche.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/suche.js")),
+    ),
+    (
+        "/api.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/api.js")),
+    ),
+    (
+        "/dom.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/dom.js")),
+    ),
+    (
+        "/katalog.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/katalog.js")),
+    ),
+    (
+        "/listen.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/listen.js")),
+    ),
+    (
+        "/archiv.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/pages/archiv.js")),
+    ),
+    (
+        "/aufnahme/aufnahme.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/pages/aufnahme/aufnahme.js")),
+    ),
+];
+
+fn asset_path(path: &str, content: &[u8]) -> String {
+    format!("/static/{}{path}", hex::encode(Sha256::digest(content)))
+}
+
 fn page(template: &str) -> axum::routing::MethodRouter<App> {
-    let html = Bytes::from(
-        template
-            .replace("{{navigation}}", include_str!("../public/navigation.html"))
-            .replace("{{version}}", env!("CARGO_PKG_VERSION"))
-            .replace("{{repository}}", env!("CARGO_PKG_REPOSITORY")),
-    );
+    let mut html = template
+        .replace("{{navigation}}", include_str!("../public/navigation.html"))
+        .replace("{{version}}", env!("CARGO_PKG_VERSION"))
+        .replace("{{repository}}", env!("CARGO_PKG_REPOSITORY"));
+    for &(path, content) in ASSETS {
+        let quoted = format!("\"{path}\"");
+        if html.contains(&quoted) {
+            html = html.replace(&quoted, &format!("\"{}\"", asset_path(path, content)));
+        }
+    }
+    let html = Bytes::from(html);
     get(move || {
         let body = html.clone();
         async move { axum::response::Html(body) }
@@ -463,7 +594,7 @@ async fn status(State(app): State<App>) -> Result<Json<Value>> {
 }
 
 async fn backup(State(app): State<App>) -> Result<Json<Value>> {
-    app.transaction(true, |db| {
+    app.transaction(false, |db| {
         Ok(Json(json!({"sicherung":crate::draft::backup(db)?})))
     })
     .await
@@ -541,6 +672,21 @@ pub(crate) fn router(state: App) -> Router {
         .route("/api/v1/openapi.json", get(openapi::document))
         .route("/api/v1/sitzung", get(session))
         .route("/api/v1/bestand", get(catalog))
+        .route("/api/v1/katalog", get(index))
+        .route("/api/v1/miniaturen/{id}", get(thumbnail))
+        .route("/api/v1/muenzen/{id}/ansicht", get(coin_view))
+        .route(
+            "/api/v1/fotos/{id}/ansicht",
+            get(|State(a), Path(id)| scoped(a, id, store::Scope::Photo)),
+        )
+        .route(
+            "/api/v1/aufbewahrung/{id}/ansicht",
+            get(|State(a), Path(id)| scoped(a, id, store::Scope::Box)),
+        )
+        .route(
+            "/api/v1/bereiche/{id}/ansicht",
+            get(|State(a), Path(id)| scoped(a, id, store::Scope::Area)),
+        )
         .route("/api/v1/checklisten", get(lists).post(create_list))
         .route(
             "/api/v1/checklisten/{id}",
@@ -596,69 +742,27 @@ pub(crate) fn router(state: App) -> Router {
     ] {
         routes = routes.route(path, place_page.clone());
     }
-    let assets: &[(&str, &[u8])] = &[
-        (
-            "/navigation.js",
-            include_bytes!(concat!(env!("OUT_DIR"), "/navigation.js")),
-        ),
-        (
-            "/export.js",
-            include_bytes!(concat!(env!("OUT_DIR"), "/export.js")),
-        ),
-        (
-            "/aufnahme/zuordnung.js",
-            include_bytes!(concat!(env!("OUT_DIR"), "/aufnahme/zuordnung.js")),
-        ),
-        (
-            "/orte.js",
-            include_bytes!(concat!(env!("OUT_DIR"), "/orte.js")),
-        ),
-        (
-            "/navigation.css",
-            include_bytes!("../public/navigation.css"),
-        ),
-        ("/orte.css", include_bytes!("../public/orte.css")),
-        ("/archiv.css", include_bytes!("../public/archiv.css")),
-        ("/listen.css", include_bytes!("../public/listen.css")),
-        (
-            "/aufnahme/aufnahme.css",
-            include_bytes!("../public/aufnahme/aufnahme.css"),
-        ),
-        (
-            "/werte.js",
-            include_bytes!(concat!(env!("OUT_DIR"), "/werte.js")),
-        ),
-        (
-            "/suche.js",
-            include_bytes!(concat!(env!("OUT_DIR"), "/suche.js")),
-        ),
-        (
-            "/dom.js",
-            include_bytes!(concat!(env!("OUT_DIR"), "/dom.js")),
-        ),
-        (
-            "/katalog.js",
-            include_bytes!(concat!(env!("OUT_DIR"), "/katalog.js")),
-        ),
-        (
-            "/listen.js",
-            include_bytes!(concat!(env!("OUT_DIR"), "/listen.js")),
-        ),
-        (
-            "/archiv.js",
-            include_bytes!(concat!(env!("OUT_DIR"), "/archiv.js")),
-        ),
-        (
-            "/aufnahme/aufnahme.js",
-            include_bytes!(concat!(env!("OUT_DIR"), "/aufnahme/aufnahme.js")),
-        ),
-    ];
-    for &(path, content) in assets {
+    for &(path, content) in ASSETS {
         let mime = if path.ends_with(".css") {
             "text/css; charset=utf-8"
         } else {
             "text/javascript; charset=utf-8"
         };
+        routes = routes.route(
+            &asset_path(path, content),
+            get(move || async move {
+                (
+                    [
+                        (header::CONTENT_TYPE, mime),
+                        (
+                            header::CACHE_CONTROL,
+                            "private, max-age=31536000, immutable",
+                        ),
+                    ],
+                    content,
+                )
+            }),
+        );
         routes = routes.route(
             path,
             get(move || async move { ([(header::CONTENT_TYPE, mime)], content) }),
@@ -666,6 +770,16 @@ pub(crate) fn router(state: App) -> Router {
     }
     routes
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
+        .layer(
+            CompressionLayer::new()
+                .gzip(true)
+                .quality(CompressionLevel::Precise(4))
+                .compress_when(
+                    SizeAbove::new(512)
+                        .and(NotForContentType::IMAGES)
+                        .and(NotForContentType::const_new("application/gzip")),
+                ),
+        )
         .layer(middleware::from_fn_with_state(state.clone(), boundary))
         .with_state(state)
 }
@@ -692,6 +806,8 @@ pub async fn serve(db: PathBuf) -> Result<()> {
         proxy,
         origin,
         processing: Arc::new(Semaphore::new(1)),
+        uploads: Arc::new(Semaphore::new(1)),
+        reports: Arc::new(Semaphore::new(1)),
     });
     let addr = env::var("LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(addr).await?;

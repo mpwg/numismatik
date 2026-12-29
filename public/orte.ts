@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { mountNavigation, type Role } from './navigation.js';
+import { api, identified, identifier, isAlbum, isArea, isCoin, readCatalog, readPlaces, record, region, session } from './api.js';
+import { mountNavigation } from './navigation.js';
 import { node, span, type Content } from './dom.js';
 import {
+  ortswahl,
   standort,
   titel,
   seat,
+  zielort,
   type Collection,
   type Coin,
   type Album,
@@ -49,31 +52,12 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : 'Bitte erneut versuchen.';
 }
 
-async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const multipart = body instanceof FormData;
-  const r = await fetch(base + path, {
-    method,
-    headers:
-      body === undefined
-        ? {}
-        : { 'X-Numismatik': '1', ...(!multipart && { 'Content-Type': 'application/json' }) },
-    body: multipart ? body : JSON.stringify(body),
-    cache: 'no-store',
-  });
-  if (r.redirected || r.status === 401) throw new Error('Sitzung abgelaufen. Bitte erneut anmelden.');
-  if (r.status === 403) throw new Error('Keine Berechtigung für diesen Vorgang.');
-  const result = await r.json().catch(() => null);
-  if (!r.ok || result === null)
-    throw new Error(result?.error || 'Anfrage fehlgeschlagen (' + r.status + ').');
-  return result;
-}
-
 // Rückmeldungen bleiben beim auslösenden Formular. Jede Änderung verwirft
 // eine bestehende Freigabe, auch wenn sie später zurückgenommen wird.
 function action(
   title: string,
   children: Content[],
-  submit: (approval?: string) => Promise<{ text: string; token?: string } | void>,
+  submit: (approval?: string) => Promise<{ text: string | HTMLElement; token?: string } | void>,
 ) {
   const button = node('button', { type: 'submit', class: 'solid' }, title);
   const output = node('div', { role: 'status', tabindex: -1 });
@@ -98,7 +82,7 @@ function action(
       reset();
       if (answer) {
         approval = answer.token;
-        output.textContent = answer.text;
+        output.replaceChildren(answer.text);
         if (approval) button.textContent = 'Bestätigen und übernehmen';
       }
     } catch (error) {
@@ -126,8 +110,9 @@ function boxForm(box?: Album) {
     box ? 'Namen speichern' : 'Behälter anlegen',
     [row(!box && label('Kennung', code), !box && label('Art', kind), label('Name', name))],
     async () => {
-      const result = await api<Album>(
+      const result = await api(
         '/aufbewahrung' + (box ? '/' + box.id : ''),
+        isAlbum,
         box ? 'PATCH' : 'POST',
         box
           ? { name: name.value, version: box.version }
@@ -176,7 +161,7 @@ function coverPanel(data: Collection, box: Album, edit: boolean) {
     [node('fieldset', {}, node('legend', {}, 'Einband auswählen'), options)],
     async () => {
       const selected = options.querySelector<HTMLInputElement>('input:checked')!;
-      await api<Album>('/aufbewahrung/' + box.id, 'PATCH', {
+      await api('/aufbewahrung/' + box.id, isAlbum, 'PATCH', {
         version: box.version,
         einband: selected.value || null,
       });
@@ -201,7 +186,7 @@ function areaForm(data: Collection, box: Album, area?: Bereich) {
       area && node('p', {}, 'Beim Wechsel des Behälters ziehen alle belegten Plätze mit.'),
     ],
     async () => {
-      const result = await api<Bereich>('/bereiche' + (area ? '/' + area.id : ''), area ? 'PATCH' : 'POST', {
+      const result = await api('/bereiche' + (area ? '/' + area.id : ''), isArea, area ? 'PATCH' : 'POST', {
         album: boxes.value,
         blatt: place.valueAsNumber,
         name: name.value,
@@ -214,6 +199,7 @@ function areaForm(data: Collection, box: Album, area?: Bereich) {
 
 function move(data: Collection, coin: Coin) {
   if (!Object.values(data.alben).length) content.append(group('Ersten Behälter anlegen', boxForm()));
+  const current = ortswahl(coin);
   const destination = select(
     [
       ['lose', 'Lose'],
@@ -224,7 +210,7 @@ function move(data: Collection, coin: Coin) {
           .map<[string, string]>((a) => ['bereich:' + a.id, b.name + ' · ' + a.blatt + ' · ' + a.name]),
       ]),
     ],
-    coin.bereich ? 'bereich:' + coin.bereich : coin.album ? 'album:' + coin.album : 'lose',
+    current,
   );
   const line = number(),
     pocket = number(),
@@ -236,31 +222,34 @@ function move(data: Collection, coin: Coin) {
   );
   const refresh = () => {
     fields.hidden = destination.value === 'lose';
-    line.required = !!(pocket.value || pos.value) && !fields.hidden;
-    pocket.required = !!(line.value || pos.value) && !fields.hidden;
+    const custom = pos.value.trim() !== '' && pos.value.trim() !== 'einzeln';
+    line.required = !!(pocket.value || custom) && !fields.hidden;
+    pocket.required = !!(line.value || custom) && !fields.hidden;
   };
-  destination.onchange = () => {
-    line.value = pocket.value = pos.value = '';
+  const setPlace = () => {
+    const original = destination.value === current;
+    line.value = original ? String(coin.reihe ?? '') : '';
+    pocket.value = original ? String(coin.fach ?? '') : '';
+    pos.value = original ? coin.lage ?? '' : '';
     refresh();
   };
+  destination.onchange = setPlace;
   fields.oninput = refresh;
-  refresh();
+  setPlace();
   content.append(
     node('p', {}, 'Aktuell in der Sammlung · ', standort(coin)),
     action('Umlagern', [label('Neuer Aufbewahrungsort', destination), fields], async () => {
-      const [kind, key] = destination.value.split(':');
-      const ort =
-        kind === 'lose'
-          ? null
-          : {
-              [kind]: key,
-              ...(line.value && {
-                reihe: line.valueAsNumber,
-                fach: pocket.valueAsNumber,
-                lage: pos.value.trim() || 'einzeln',
-              }),
-            };
-      await api('/muenzen/' + coin.id + '/ort', 'POST', { version: coin.version, ort });
+      const ort = zielort(
+        coin,
+        destination.value,
+        line.value ? line.valueAsNumber : null,
+        pocket.value ? pocket.valueAsNumber : null,
+        pos.value,
+      );
+      if (ort === undefined) return { text: 'Aufbewahrungsort unverändert.' };
+      if (coin.fach != null && !line.value && !confirm('Den bisherigen Fachplatz ohne neues Fach freigeben?'))
+        return { text: 'Aufbewahrungsort unverändert.' };
+      await api('/muenzen/' + coin.id + '/ort', isCoin, 'POST', { version: coin.version, ort });
       location.assign('/muenzen/' + coin.id);
     }),
   );
@@ -283,7 +272,53 @@ function coinList(coins: Coin[], data: Collection, edit: boolean) {
   if (!coins.length) content.append(node('p', {}, 'Hier liegen gerade keine Münzen.'));
 }
 
-type Changes = { vorschau?: string; plaetze: { id: string; von: number; fach: number }[] };
+type Picture = { breite: number; hoehe: number; bereich: Coin['vorn']; sha256: string };
+type Change = { id: string; von: number; fach: number } & Partial<
+  Pick<Coin, 'typ' | 'typSicher' | 'jahr' | 'jahrStatus'> & { vorn: Picture; hinten: Picture }
+>;
+type Changes = { vorschau?: string; serie: string | null; plaetze: Change[] };
+
+function isChanges(value: unknown): value is Changes {
+  const picture = (p: unknown) =>
+    record(p) && Number.isSafeInteger(p.breite) && Number.isSafeInteger(p.hoehe) &&
+    region(p.bereich) && identifier(p.sha256);
+  return record(value) && (value.serie === null || identifier(value.serie)) &&
+    identifier(value.vorschau) && Array.isArray(value.plaetze) && value.plaetze.every(p =>
+      identified(p) && Number.isSafeInteger(p.von) && Number.isSafeInteger(p.fach) &&
+      (p.vorn === undefined || (picture(p.vorn) && picture(p.hinten) &&
+        identifier(p.typ) && typeof p.typSicher === 'boolean' && identifier(p.jahrStatus))),
+    );
+}
+
+function previewPhoto(file: File, side: string, picture: Picture) {
+  const [x, y, d, angle] = picture.bereich;
+  const marker = node('span', { class: 'region' });
+  marker.style.left = (100 * x) / picture.breite + '%';
+  marker.style.top = (100 * y) / picture.hoehe + '%';
+  marker.style.width = (100 * d) / picture.breite + '%';
+  const img = node('img', { alt: side, decoding: 'async' });
+  const image = node('div', { class: 'preview-photo' }, img, marker);
+  const url = URL.createObjectURL(file);
+  img.onload = () => URL.revokeObjectURL(url);
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+    image.replaceChildren('Dieses Bild lässt sich im Browser nicht anzeigen.');
+  };
+  img.src = url;
+  return node(
+    'figure',
+    {},
+    image,
+    node(
+      'figcaption',
+      {},
+      side + ' · ' + picture.breite + ' × ' + picture.hoehe + ' px',
+      node('p', {}, 'Mitte (' + x + ', ' + y + ') · Ø ' + d + ' px · ' + angle + '°'),
+      node('small', {}, 'SHA-256 · ' + picture.sha256),
+    ),
+  );
+}
+
 function rearrange(coins: Coin[], place: { album: string } | { bereich: string }, line: number) {
   const issues = node('textarea', { rows: 3, placeholder: '{"MUSTER":{"name":"Musterstück"}}' });
   const readObject = (area: HTMLTextAreaElement): Record<string, unknown> => {
@@ -308,6 +343,7 @@ function rearrange(coins: Coin[], place: { album: string } | { bereich: string }
         y = number(null, 0, 99999),
         d = number(),
         angle = number(0, -360, 360);
+      for (const input of [x, y, d, angle]) input.step = 'any';
       return {
         elements: row(
           label('Mitte X', x),
@@ -357,6 +393,7 @@ function rearrange(coins: Coin[], place: { album: string } | { bereich: string }
     async (approval) => {
       const form = new FormData();
       const plaetze = [];
+      const pairs = new Map<string, { front: File; back: File; fields: Record<string, unknown> }>();
       for (const { coin, target, front, back, rects, corrections } of fields) {
         const a = front.files?.[0],
           b = back.files?.[0],
@@ -372,32 +409,63 @@ function rearrange(coins: Coin[], place: { album: string } | { bereich: string }
             throw new Error('Bildausschnitte vollständig angeben.');
           form.append('vorn', a);
           form.append('hinten', b);
-          plaetze.push({ ...item, vorn, hinten, felder: readObject(corrections) });
+          const felder = readObject(corrections);
+          pairs.set(coin.id, { front: a, back: b, fields: felder });
+          plaetze.push({ ...item, vorn, hinten, felder });
         } else plaetze.push(item);
       }
       if (!plaetze.length) throw new Error('Wähle neue Zielfächer oder neue Bildpaare.');
       if (form.has('vorn') && form.getAll('vorn').length !== plaetze.length)
         throw new Error('Beim Tausch mit Nahaufnahmen braucht jedes beteiligte Stück ein Bildpaar.');
+      const ausgaben = readObject(issues);
       form.append(
         'auftrag',
-        JSON.stringify({ ...place, reihe: line, plaetze, ausgaben: readObject(issues), vorschau: approval }),
+        JSON.stringify({ ...place, reihe: line, plaetze, ausgaben, vorschau: approval }),
       );
-      const result = await api<Changes>('/umsortieren', 'POST', form);
+      const result = await api('/umsortieren', isChanges, 'POST', form);
       if (approval) {
         location.reload();
         return;
       }
-      return {
-        token: result.vorschau,
-        text:
-          result.plaetze.map((p) => p.id + ' · Fach ' + p.von + ' → ' + p.fach).join(' / ') +
-          ' · Vor der Übernahme wird eine Sicherung erstellt.',
-      };
+      if (!result.vorschau || result.plaetze.length !== plaetze.length)
+        throw new Error('Die Vorschau ist unvollständig. Bitte erneut prüfen.');
+      const preview = node('div', { class: 'reorder-preview' }, node('h3', {}, 'Reihe ' + line + ' prüfen'));
+      if (pairs.size) {
+        preview.append(
+          node('p', {}, result.serie ? 'Zielserie · ' + result.serie : 'Für die Fotos entsteht eine neue Serie.'),
+        );
+      }
+      for (const [i, p] of result.plaetze.entries()) {
+        if (p.id !== plaetze[i].id || p.fach !== plaetze[i].fach)
+          throw new Error('Die Zuordnung weicht vom Auftrag ab. Bitte erneut prüfen.');
+        preview.append(
+          node('h4', {}, p.id + ' · Fach ' + p.von + (p.fach === p.von ? ' bleibt' : ' → ' + p.fach)),
+        );
+        const pair = pairs.get(p.id);
+        if (!pair) continue;
+        if (!p.vorn || !p.hinten || !p.typ || p.typSicher == null || !p.jahrStatus)
+          throw new Error('Bildpaar oder Bestimmung fehlt in der Vorschau. Bitte erneut prüfen.');
+        preview.append(
+          node(
+            'p',
+            {},
+            p.typ + (p.typSicher ? ' · bestätigt' : ' · unsicher') +
+              ' · Jahr ' + (p.jahr ? p.jahr + ' · ' : '') + p.jahrStatus,
+          ),
+          row(previewPhoto(pair.front, 'Vorderseite', p.vorn), previewPhoto(pair.back, 'Rückseite', p.hinten)),
+        );
+        if (Object.keys(pair.fields).length)
+          preview.append(node('p', {}, 'Korrekturen · ' + JSON.stringify(pair.fields)));
+      }
+      if (Object.keys(ausgaben).length)
+        preview.append(node('p', {}, 'Neue Münztypen · ' + JSON.stringify(ausgaben)));
+      preview.append('Vor der Übernahme wird eine Sicherung erstellt.');
+      return { token: result.vorschau, text: preview };
     },
   );
 }
 
-function storage(data: Collection, edit: boolean) {
+function storage(data: Collection, edit: boolean, counts?: Map<string | null, number>) {
   const overview = link('/aufbewahrung', 'Aufbewahrung');
   const current = page.searchParams.get('muenze');
   if (current && !id) {
@@ -412,7 +480,7 @@ function storage(data: Collection, edit: boolean) {
   if (!id) {
     heading('Aufbewahrung');
     const boxes = Object.values(data.alben);
-    const total = (id: string | null) => data.muenzen.filter((c) => c.album === id).length;
+    const total = (id: string | null) => counts?.get(id) ?? 0;
     const count = (n: number) => (n === 1 ? '1 Münze' : n + ' Münzen');
     content.append(
       node(
@@ -560,13 +628,14 @@ async function administration() {
     );
   } else if (id === 'integritaet') {
     heading('Integrität prüfen', trail);
-    const r = await api<{
+    const r = await api('/verwaltung/integritaet', (v): v is {
       integritaet: string;
       verweise: number;
       muenzen: number;
       bilder: number;
       offen: number;
-    }>('/verwaltung/integritaet');
+    } => record(v) && identifier(v.integritaet) &&
+      [v.verweise, v.muenzen, v.bilder, v.offen].every(Number.isSafeInteger));
     content.append(
       node(
         'dl',
@@ -593,7 +662,8 @@ async function administration() {
           ),
         ],
         async () => {
-          const answer = await api<{ sicherung: string }>('/verwaltung/sicherungen', 'POST', {});
+          const answer = await api('/verwaltung/sicherungen', (v): v is { sicherung: string } =>
+            record(v) && identifier(v.sicherung), 'POST', {});
           return { text: 'Sicherung geprüft und gespeichert · ' + answer.sicherung };
         },
       ),
@@ -621,8 +691,11 @@ async function administration() {
           body.append('index', file.files![0]);
           for (const f of photos.files!) body.append('fotos', f);
           if (approval) body.append('vorschau', approval);
-          const answer = await api<{ vorschau?: string; ergebnis: { anzahl: number } }>(
+          const answer = await api(
             '/verwaltung/erstimport',
+            (v): v is { vorschau?: string; ergebnis: { anzahl: number } } =>
+              record(v) && record(v.ergebnis) && Number.isSafeInteger(v.ergebnis.anzahl) &&
+              (approval ? identifier(v.sicherung) : identifier(v.vorschau)),
             'POST',
             body,
           );
@@ -639,23 +712,22 @@ async function administration() {
   }
 }
 async function start() {
-  const { rolle } = await api<{ rolle: Role }>('/sitzung');
+  const overview = section === 'aufbewahrung' && !id;
+  const current = overview && page.searchParams.get('muenze');
+  const [ { rolle }, places, data ] = await Promise.all([
+    session(),
+    overview ? readPlaces() : null,
+    current ? readCatalog('/muenzen/' + encodeURIComponent(current) + '/ansicht')
+      : section !== 'verwaltung' && id ? readCatalog('/' + section + '/' + encodeURIComponent(id) + '/ansicht')
+      : null,
+  ]);
   const edit = rolle !== 'lesen';
   mountNavigation(rolle);
-  if (section === 'verwaltung') await administration();
-  else {
-    const data = await api<Collection>('/bestand');
-    if (section === 'fotos') {
-      let p = Object.values(data.fotos).find((f) => f.id === id);
-      if (!p) {
-        const { serien } = await api<{ serien: { fotos: Photo[] }[] }>('/aufnahmen');
-        p = serien.flatMap((s) => s.fotos).find((f) => f.id === id);
-      }
-      if (!p) throw new Error('Dieses Foto gibt es nicht.');
-      photo(data, p);
-    } else storage(data, edit);
-  }
-  if (!id && section === 'aufbewahrung')
+  if (section === 'verwaltung') return administration();
+  if (places) {
+    // Beim Umlagern alle möglichen Ziele laden, aber nur das gewählte Stück.
+    storage({ ...places, muenzen: data?.muenzen ?? [], ausgaben: {}, fotos: {} }, edit,
+      new Map(places.summen.map(({album, anzahl}) => [album, anzahl])));
     content.append(
       node(
         'p',
@@ -667,6 +739,12 @@ async function start() {
         ),
       ),
     );
+  } else if (data && section === 'fotos') {
+    const p = Object.values(data.fotos).find((f) => f.id === id);
+    if (!p) throw new Error('Dieses Foto gibt es nicht.');
+    photo(data, p);
+  } else if (data) storage(data, edit);
+  else throw new Error('Ansicht nicht gefunden.');
 }
 start().catch((e) => {
   heading('Ansicht nicht verfügbar');

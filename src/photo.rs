@@ -310,22 +310,25 @@ pub(crate) fn decode_container(raw: &[u8]) -> Result<DynamicImage> {
     decode(BufReader::new(file), ImageFormat::Png, orientation)
 }
 
-pub fn picture(raw: Vec<u8>, filename: &str) -> Result<Picture> {
+pub(crate) fn decode_original(raw: &[u8]) -> Result<DynamicImage> {
     if raw.is_empty() || raw.len() > MAX_BYTES {
         return Err(Error::new(413, "Bild fehlt oder überschreitet 30 MiB."));
     }
-    let image = if is_heif(&raw) {
-        decode_container(&raw)?
-    } else {
-        let format = image::guess_format(&raw).map_err(|_| Error::bad(INVALID))?;
-        match format {
-            // Bei MPO ist die erste JPEG-Ansicht maßgeblich.
-            ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP => {
-                decode(Cursor::new(&raw), format, None)?
-            }
-            _ => return Err(Error::bad(INVALID)),
+    if is_heif(raw) {
+        return decode_container(raw);
+    }
+    let format = image::guess_format(raw).map_err(|_| Error::bad(INVALID))?;
+    match format {
+        // Bei MPO ist die erste JPEG-Ansicht maßgeblich.
+        ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP => {
+            decode(Cursor::new(raw), format, None)
         }
-    };
+        _ => Err(Error::bad(INVALID)),
+    }
+}
+
+pub fn picture(raw: Vec<u8>, filename: &str) -> Result<Picture> {
+    let image = decode_original(&raw)?;
     let digest = hex::encode(Sha256::digest(&raw));
     drop(raw);
     Ok(Picture {

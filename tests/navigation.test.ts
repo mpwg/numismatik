@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from 'bun:test';
 import { address, destination, navigation, paths } from '../public/navigation';
-import { csv, standort, suchen, type Coin, type Collection } from '../public/export';
+import {
+  bewertung,
+  csv,
+  korrektur,
+  ortswahl,
+  standort,
+  suchen,
+  suchindex,
+  zielort,
+  type Coin,
+  type Collection,
+} from '../public/export';
+import { auswertung } from '../public/auswertung';
 
 const ziel = (pfad: string) => destination(new URL(pfad, 'https://archiv.example'));
 
@@ -189,4 +201,112 @@ test('Ein Behälter mit der Kennung lose bleibt von losen Münzen unterscheidbar
   const bestand = { ...daten, muenzen: [lose, box] };
   expect(suchen(bestand, { aufbewahrung: 'lose' }).sicher).toEqual([lose]);
   expect(suchen(bestand, { aufbewahrung: ':lose' }).sicher).toEqual([box]);
+});
+
+test('Unveränderte Plätze lösen keine Umlagerung aus, leere Ziele bleiben unterscheidbar', () => {
+  const stapel = { ...stueck, lage: 'oben' };
+  const direkt = { ...stueck, bereich: null, blatt: null, album: 'lose' };
+  for (const c of [stueck, stapel, direkt, dose, lose]) {
+    expect(zielort(c, ortswahl(c), c.reihe, c.fach, c.lage ?? '')).toBeUndefined();
+  }
+  expect(zielort(stueck, 'bereich:B7', 1, 7, '')).toBeUndefined();
+  expect(zielort(stueck, 'bereich:B7', null, null, '')).toEqual({ bereich: 'B7' });
+  expect(zielort(stueck, 'lose', null, null, '')).toBeNull();
+  expect(zielort(lose, 'album:lose', 1, 7, '')).toEqual({ album: 'lose', reihe: 1, fach: 7, lage: 'einzeln' });
+  expect(zielort(direkt, 'bereich:B7', 1, 7, ' unten ')).toEqual({
+    bereich: 'B7', reihe: 1, fach: 7, lage: 'unten',
+  });
+  expect(() => zielort(stueck, 'bereich:B7', 1, null, '')).toThrow('Reihe und Fach');
+});
+
+test('Ein Editor überschreibt keine fremde Version und bestätigt neue Typen ausdrücklich', () => {
+  const aktuell = { ...stueck, version: 2, beobachtung: 'Anderer Eintrag' };
+  expect(() => korrektur(aktuell, { beobachtung: 'Änderung' }, stueck.version)).toThrow('zwischenzeitlich');
+  expect(korrektur(stueck, { beobachtung: stueck.beobachtung }, 1)).toBeNull();
+  expect(korrektur(aktuell, { frage: 'Test' })).toEqual({ frage: 'Test', version: 2 });
+  expect(korrektur(stueck, { typ: 'U', typSicher: true }, 1)).toEqual({ typ: 'U', typSicher: true, version: 1 });
+});
+
+test('Nur der aktuelle Platz zählt für Blatt, Reihe und Fach, auch mit zusätzlichen Suchbegriffen', () => {
+  const beispiel = { ...dose, beobachtung: 'Früher Blatt 3 Reihe 01 Fach 7' };
+  const bestand = { ...daten, muenzen: [stueck, beispiel] };
+  for (const q of ['Fach 7', 'Reihe 1', 'Blatt 03', '5S Seite 03 Reihe 01 Fach 07']) {
+    expect(suchen(bestand, { q })).toEqual({ sicher: [stueck], moeglich: [] });
+  }
+  expect(suchen(bestand, { q: 'Fach 7 Reihe 2' }).sicher).toEqual([]);
+  expect(suchen(bestand, { q: 'Früher' }).sicher).toEqual([beispiel]);
+});
+
+test('Typfilter und kombinierte Suche trennen bestätigte und mögliche Stücke auch im API-Bericht', () => {
+  const unsicher = { ...stueck, typSicher: false, id: 'M0004' };
+  const bestand = { ...daten, muenzen: [stueck, unsicher] };
+  for (const filter of [{ typ: 'T' }, { typ: 'T', q: '1960' }]) {
+    expect(suchen(bestand, filter)).toEqual({ sicher: [stueck], moeglich: [unsicher] });
+    const text = auswertung(JSON.stringify({ daten: bestand, filter, format: 'liste' }));
+    expect(JSON.parse(text)).toMatchObject({ gesamt: 1, unsicher: 1, sicher: [stueck], moeglich: [unsicher] });
+  }
+});
+
+test('Bei einer Korrektur bleiben Suchindex und neu eingelesener Bestand gleich', () => {
+  const t = daten.ausgaben.T;
+  const a = { ...stueck, jahr: 1964, beobachtung: 'Olympia' };
+  const b = { ...a, id: 'M0002' };
+  const bestand = {
+    ...daten,
+    muenzen: [a, b],
+    ausgaben: {
+      T: { ...t, praegeserie: 'Olympia 1964' },
+      U: { ...t, praegeserie: 'Andere Serie', vergleich: { '1964': '2,5' } },
+    },
+  };
+  const idx = suchindex(bestand);
+  for (const c of [a, b]) {
+    c.typ = 'U';
+    idx.remember(c);
+    for (const filter of [{ q: 'Olympia 1964' }, { wert: '1' }]) {
+      expect(idx.filtern(filter)).toEqual(suchen(bestand, filter));
+    }
+  }
+  expect(idx.filtern({ q: 'Olympia 1964' }).sicher).toHaveLength(2);
+  expect(idx.guidePrice(a)).toBe(2.5);
+});
+
+test('Gleich normalisierte Serien bleiben bei einer Korrektur einzeln auffindbar', () => {
+  const a = { ...stueck };
+  const b = { ...dose, typ: 'U' };
+  const bestand = {
+    ...daten,
+    muenzen: [a, b],
+    ausgaben: {
+      T: { ...daten.ausgaben.T, praegeserie: 'Ähre 1964' },
+      U: { ...daten.ausgaben.T, praegeserie: 'Ahre 1964' },
+    },
+  };
+  const idx = suchindex(bestand);
+  expect(idx.filtern({ q: 'Ähre 1964' }).sicher).toEqual([a]);
+  expect(idx.filtern({ q: 'Ahre 1964' }).sicher).toEqual([b]);
+  a.typ = 'U';
+  idx.remember(a);
+  const filter = { q: 'Ähre 1964' };
+  expect(idx.filtern(filter)).toEqual(suchen(bestand, filter));
+  expect(idx.filtern(filter).sicher).toHaveLength(2);
+});
+
+test('Widersprüchliche Nennwerte verhindern Richtpreise, eigene Spannen bleiben erhalten', () => {
+  const t = { ...daten.ausgaben.T, name: '10 Schilling', vergleich: { '1968': '1,23' } };
+  const c = { ...stueck, jahr: 1968 };
+  const bestand = { ...daten, muenzen: [c], ausgaben: { T: t } };
+  const detail = bewertung(c, t);
+  expect(detail.preis).toBeNull();
+  expect(detail.info).toMatchObject({ conflict: true, priority: 2, bank: null, metal: null, alternatives: false });
+  expect(suchen(bestand, { wert: '1' }).sicher).toEqual([]);
+  expect(suchen(bestand, { typ: 'T' }).moeglich).toEqual([c]);
+  expect(suchen(bestand, { pruefliste: '1' }).sicher).toEqual([c]);
+  const bewerten = () =>
+    JSON.parse(auswertung(JSON.stringify({ daten: bestand, filter: { kilopreis: '100' }, format: 'bewertung' })));
+  expect(bewerten()).toMatchObject({ katalogpreis: null, angebot: null, bewertung: { conflict: true } });
+  c.wertMin = 2;
+  c.wertMax = 4;
+  expect(suchen(bestand, { wert: '1' }).sicher).toEqual([c]);
+  expect(bewerten()).toMatchObject({ katalogpreis: null, wertMin: 2, wertMax: 4 });
 });

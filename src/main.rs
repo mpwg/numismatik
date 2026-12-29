@@ -6,9 +6,11 @@ mod listen;
 mod mcp;
 mod orte;
 mod photo;
+mod retention;
 mod store;
 #[cfg(test)]
 mod tests;
+mod thumbnails;
 mod web;
 
 use rusqlite::Connection;
@@ -102,7 +104,7 @@ pub fn external(input: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-fn data_path() -> Result<PathBuf> {
+fn data_path(allow_create: bool) -> Result<PathBuf> {
     let dir = if let Some(location) = env::var_os("ARCHIVE_DIR") {
         PathBuf::from(location)
     } else {
@@ -116,6 +118,7 @@ fn data_path() -> Result<PathBuf> {
         "Der Quellordner muss vom Bestand getrennt sein.",
     )?;
     if !dir.exists() {
+        check(allow_create, "Datenbank fehlt.")?;
         let mut b = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -127,10 +130,79 @@ fn data_path() -> Result<PathBuf> {
     external(&dir.join("archiv.sqlite3"))
 }
 fn connect(path: &Path) -> Result<Connection> {
-    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    open_archive(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+}
+
+fn open_archive(path: &Path, flags: rusqlite::OpenFlags) -> Result<Connection> {
+    let db = Connection::open_with_flags(path, flags)?;
     db.busy_timeout(Duration::from_secs(20))?;
     db.execute_batch("PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;")?;
     Ok(db)
+}
+
+fn read_current(path: &Path) -> Result<Connection> {
+    let db = open_archive(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    check(
+        schema_version(&db)? == SCHEMA_VERSION,
+        "Bitte zuerst das Archiv aktualisieren.",
+    )?;
+    Ok(db)
+}
+
+fn archive_id() -> Result<Option<String>> {
+    match env::var("ARCHIVE_ID") {
+        Err(env::VarError::NotPresent) => Ok(None),
+        Ok(id)
+            if (1..=96).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) =>
+        {
+            Ok(Some(id))
+        }
+        _ => Err(Error::bad("ARCHIVE_ID ungültig.")),
+    }
+}
+
+// Nur ein explizites init darf eine fehlende Kennung zuweisen. Ein vorhandener
+// Marker wird niemals geändert, auch nicht bei einem erneuten init.
+fn needs_marker(path: &Path, id: &str, initialize: bool) -> Result<bool> {
+    let marker = path.with_file_name("archive.id");
+    let invalid = "Archivkennung fehlt oder stimmt nicht überein.";
+    let meta = match fs::symlink_metadata(&marker) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && initialize => return Ok(true),
+        Err(_) => return Err(Error::bad(invalid)),
+        Ok(meta) => meta,
+    };
+    check(meta.is_file() && meta.len() <= 97, invalid)?;
+    let content = fs::read_to_string(marker)?;
+    check(
+        content.strip_suffix('\n').unwrap_or(&content) == id,
+        invalid,
+    )?;
+    check(
+        path.is_file() && path.metadata()?.len() > 0,
+        "Datenbank fehlt.",
+    )?;
+    let db = open_archive(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    check(
+        db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='coins'")?
+            .exists([])?,
+        "Archivschema fehlt.",
+    )?;
+    Ok(false)
+}
+
+fn write_marker(path: &Path, id: &str) -> Result<()> {
+    use std::io::Write;
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::bad("Archivordner fehlt."))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    writeln!(tmp, "{id}")?;
+    tmp.persist_noclobber(dir.join("archive.id"))
+        .map_err(|e| e.error)?;
+    Ok(())
 }
 
 const SCHEMA_VERSION: i64 = 7;
@@ -157,7 +229,7 @@ fn migrate_schema(db: &mut Connection) -> Result<()> {
     let version = schema_version(&tx)?;
     if version != SCHEMA_VERSION {
         if version != 0 || tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? {
-            draft::backup(&tx)?;
+            draft::migration_backup(&tx)?;
         }
         if version < 4 {
             tx.execute_batch(draft::SCHEMA)?;
@@ -222,7 +294,7 @@ fn upgrade(path: &Path) -> Result<()> {
         v == 1 || v == 2,
         "Nur Datenbankversionen 1 und 2 benötigen ein Upgrade.",
     )?;
-    draft::backup(&tx)?;
+    draft::migration_backup(&tx)?;
     tx.execute_batch("CREATE TABLE new_files(id TEXT PRIMARY KEY REFERENCES pictures(id), avif BLOB NOT NULL) STRICT;
        CREATE TABLE new_previews(id TEXT PRIMARY KEY REFERENCES pictures(id), avif BLOB NOT NULL) STRICT;")?;
     let ids = tx
@@ -276,23 +348,68 @@ async fn main() -> std::process::ExitCode {
 async fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let action = args.first().map_or("serve", String::as_str);
-    let path = data_path()?;
-    check(
-        matches!(action, "serve" | "migrate" | "init") || path.is_file(),
-        "Datenbank fehlt.",
-    )?;
+    if action == "sicherungen" {
+        let apply = match &args[1..] {
+            [] => false,
+            [flag] if flag == "--bereinigen" => true,
+            _ => {
+                return Err(Error::bad(
+                    "Aufruf mit sicherungen oder sicherungen --bereinigen.",
+                ));
+            }
+        };
+        let path = data_path(false)?;
+        if apply && let Some(id) = archive_id()? {
+            needs_marker(&path, &id, false)?;
+        }
+        println!("{}", retention::run(&path, apply)?);
+        return Ok(());
+    }
+    // Auch ein Tippfehler darf weder einen Ordner anlegen noch migrieren.
+    let read_only = action == "mcp" && args.get(1).is_some_and(|s| s == "--read-only");
+    match action {
+        "mcp" if read_only => check(args.len() == 2, "Unerwartetes Argument.")?,
+        "serve" | "upgrade" | "mcp" | "import" | "miniaturen" => {
+            check(args.len() <= 1, "Unerwartetes Argument.")?;
+        }
+        _ => {
+            cli::arguments(&args)?;
+        }
+    }
+    let identity = match action {
+        "serve" | "init" => archive_id()?,
+        _ => None,
+    };
+    let allow_create =
+        matches!(action, "migrate" | "init") || (action == "serve" && identity.is_none());
+    let path = data_path(allow_create)?;
+    check(allow_create || path.is_file(), "Datenbank fehlt.")?;
+    let assign = match identity {
+        Some(id) if needs_marker(&path, &id, action == "init")? => Some(id),
+        _ => None,
+    };
     if action == "upgrade" {
         return upgrade(&path);
     }
-    if action == "backup" {
-        return cli::run(&mut connect(&path)?, &args);
+    if action == "miniaturen" {
+        println!("{}", thumbnails::generate(&read_current(&path)?)?);
+        return Ok(());
     }
-    let mut db = init(&path)?;
+    if matches!(action, "status" | "backup") {
+        // Insbesondere bei der Diagnose einer alten Sicherung nie das
+        // Schema aktualisieren oder den Journalmodus der Quelle verändern.
+        let mut db = open_archive(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        return cli::run(&mut db, &args);
+    }
+    let mut db = if read_only {
+        read_current(&path)?
+    } else {
+        init(&path)?
+    };
     if action == "mcp" || action == "import" {
-        check(args.len() == 1, "Unerwartetes Argument.")?;
         drop(db);
         return if action == "mcp" {
-            mcp::serve(path).await
+            mcp::serve(path, read_only).await
         } else {
             intake::receive(&path)
         };
@@ -301,6 +418,38 @@ async fn run() -> Result<()> {
         drop(db);
         web::serve(path).await
     } else {
-        cli::run(&mut db, &args)
+        cli::run(&mut db, &args)?;
+        if let Some(id) = assign {
+            write_marker(&path, &id)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::*;
+
+    #[test]
+    fn only_explicit_init_can_identify_a_volume() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("archiv.sqlite3");
+        assert!(needs_marker(&path, "test", false).is_err());
+        assert!(needs_marker(&path, "test", true)?);
+        drop(init(&path)?);
+        assert!(needs_marker(&path, "test", false).is_err());
+        write_marker(&path, "test")?;
+        assert!(!needs_marker(&path, "test", false)?);
+        assert!(!needs_marker(&path, "test", true)?);
+        assert!(needs_marker(&path, "other", false).is_err());
+        assert!(needs_marker(&path, "other", true).is_err());
+        assert!(write_marker(&path, "other").is_err());
+        assert_eq!(fs::read_to_string(dir.path().join("archive.id"))?, "test\n");
+        fs::remove_file(&path)?;
+        assert!(needs_marker(&path, "test", false).is_err());
+        assert!(!path.exists());
+        fs::write(&path, [])?;
+        assert!(needs_marker(&path, "test", false).is_err());
+        Ok(())
     }
 }

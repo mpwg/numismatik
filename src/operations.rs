@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-use super::{App, blocking};
+use super::{App, blocking, receive, slot};
 use crate::{Error, Result, check, cli, draft, intake, orte, photo, store};
 use axum::{
     Json, Router,
@@ -31,8 +31,14 @@ pub(super) fn routes() -> Router<App> {
 type Output = Result<Json<Value>>;
 async fn places(State(app): State<App>) -> Output {
     app.transaction(false, |db| {
+        let counts = store::json_rows(
+            db,
+            "SELECT json_object('album',coalesce(c.box,a.box),'anzahl',count(*))
+             FROM coins c LEFT JOIN areas a ON a.id=c.area GROUP BY coalesce(c.box,a.box)",
+            [],
+        )?;
         Ok(Json(
-            json!({"alben":store::boxes(db)?,"bereiche":orte::areas(db)?}),
+            json!({"alben":store::boxes(db)?,"bereiche":orte::areas(db)?,"summen":counts}),
         ))
     })
     .await
@@ -110,11 +116,7 @@ async fn crop(
     Path(id): Path<String>,
     Query(rect): Query<Rect>,
 ) -> Result<([(header::HeaderName, &'static str); 1], Vec<u8>)> {
-    let _permit = app
-        .processing
-        .acquire()
-        .await
-        .map_err(|_| Error::new(503, "Bildverarbeitung belegt."))?;
+    let permit = slot(&app.processing).await?;
     let raw: Vec<u8> = app
         .transaction(false, move |db| {
             db.query_row("SELECT avif FROM files WHERE id=?", [id], |r| r.get(0))
@@ -123,6 +125,7 @@ async fn crop(
         })
         .await?;
     let jpeg = blocking(move || {
+        let _permit = permit;
         let Rect {
             x,
             y,
@@ -151,109 +154,198 @@ fn invalid(e: axum::extract::multipart::MultipartError) -> Error {
     Error::new(e.status().as_u16(), "Ungültige oder zu große Datei.")
 }
 async fn reorder(State(app): State<App>, mut form: Multipart) -> Output {
-    let _permit = app
-        .processing
-        .acquire()
-        .await
-        .map_err(|_| Error::new(503, "Aufnahme belegt."))?;
-    let mut plan = None;
-    let mut images = Vec::new();
-    while let Some(item) = form.next_field().await.map_err(invalid)? {
-        let name = item.name().unwrap_or("").to_string();
-        let data = item.bytes().await.map_err(invalid)?;
-        match name.as_str() {
-            "auftrag" if plan.is_none() && data.len() <= 1024 * 1024 => {
-                plan = Some(serde_json::from_slice::<Value>(&data)?)
+    let _upload = slot(&app.uploads).await?;
+    let (plan, raw) = receive(async {
+        let mut plan = None;
+        let mut images = Vec::new();
+        while let Some(item) = form.next_field().await.map_err(invalid)? {
+            let name = item.name().unwrap_or("").to_string();
+            let data = item.bytes().await.map_err(invalid)?;
+            match name.as_str() {
+                "auftrag" if plan.is_none() && data.len() <= 1024 * 1024 => {
+                    plan = Some(serde_json::from_slice::<Value>(&data)?)
+                }
+                "vorn" | "hinten" if images.len() < 24 && data.len() <= photo::MAX_BYTES => {
+                    images.push((name, data));
+                }
+                _ => return Err(Error::bad("Ungültiges Feld beim Umsortieren.")),
             }
-            "vorn" | "hinten" if images.len() < 24 && data.len() <= photo::MAX_BYTES => {
-                let pic = blocking(move || photo::picture(data.to_vec(), "")).await?;
-                images.push((name, pic));
-            }
-            _ => return Err(Error::bad("Ungültiges Feld beim Umsortieren.")),
         }
-    }
-    let plan = plan.ok_or_else(|| Error::bad("Auftrag fehlt."))?;
+        let plan = plan.ok_or_else(|| Error::bad("Auftrag fehlt."))?;
+        Ok((plan, images))
+    })
+    .await?;
+    let permit = slot(&app.processing).await?;
+    let images = blocking(move || {
+        let _permit = permit;
+        raw.into_iter()
+            .map(|(name, data)| Ok((name, photo::picture(data.to_vec(), "")?)))
+            .collect::<Result<Vec<_>>>()
+    })
+    .await?;
     app.transaction(true, move |db| intake::reorder(db, &plan, &images))
         .await
         .map(Json)
 }
 
 async fn first_import(State(app): State<App>, mut form: Multipart) -> Output {
-    let _permit = app
-        .processing
-        .acquire()
-        .await
-        .map_err(|_| Error::new(503, "Import belegt."))?;
-    let mut manifest = None;
-    let mut files = BTreeMap::new();
-    let mut preview = None;
-    while let Some(item) = form.next_field().await.map_err(invalid)? {
-        let name = item.name().unwrap_or("").to_string();
-        let file = item.file_name().unwrap_or("").to_string();
-        let body = item.bytes().await.map_err(invalid)?;
-        match name.as_str() {
-            "index" if manifest.is_none() && body.len() <= 4 * 1024 * 1024 => {
-                manifest = Some(serde_json::from_slice::<Value>(&body)?)
+    let _upload = slot(&app.uploads).await?;
+    let (manifest, files, preview) = receive(async {
+        let mut manifest = None;
+        let mut files = BTreeMap::new();
+        let mut preview = None;
+        while let Some(item) = form.next_field().await.map_err(invalid)? {
+            let name = item.name().unwrap_or("").to_string();
+            let file = item.file_name().unwrap_or("").to_string();
+            let body = item.bytes().await.map_err(invalid)?;
+            match name.as_str() {
+                "index" if manifest.is_none() && body.len() <= 4 * 1024 * 1024 => {
+                    manifest = Some(serde_json::from_slice::<Value>(&body)?)
+                }
+                "fotos"
+                    if !file.is_empty() && body.len() <= photo::MAX_BYTES && files.len() < 1000 =>
+                {
+                    check(files.insert(file, body).is_none(), "Doppelter Dateiname.")?;
+                }
+                "vorschau" if preview.is_none() && body.len() == 64 => {
+                    preview = Some(
+                        String::from_utf8(body.to_vec())
+                            .map_err(|_| Error::bad("Vorschau fehlt."))?,
+                    )
+                }
+                _ => return Err(Error::bad("Ungültige Importdaten.")),
             }
-            "fotos" if !file.is_empty() && body.len() <= photo::MAX_BYTES && files.len() < 1000 => {
-                check(files.insert(file, body).is_none(), "Doppelter Dateiname.")?;
-            }
-            "vorschau" if preview.is_none() && body.len() == 64 => {
-                preview = Some(
-                    String::from_utf8(body.to_vec()).map_err(|_| Error::bad("Vorschau fehlt."))?,
-                )
-            }
-            _ => return Err(Error::bad("Ungültige Importdaten.")),
         }
-    }
+        Ok((manifest, files, preview))
+    })
+    .await?;
+    let permit = slot(&app.processing).await?;
     let index = manifest.ok_or_else(|| Error::bad("Bestandsindex fehlt."))?;
-    app.transaction(true, move |db| import_index(db, index, files, preview))
-        .await
-        .map(Json)
+    app.transaction(false, cli::require_empty).await?;
+    let apply = preview.is_some();
+    let (migration, token, permit) = blocking(move || {
+        let (migration, token) = prepare_upload(index, files, preview.as_deref())?;
+        Ok((migration, token, permit))
+    })
+    .await?;
+    app.transaction(true, move |db| {
+        let _permit = permit;
+        import_index(db, migration, token, apply)
+    })
+    .await
+    .map(Json)
 }
 
 // Anwendungsdaten enthalten niemals verwendbare Serverpfade. Aus den Namen
-// werden nur die zugehörigen Uploads ausgewählt. cli::migrate prüft Bildhashes.
+// werden nur die zugehörigen Uploads ausgewählt. Die SHA-256-Werte im
+// freigegebenen Index werden bei jeder Übertragung erneut geprüft.
+fn prepare_upload(
+    index: Value,
+    mut files: BTreeMap<String, axum::body::Bytes>,
+    preview: Option<&str>,
+) -> Result<(cli::Migration, String)> {
+    let token = hex::encode(Sha256::digest(serde_json::to_vec(&index)?));
+    if preview.is_some_and(|approval| approval != token) {
+        return Err(Error::new(409, "Geänderten Index erneut prüfen."));
+    }
+    let migration = cli::prepare_migration(index, |name| {
+        let key = name.rsplit(['/', '\\']).next().unwrap_or("");
+        files
+            .remove(key)
+            .map(|file| file.to_vec())
+            .ok_or_else(|| Error::bad("Foto aus dem Index fehlt."))
+    })?;
+    check(files.is_empty(), "Nicht zugeordnete Bilder.")?;
+    Ok((migration, token))
+}
+
 fn import_index(
     db: &Connection,
-    mut index: Value,
-    mut files: BTreeMap<String, axum::body::Bytes>,
-    preview: Option<String>,
+    migration: cli::Migration,
+    token: String,
+    apply: bool,
 ) -> Result<Value> {
-    let dir = tempfile::tempdir()?;
-    let token = hex::encode(Sha256::digest(serde_json::to_vec(&index)?));
-    let photos = index
-        .get_mut("fotos")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| Error::bad("Fotoliste fehlt."))?;
-    for (n, p) in photos.values_mut().enumerate() {
-        let key = p["pfad"]
-            .as_str()
-            .unwrap_or("")
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or("");
-        let file = files
-            .remove(key)
-            .ok_or_else(|| Error::bad("Foto aus dem Index fehlt."))?;
-        let name = format!("bild-{n}");
-        std::fs::write(dir.path().join(&name), file)?;
-        p["pfad"] = name.into();
-    }
-    check(files.is_empty(), "Nicht zugeordnete Bilder.")?;
-    let path = dir.path().join("index.json");
-    std::fs::write(&path, serde_json::to_vec(&index)?)?;
-    if let Some(approval) = preview {
-        if approval != token {
-            return Err(Error::new(409, "Geänderten Index erneut prüfen."));
-        }
+    if apply {
+        cli::require_empty(db)?;
         let backup = draft::backup(db)?;
-        let result = cli::migrate(db, &path)?;
+        let result = cli::migrate(db, migration)?;
         Ok(json!({"ergebnis":result,"sicherung":backup}))
     } else {
         db.execute_batch("SAVEPOINT erstimport")?;
-        let result = cli::migrate(db, &path)?;
+        let result = cli::migrate(db, migration)?;
         db.execute_batch("ROLLBACK TO erstimport; RELEASE erstimport")?;
         Ok(json!({"vorschau":token,"ergebnis":result}))
     }
+}
+
+#[test]
+fn first_import_binds_uploads_to_preview_and_rechecks_empty_archive() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = crate::init(&dir.path().join("test.sqlite3"))?;
+    let mut index = json!({
+        "album":{"id":"TEST","name":"Muster","land":"Testland","stand":"2024-01-01"},
+        "ausgaben":{"TEST":{"name":"Mustermünze"}},
+        "muenzen":[{
+            "id":"M9009","album":"TEST","blatt":2,"reihe":1,"fach":1,"typ":"TEST",
+            "fotoVorn":"2v","fotoHinten":"2r","vorn":[30,30,40,0],"hinten":[31,32,41,90]
+        }]
+    });
+    let mut files = BTreeMap::new();
+    for (tint, key, path) in [(1, "2v", "album/2v.png"), (2, "2r", r"album\2r.png")] {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(64, 64, image::Rgb([tint, 0, 0]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let image = png.into_inner();
+        index["fotos"][key] = json!({
+            "pfad":path, "breite":64, "hoehe":64, "sha256":hex::encode(Sha256::digest(&image))
+        });
+        files.insert(format!("{key}.png"), axum::body::Bytes::from(image));
+    }
+    let (migration, token) = prepare_upload(index.clone(), files.clone(), None)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let preview = import_index(&tx, migration, token.clone(), false)?;
+    tx.commit()?;
+    assert_eq!(preview["vorschau"], token);
+    assert_eq!(preview["ergebnis"]["anzahl"], 1);
+    cli::require_empty(&db)?;
+
+    let mut changed = index.clone();
+    changed["album"]["name"] = "Anderes Album".into();
+    assert!(matches!(
+        prepare_upload(changed, files.clone(), Some(&token)),
+        Err(Error { status: 409, .. })
+    ));
+    let mut switched = files.clone();
+    switched.insert("2v.png".into(), files["2r.png"].clone());
+    assert!(prepare_upload(index.clone(), switched, Some(&token)).is_err());
+
+    let (migration, approval) = prepare_upload(index.clone(), files.clone(), Some(&token))?;
+    let (stale, _) = prepare_upload(index, files, Some(&token))?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let saved = import_index(&tx, migration, approval, true)?;
+    tx.commit()?;
+    assert_eq!(preview["ergebnis"], saved["ergebnis"]);
+    assert!(
+        dir.path()
+            .join(saved["sicherung"].as_str().unwrap())
+            .is_file()
+    );
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    assert_eq!(
+        import_index(&tx, stale, token, true).unwrap_err().status,
+        409
+    );
+    tx.rollback()?;
+    assert_eq!(
+        std::fs::read_dir(dir.path())?
+            .flatten()
+            .filter(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("sicherung-"))
+            .count(),
+        1
+    );
+    Ok(())
 }

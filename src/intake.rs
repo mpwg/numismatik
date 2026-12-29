@@ -237,6 +237,9 @@ pub(crate) fn reorder(
                     details[field] = val.clone();
                 }
             }
+            if new_type != previous["typ"] && !p.felder.contains_key("typSicher") {
+                details["typSicher"] = Value::Bool(false);
+            }
             store::validate_details(&mut details)?;
             let a = &photos[2 * i].1;
             let b = &photos[2 * i + 1].1;
@@ -279,11 +282,19 @@ pub(crate) fn reorder(
         plan.ausgaben.keys().all(|k| used.contains(k)),
         "Unbenutzter Münztyp.",
     )?;
+    // Eine zwischenzeitlich abgeschlossene oder wieder geöffnete Serie darf
+    // die Zielserie der bestätigten Nahaufnahmen nicht unbemerkt ändern.
+    let mut series = batch["id"].as_str().map(str::to_owned);
+    if with_images && series.is_none() {
+        series=db.query_row("SELECT id FROM batches WHERE box=? AND sheet IS ? AND area IS ? AND finished IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+            params![album,batch["blatt"].as_i64(),batch["bereich"].as_str()],|r|r.get(0)).optional()?;
+    }
     // Zufällige Bildkennungen entstehen bei jedem Einlesen neu. Die Freigabe
     // bindet stattdessen die Eingabedateien in der geprüften Reihenfolge.
-    let token = hex::encode(Sha256::digest(serde_json::to_vec(&(&request, &moves))?));
-    let mut result =
-        json!({"serie":plan.serie,"reihe":plan.reihe,"plaetze":moves,"vorschau":token});
+    let token = hex::encode(Sha256::digest(serde_json::to_vec(&(
+        &request, &moves, &series,
+    ))?));
+    let mut result = json!({"serie":series,"reihe":plan.reihe,"plaetze":moves,"vorschau":token});
     if let Some(ref key) = approval {
         if key != &token {
             return Err(Error::new(409, "Die Vorschau passt nicht zum Auftrag."));
@@ -292,18 +303,12 @@ pub(crate) fn reorder(
     }
     db.execute_batch("SAVEPOINT tausch")?;
     store::add_types(db, &Value::Object(plan.ausgaben))?;
-    let mut series = batch["id"].as_str().map(str::to_owned);
-    let mut created = false;
-    if with_images && series.is_none() {
-        series=db.query_row("SELECT id FROM batches WHERE box=? AND sheet IS ? AND area IS ? AND finished IS NOT NULL ORDER BY rowid DESC LIMIT 1",
-            params![album,batch["blatt"].as_i64(),batch["bereich"].as_str()],|r|r.get(0)).optional()?;
-        if series.is_none() {
-            let id = uuid::Uuid::new_v4().simple().to_string();
-            db.execute("INSERT INTO batches(id,box,sheet,area,mode,notes,finished) VALUES(?,?,?,?,'wenden','Nahaufnahmen',CURRENT_TIMESTAMP)",
-                params![id,album,batch["blatt"].as_i64(),batch["bereich"].as_str()])?;
-            series = Some(id);
-            created = true;
-        }
+    let created = with_images && series.is_none();
+    if created {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        db.execute("INSERT INTO batches(id,box,sheet,area,mode,notes,finished) VALUES(?,?,?,?,'wenden','Nahaufnahmen',CURRENT_TIMESTAMP)",
+            params![id,album,batch["blatt"].as_i64(),batch["bereich"].as_str()])?;
+        series = Some(id);
     }
     for (i, (side, pic)) in photos.iter().enumerate() {
         let side = if created && i < 2 {

@@ -1,14 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from 'bun:test';
 import {
-  type KnownCoin, type Piece, coinText, identify, kindOf, legacyTarget,
-  locationText, pieceText, queuePage
+  type KnownCoin, type Piece, changeType, coinText, identify, kindOf, legacyTarget,
+  locationText, pieceText, queuePage, verifyPhotos
 } from '../public/aufnahme/zuordnung';
 
 const coin: KnownCoin = {
   id: 'M0001', version: 3, typ: 'T', jahr: 1950, jahrStatus: 'vermutet', album: 'A', bereich: 'B7',
 };
 const photo = {reihe: 2, fach: 3, lage: 'oben', vorn: [10, 10, 8, 0], hinten: [20, 10, 8, 0]};
+
+test('Nur eine Erstaufnahme darf eine alte Vorlage ohne Fotosatz einlesen', () => {
+  const set = {vorn:'A', hinten:'B', modus:'wenden'} as const;
+  expect(() => verifyPhotos(set, undefined, false)).not.toThrow();
+  expect(() => verifyPhotos(set, {...set}, true)).not.toThrow();
+  for (const other of [undefined, null, {...set, vorn:'C'}, {...set, hinten:null}, {...set, modus:'umblättern'}]) {
+    expect(() => verifyPhotos(set, other, true)).toThrow('Fotosatz');
+  }
+  expect(() => verifyPhotos(set, {...set, hinten:'C'}, false)).toThrow('Fotosatz');
+});
+
+test('Bei einer neuen Typkennung muss die Bestimmung erneut bestätigt werden', () => {
+  const piece: Piece = {typ:'A', typSicher:true};
+  changeType(piece, 'A');
+  expect(piece.typSicher).toBe(true);
+  changeType(piece, 'B');
+  expect(piece.typSicher).toBe(false);
+  piece.typSicher = true;
+  changeType(piece, '');
+  expect(piece.typSicher).toBe(false);
+  expect(piece.typ).toBeUndefined();
+});
 
 test('Alte Einstiege behalten Suchparameter und führen zum passenden Ziel', () => {
   for (const path of ['/aufnahme', '/aufnahme/', '/aufnahme/index.html']) {

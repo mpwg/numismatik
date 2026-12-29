@@ -18,39 +18,56 @@ fn field<'a>(obj: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| Error::bad(format!("Textfeld „{key}“ fehlt.")))
 }
 
-fn load_picture(root: &Path, meta: &Value) -> Result<photo::Picture> {
-    let path = external(&root.join(field(meta, "pfad")?))?;
+fn read_local(root: &Path, name: &str) -> Result<Vec<u8>> {
+    let path = external(&root.join(name))?;
     check(path.starts_with(root), "Ungültiger Bildpfad.")?;
     let info = path.metadata()?;
     check(
         info.is_file() && info.len() <= photo::MAX_BYTES as u64,
         "Ungültige Bilddatei.",
     )?;
-    let pic = photo::picture(
-        fs::read(path)?,
-        meta["quelldatei"].as_str().unwrap_or_default(),
-    )?;
-    check(
-        meta["sha256"] == pic.digest && meta["breite"] == pic.width && meta["hoehe"] == pic.height,
-        "Bild stimmt nicht mit der Fotoliste überein.",
-    )?;
-    Ok(pic)
+    Ok(fs::read(path)?)
 }
 
-pub(crate) fn migrate(db: &Connection, file: &Path) -> Result<Value> {
+pub(crate) fn require_empty(db: &Connection) -> Result<()> {
     if db.prepare("SELECT 1 FROM containers UNION ALL SELECT 1 FROM batches UNION ALL SELECT 1 FROM types")?.exists([])? {
         return Err(Error::new(409, "Erstimport nur in einen leeren Bestand."));
     }
+    Ok(())
+}
+
+struct Sheet {
+    info: Value,
+    coins: Value,
+    pictures: [(String, photo::Picture); 2],
+}
+
+pub(crate) struct Migration {
+    index: Value,
+    sheets: Vec<Sheet>,
+    cover: Option<photo::Picture>,
+}
+
+fn prepare_local(file: &Path) -> Result<Migration> {
     let path = external(file)?;
     let dir = path.parent().ok_or_else(|| Error::bad("Ordner fehlt."))?;
-    let data: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let index = serde_json::from_slice(&fs::read(&path)?)?;
+    prepare_migration(index, |name| read_local(dir, name))
+}
+
+// Dateizugriffe und AVIF-Konvertierung erfolgen ohne SQLite-Schreibsperre.
+// Bei HTTP kann der Leser ausschließlich bereits hochgeladene Daten liefern.
+pub(crate) fn prepare_migration(
+    data: Value,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>>,
+) -> Result<Migration> {
     let album = &data["album"];
     let id = field(album, "id")?;
     let country = field(album, "land")?;
     let entries = data["muenzen"]
         .as_array()
+        .filter(|entries| !entries.is_empty())
         .ok_or_else(|| Error::bad("Münzliste fehlt."))?;
-    store::add_types(db, &data["ausgaben"])?;
 
     // Blattreihenfolge und die Reihenfolge innerhalb jedes Blatts bestimmen die laufenden IDs.
     let mut sheets = BTreeMap::<i64, Vec<Value>>::new();
@@ -68,27 +85,77 @@ pub(crate) fn migrate(db: &Connection, file: &Path) -> Result<Value> {
         item["land"] = country.into();
         sheets.entry(sheet).or_default().push(item);
     }
-    let photos = &data["fotos"];
+    let photos = data["fotos"]
+        .as_object()
+        .ok_or_else(|| Error::bad("Fotoliste fehlt."))?;
+    check(
+        photos.len() == sheets.len() * 2 + usize::from(photos.contains_key("einband"))
+            && sheets.keys().all(|n| {
+                photos.contains_key(&format!("{n}v")) && photos.contains_key(&format!("{n}r"))
+            }),
+        "Die Fotoliste muss je belegtem Blatt genau ein Bildpaar und optional den Einband enthalten.",
+    )?;
+    let mut load = |meta: &Value| -> Result<photo::Picture> {
+        let pic = photo::picture(
+            read(field(meta, "pfad")?)?,
+            meta["quelldatei"].as_str().unwrap_or_default(),
+        )?;
+        check(
+            meta["sha256"] == pic.digest
+                && meta["breite"] == pic.width
+                && meta["hoehe"] == pic.height,
+            "Bild stimmt nicht mit der Fotoliste überein.",
+        )?;
+        Ok(pic)
+    };
+    let mut ready = Vec::with_capacity(sheets.len());
     for (sheet, items) in sheets {
         let info = json!({
             "album": id, "name": album["name"], "art": "Album",
             "blatt": sheet, "modus": "umblättern", "anzahl": items.len(),
         });
         let pictures = [
-            (
-                "vorn".to_owned(),
-                load_picture(dir, &photos[format!("{sheet}v")])?,
-            ),
-            (
-                "hinten".to_owned(),
-                load_picture(dir, &photos[format!("{sheet}r")])?,
-            ),
+            ("vorn".to_owned(), load(&photos[&format!("{sheet}v")])?),
+            ("hinten".to_owned(), load(&photos[&format!("{sheet}r")])?),
         ];
-        let uid = store::new_batch(db, &info, &pictures)?;
-        store::add_coins(db, &uid, &Value::Array(items), true)?;
+        ready.push(Sheet {
+            info,
+            coins: Value::Array(items),
+            pictures,
+        });
     }
-    if let Some(cover) = photos.get("einband") {
-        store::save_pic(db, Some(id), None, "einband", &load_picture(dir, cover)?)?;
+    let cover = photos.get("einband").map(load).transpose()?;
+    Ok(Migration {
+        index: data,
+        sheets: ready,
+        cover,
+    })
+}
+
+pub(crate) fn migrate(db: &Connection, migration: Migration) -> Result<Value> {
+    // Ein anderer Schreiber kann während der Vorbereitung importiert haben.
+    require_empty(db)?;
+    let Migration {
+        index: data,
+        sheets,
+        cover,
+    } = migration;
+    let album = &data["album"];
+    let id = field(album, "id")?;
+    let country = field(album, "land")?;
+    let entries = data["muenzen"]
+        .as_array()
+        .ok_or_else(|| Error::bad("Münzliste fehlt."))?;
+    let photos = data["fotos"]
+        .as_object()
+        .ok_or_else(|| Error::bad("Fotoliste fehlt."))?;
+    store::add_types(db, &data["ausgaben"])?;
+    for sheet in sheets {
+        let uid = store::new_batch(db, &sheet.info, &sheet.pictures)?;
+        store::add_coins(db, &uid, &sheet.coins, true)?;
+    }
+    if let Some(cover) = cover {
+        store::save_pic(db, Some(id), None, "einband", &cover)?;
     }
     db.execute(
         "UPDATE containers SET updated=?, country=? WHERE id=?",
@@ -96,6 +163,25 @@ pub(crate) fn migrate(db: &Connection, file: &Path) -> Result<Value> {
     )?;
 
     // Vor dem Commit aus SQLite zurücklesen und mit allen ursprünglichen Angaben vergleichen.
+    let mut saved_photos = db.prepare(
+        "SELECT CASE p.side WHEN 'einband' THEN 'einband' WHEN 'vorn' THEN b.sheet||'v'
+             WHEN 'hinten' THEN b.sheet||'r' ELSE '' END, p.digest
+         FROM pictures p LEFT JOIN batches b ON p.batch=b.id
+         JOIN files f ON f.id=p.id JOIN previews v ON v.id=p.id
+         WHERE length(f.avif)>0 AND length(v.avif)>0",
+    )?;
+    let digests = saved_photos
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    check(
+        digests.len() == photos.len()
+            && photos.iter().all(|(id, photo)| {
+                digests
+                    .get(id)
+                    .is_some_and(|digest| photo["sha256"] == *digest)
+            }),
+        "Abweichung bei den übernommenen Fotos.",
+    )?;
     let collection = store::collection(db)?;
     let mut imported = HashMap::new();
     for coin in collection["muenzen"]
@@ -168,7 +254,8 @@ pub fn bundle<W: Write>(db: &Connection, uid: &str, output: W) -> Result<()> {
         p["eingangSha256"] = row.get::<_, String>(0)?.into();
     }
     put(&mut archive, "serie.json", &serde_json::to_vec(&batch)?)?;
-    let template = json!({"serie": uid, "ausgaben": {}, "muenzen": []});
+    let template =
+        json!({"serie": uid, "fotosatz":batch["fotosatz"], "ausgaben": {}, "muenzen": []});
     put(
         &mut archive,
         "ergebnis.json",
@@ -178,12 +265,109 @@ pub fn bundle<W: Write>(db: &Connection, uid: &str, output: W) -> Result<()> {
     Ok(())
 }
 
+// Aktuelle Fotos und ursprüngliche Münzserie können nach einer neuen Aufnahme
+// voneinander abweichen. Maßgeblich ist die konkrete Bildzuordnung.
+const INVALID_CAPTURE: &str = "
+    SELECT 1 FROM coins m WHERE NOT EXISTS (
+        SELECT 1 FROM captures c WHERE c.num=m.num AND c.front=m.front AND c.back IS m.back
+    )
+    UNION ALL
+    SELECT 1 FROM captures c
+    JOIN pictures f ON f.id=c.front LEFT JOIN pictures b ON b.id=c.back
+    WHERE f.batch IS NOT c.batch OR (c.back IS NOT NULL AND b.batch IS NOT c.batch)
+    LIMIT 1";
+
+const INVALID_COVER: &str = "
+    SELECT 1 FROM containers c JOIN pictures p ON c.cover=p.id
+    WHERE p.box IS NOT c.id COLLATE NOCASE LIMIT 1";
+
 fn integrity(db: &Connection) -> Result<(String, i64)> {
-    let result = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    let mut result: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
     let references = db.query_one("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
         row.get(0)
     })?;
+    // Ein Fremdschlüssel entdeckt verwaiste Dateien, aber keine fehlenden
+    // Bilddaten zu vorhandenen Metadaten. Vor dem AVIF-Upgrade galten andere Spalten.
+    if result == "ok" {
+        let version: i64 = db.query_one("PRAGMA user_version", [], |r| r.get(0))?;
+        let sql = match version {
+            1 | 2 => {
+                "SELECT count(*) FROM pictures p LEFT JOIN files f ON f.id=p.id
+                 WHERE coalesce(length(f.original),0)=0"
+            }
+            _ => {
+                "SELECT count(*) FROM pictures p LEFT JOIN files f ON f.id=p.id
+                 LEFT JOIN previews v ON v.id=p.id
+                 WHERE coalesce(length(f.avif),0)=0 OR coalesce(length(v.avif),0)=0"
+            }
+        };
+        let missing: i64 = db.query_one(sql, [], |r| r.get(0))?;
+        if missing > 0 {
+            let noun = if missing == 1 {
+                "Aufnahme"
+            } else {
+                "Aufnahmen"
+            };
+            result = format!("Fehlende oder leere Bilddaten bei {missing} {noun}.");
+        } else if version >= 6 && db.prepare(INVALID_CAPTURE)?.exists([])? {
+            result = "Fehlende oder widersprüchliche Bildzuordnung.".into();
+        } else if version >= 7 && db.prepare(INVALID_COVER)?.exists([])? {
+            result = "Einband gehört zu einem anderen Behälter.".into();
+        }
+    }
     Ok((result, references))
+}
+
+// Die explizite Stichprobe braucht den Bilddecoder. Eine Sicherung muss
+// unabhängig davon auf einem reinen SQLite-System möglich bleiben.
+fn image_sample(db: &Connection) -> Result<usize> {
+    let version: i64 = db.query_one("PRAGMA user_version", [], |r| r.get(0))?;
+    let legacy = matches!(version, 1 | 2);
+    let mut samples = db.prepare(
+        "SELECT id, width, height, digest FROM pictures WHERE rowid IN
+         ((SELECT min(rowid) FROM pictures), (SELECT max(rowid) FROM pictures))",
+    )?;
+    let mut rows = samples.query([])?;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let dims: (u32, u32) = (row.get(1)?, row.get(2)?);
+        let image = if legacy {
+            let raw: Vec<u8> =
+                db.query_one("SELECT original FROM files WHERE id=?", [&id], |r| r.get(0))?;
+            check(
+                hex::encode(Sha256::digest(&raw)) == row.get::<_, String>(3)?,
+                "Prüfsumme der Eingabe weicht ab.",
+            )?;
+            photo::decode_original(&raw)?
+        } else {
+            let preview: Vec<u8> =
+                db.query_one("SELECT avif FROM previews WHERE id=?", [&id], |r| r.get(0))?;
+            photo::decode_container(&preview)?;
+            let avif: Vec<u8> =
+                db.query_one("SELECT avif FROM files WHERE id=?", [&id], |r| r.get(0))?;
+            photo::decode_container(&avif)?
+        };
+        check(
+            (image.width(), image.height()) == dims,
+            "Bildgröße weicht ab.",
+        )?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+fn status_with_images(db: &Connection) -> Result<Value> {
+    let mut report = status(db)?;
+    if report["integritaet"] == "ok" && report["verweise"] == 0 {
+        match image_sample(db) {
+            Ok(n) => report["bildstichprobe"] = n.into(),
+            Err(error) => {
+                report["integritaet"] = format!("Bildstichprobe fehlgeschlagen. {error}").into()
+            }
+        }
+    }
+    Ok(report)
 }
 
 pub fn status(db: &Connection) -> Result<Value> {
@@ -219,9 +403,10 @@ pub fn backup(db: &Connection, file: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn run(db: &mut Connection, args: &[String]) -> Result<()> {
+pub fn arguments(args: &[String]) -> Result<(&str, &str)> {
     let action = args.first().map_or("", String::as_str);
     let file = match action {
+        "status" if args.len() == 2 && args[1] == "--bilder" => "--bilder",
         "init" | "status" | "list" | "dump" => {
             check(args.len() == 1, "Unerwartetes Argument.")?;
             ""
@@ -235,6 +420,11 @@ pub fn run(db: &mut Connection, args: &[String]) -> Result<()> {
         }
         _ => return Err(Error::bad("Unbekannter Befehl.")),
     };
+    Ok((action, file))
+}
+
+pub fn run(db: &mut Connection, args: &[String]) -> Result<()> {
+    let (action, file) = arguments(args)?;
     if action == "backup" {
         return backup(db, Path::new(file));
     }
@@ -258,8 +448,10 @@ pub fn run(db: &mut Connection, args: &[String]) -> Result<()> {
             result
         }
         "migrate" => {
+            require_empty(db)?;
+            let prepared = prepare_local(Path::new(file))?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let result = migrate(&tx, Path::new(file))?;
+            let result = migrate(&tx, prepared)?;
             tx.commit()?;
             result
         }
@@ -270,6 +462,7 @@ pub fn run(db: &mut Connection, args: &[String]) -> Result<()> {
                 "draft" => crate::draft::read(&tx, file)?,
                 "list" => store::batches(&tx, None)?,
                 "dump" => store::collection(&tx)?,
+                "status" if file == "--bilder" => status_with_images(&tx)?,
                 _ => status(&tx)?,
             };
             tx.commit()?;
@@ -277,6 +470,11 @@ pub fn run(db: &mut Connection, args: &[String]) -> Result<()> {
         }
     };
     writeln!(io::stdout().lock(), "{result}")?;
+    if matches!(action, "status" | "init")
+        && (result["integritaet"] != "ok" || result["verweise"] != 0)
+    {
+        return Err(Error::new(500, "Archivprüfung fehlgeschlagen."));
+    }
     Ok(())
 }
 
@@ -324,8 +522,13 @@ mod tests {
         }
         assert_eq!(files.len(), 3);
         let template: Value = serde_json::from_slice(&files["ergebnis.json"])?;
-        assert_eq!(template, json!({"serie":uid, "ausgaben":{}, "muenzen":[]}));
+        let photos = json!({"vorn":pictures[0].1.id,"hinten":null,"modus":"einseitig"});
+        assert_eq!(
+            template,
+            json!({"serie":uid, "fotosatz":photos, "ausgaben":{}, "muenzen":[]})
+        );
         let manifest: Value = serde_json::from_slice(&files["serie.json"])?;
+        assert_eq!(template["fotosatz"], manifest["fotosatz"]);
         assert_eq!(manifest["zuordnungen"][0]["fach"], 2);
         assert!(manifest["zuordnungen"][0]["ort"]["fach"].is_null());
         let photo = &manifest["fotos"][0];
@@ -361,11 +564,54 @@ mod tests {
                 "sha256":hex::encode(Sha256::digest(fs::read(path)?))
             });
         }
+        let mut extra = index.clone();
+        extra["fotos"]["3v"] = index["fotos"]["2v"].clone();
+        extra["fotos"]["3r"] = index["fotos"]["2r"].clone();
+        let mut missing = index.clone();
+        missing["fotos"].as_object_mut().unwrap().remove("2r");
+        for invalid in [extra, missing] {
+            fs::write(&file, serde_json::to_vec(&invalid)?)?;
+            let err = run(&mut db, &args).unwrap_err();
+            assert!(err.message.contains("Fotoliste"));
+            assert_eq!(store::issues(&db)?, json!({}));
+            assert_eq!(status(&db)?["bilder"], 0);
+        }
+        let mut empty = index.clone();
+        empty["muenzen"] = json!([]);
+        empty["fotos"] = json!({});
+        fs::write(&file, serde_json::to_vec(&empty)?)?;
+        assert_eq!(run(&mut db, &args).unwrap_err().status, 400);
+        assert_eq!(store::issues(&db)?, json!({}));
         let mut damaged = index.clone();
         damaged["fotos"]["einband"]["sha256"] = "falsch".into();
         fs::write(&file, serde_json::to_vec(&damaged)?)?;
         assert!(run(&mut db, &args).is_err());
         assert_eq!(store::boxes(&db)?, json!({}));
+        assert_eq!(status(&db)?["bilder"], 0);
+
+        // Ein zweiter Schreiber kann während der Bildvorbereitung buchen.
+        // Der Erstimport muss dies unter der späteren Schreibsperre erkennen.
+        let other = crate::connect(&dir.path().join("test.sqlite3"))?;
+        other.busy_timeout(std::time::Duration::ZERO)?;
+        require_empty(&db)?;
+        let root = dir.path().canonicalize()?;
+        let prepared = prepare_migration(index.clone(), |name| {
+            assert!(db.is_autocommit());
+            if name == "2r.png" {
+                other.execute(
+                    "INSERT INTO containers(id,name,kind) VALUES('OTHER','A','Album')",
+                    [],
+                )?;
+            }
+            read_local(&root, name)
+        })?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        assert_eq!(migrate(&tx, prepared).unwrap_err().status, 409);
+        tx.rollback()?;
+        assert_eq!(
+            other.execute("DELETE FROM containers WHERE id='OTHER'", [])?,
+            1
+        );
         assert_eq!(status(&db)?["bilder"], 0);
 
         fs::write(&file, serde_json::to_vec(&index)?)?;
@@ -376,6 +622,94 @@ mod tests {
         assert_eq!(collection["muenzen"][0]["land"], "Testland");
         assert_eq!(collection["alben"]["TEST"]["stand"], "2024-01-01");
         assert_eq!(status(&db)?["bilder"], 3);
+        Ok(())
+    }
+
+    #[test]
+    fn image_sample_checks_originals_on_pre_avif_archives() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch(
+            "DROP TABLE files; DROP TABLE previews;
+             CREATE TABLE files(id TEXT PRIMARY KEY, original BLOB NOT NULL, jpeg BLOB NOT NULL) STRICT;",
+        )?;
+        let png = sample(33);
+        let digest = hex::encode(Sha256::digest(&png));
+        db.execute(
+            "INSERT INTO pictures VALUES('pic',NULL,NULL,'einband',64,64,?,'png','')",
+            [digest],
+        )?;
+        db.execute("INSERT INTO files VALUES('pic',?,X'00')", [png])?;
+        for version in [1, 2] {
+            db.pragma_update(None, "user_version", version)?;
+            assert_eq!(status_with_images(&db)?["bildstichprobe"], 1);
+        }
+        db.execute_batch("UPDATE pictures SET digest='wrong';")?;
+        assert_ne!(status_with_images(&db)?["integritaet"], "ok");
+        Ok(())
+    }
+
+    #[test]
+    fn image_sample_is_optional_and_backup_requires_active_captures() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = crate::init(&dir.path().join("test.sqlite3"))?;
+        let copy = dir.path().join("backup.sqlite3");
+        assert_eq!(status_with_images(&db)?["bildstichprobe"], 0);
+        let batch = store::new_batch(
+            &db,
+            &json!({"album":"TEST", "name":"Test", "art":"Album", "blatt":1, "modus":"umblättern"}),
+            &[
+                ("vorn".to_owned(), photo::picture(sample(25), "v.png")?),
+                ("hinten".to_owned(), photo::picture(sample(75), "h.png")?),
+            ],
+        )?;
+        store::apply_batch(
+            &db,
+            &batch,
+            &json!({"serie":batch, "ausgaben":{"T":{"name":"Test"}},
+                "muenzen":[{"typ":"T","reihe":1,"fach":1,"vorn":[32,32,8,0],"hinten":[32,32,8,0]}]}),
+        )?;
+        let args = ["status".into(), "--bilder".into()];
+        assert_eq!(status_with_images(&db)?["bildstichprobe"], 2);
+        db.execute(
+            "UPDATE previews SET avif=X'1234' WHERE id=(SELECT back FROM coins)",
+            [],
+        )?;
+        assert_eq!(status(&db)?["integritaet"], "ok");
+        assert!(run(&mut db, &args).is_err());
+        db.execute("UPDATE captures SET back=NULL", [])?;
+        assert_ne!(status(&db)?["integritaet"], "ok");
+        assert!(backup(&db, &copy).is_err());
+        assert!(!copy.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn backup_rejects_missing_or_empty_image_data() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = crate::init(&dir.path().join("test.sqlite3"))?;
+        let path = dir.path().join("kopie.sqlite3");
+        db.execute_batch(
+            "INSERT INTO containers(id,name,kind) VALUES('TEST','Muster','Album');
+             INSERT INTO pictures VALUES('pic','TEST',NULL,'einband',64,64,'test','avif','');",
+        )?;
+        for change in [
+            "INSERT INTO files VALUES('pic',X'01');",
+            "INSERT INTO previews VALUES('pic',X'');",
+            "UPDATE previews SET avif=X'02'; UPDATE files SET avif=X'';",
+            "DELETE FROM files;",
+        ] {
+            db.execute_batch(change)?;
+            let report = status(&db)?;
+            assert_eq!(report["verweise"], 0);
+            assert_ne!(report["integritaet"], "ok");
+            assert!(run(&mut db, &["status".into()]).is_err());
+            assert_eq!(backup(&db, &path).unwrap_err().message, "Backup ungültig.");
+            assert!(!path.exists());
+        }
+        db.execute_batch("INSERT INTO files VALUES('pic',X'01');")?;
+        backup(&db, &path)?;
+        assert_eq!(status(&crate::connect(&path)?)?["integritaet"], "ok");
         Ok(())
     }
 

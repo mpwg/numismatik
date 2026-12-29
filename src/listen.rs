@@ -20,30 +20,32 @@ CREATE TABLE checklist_entries (
  UNIQUE(list_id,num)
 ) STRICT;";
 
+fn read(db: &Connection, id: Option<&str>) -> Result<Vec<Value>> {
+    let condition = if id.is_some() { "WHERE l.id=?" } else { "" };
+    store::json_rows(
+        db,
+        &format!(
+            "SELECT json_object(
+        'id', l.id, 'name', l.name, 'version', l.version,
+        'eintraege', json_group_array(json_object(
+            'id', e.id, 'muenze', printf('M%04d', e.num),
+            'gefunden', json(CASE WHEN e.found THEN 'true' ELSE 'false' END),
+            'version', e.version) ORDER BY e.rowid) FILTER (WHERE e.id IS NOT NULL))
+        FROM checklists l LEFT JOIN checklist_entries e ON e.list_id=l.id
+        {condition} GROUP BY l.rowid ORDER BY l.rowid"
+        ),
+        rusqlite::params_from_iter(id),
+    )
+}
+
 pub fn all(db: &Connection) -> Result<Value> {
-    let mut lists = db.prepare("SELECT id,name,version FROM checklists ORDER BY rowid")?;
-    let mut entries = db.prepare(
-        "SELECT id,printf('M%04d',num),found,version FROM checklist_entries
-         WHERE list_id=? ORDER BY rowid",
-    )?;
-    let mut rows = lists.query([])?;
-    let mut result = Vec::new();
-    while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        let items = entries
-            .query_map([&id], |r| {
-                Ok(json!({
-                    "id":r.get::<_, String>(0)?, "muenze":r.get::<_, String>(1)?,
-                    "gefunden":r.get::<_, bool>(2)?, "version":r.get::<_, i64>(3)?
-                }))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        result.push(json!({
-            "id":id, "name":row.get::<_, String>(1)?,
-            "version":row.get::<_, i64>(2)?, "eintraege":items
-        }));
-    }
-    Ok(json!({"listen":result}))
+    Ok(json!({"listen":read(db,None)?}))
+}
+
+pub fn one(db: &Connection, id: &str) -> Result<Value> {
+    read(db, Some(id))?
+        .pop()
+        .ok_or_else(|| Error::new(404, "Checkliste fehlt."))
 }
 
 fn fields(data: &Value, expected: &[&str]) -> Result<()> {

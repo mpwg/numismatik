@@ -2,10 +2,37 @@
 
 export interface Location {
   album?: string | null;
+  blatt?: number | null;
   bereich?: string | null;
   reihe?: number | null;
   fach?: number | null;
   lage?: string | null;
+}
+
+export interface PhotoSet {
+  vorn: string;
+  hinten: string | null;
+  modus: 'umblättern' | 'wenden' | 'einseitig';
+}
+
+export function samePhotos(current: PhotoSet, candidate: unknown): candidate is PhotoSet {
+  return !!candidate && typeof candidate === 'object' &&
+    'vorn' in candidate && candidate.vorn === current.vorn &&
+    'hinten' in candidate && candidate.hinten === current.hinten &&
+    'modus' in candidate && candidate.modus === current.modus;
+}
+
+export function verifyPhotos(current: PhotoSet, candidate: unknown, supplement: boolean) {
+  if (candidate === undefined && !supplement) return;
+  if (!samePhotos(current, candidate)) {
+    throw new Error('Der Fotosatz fehlt oder hat sich geändert. Aktuelle Vorlage laden und die Münzen neu zuordnen.');
+  }
+}
+
+export function changeType(piece: Piece, type: string) {
+  if (piece.typ !== type) piece.typSicher = false;
+  if (type) piece.typ = type;
+  else delete piece.typ;
 }
 
 export interface KnownCoin extends Location {
@@ -50,7 +77,8 @@ export function positionText(place: Location) {
 
 export function locationText(place: Location | null) {
   if (!place?.bereich && !place?.album) return 'Lose';
-  return [place.album, place.bereich && 'Bereich ' + place.bereich, positionText(place)].filter(Boolean).join(' · ');
+  return [place.album, place.blatt && 'Blatt ' + place.blatt,
+    place.bereich && 'Bereich ' + place.bereich, positionText(place)].filter(Boolean).join(' · ');
 }
 
 export function coinText(coin: KnownCoin) {
