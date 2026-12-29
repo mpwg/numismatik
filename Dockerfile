@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -r /var/lib/apt/lists/* \
     && install -d -o 10001 -g 10001 -m 700 /data
 
-FROM oven/bun:latest AS frontend
+FROM oven/bun:1.5.0 AS frontend
 WORKDIR /web
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --ignore-scripts
