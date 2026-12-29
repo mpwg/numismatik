@@ -72,3 +72,4 @@
 !/tests/browser.py
 !/src/retention.rs
 !/public/api.ts
+!/tests/contract.py

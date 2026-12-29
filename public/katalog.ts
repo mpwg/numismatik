@@ -23,6 +23,7 @@ interface Archiv {
   pin: (c: Coin, side: Side) => HTMLElement | null;
   schreiben: () => boolean;
   add: (a: Auswahl) => void;
+  mitBestand: (aktion: () => void) => void;
   open: (c: Coin, coins: Coin[]) => void;
 }
 
@@ -262,7 +263,7 @@ export function katalog(a: Archiv) {
   function jahreslink(typ: string, jahr: number) {
     const b = aktion(
       String(jahr),
-      () => orte(typName(typ) + ' · ' + jahr, auswahl({ typ, jahr })),
+      () => a.mitBestand(() => orte(typName(typ) + ' · ' + jahr, auswahl({ typ, jahr }))),
       'link jahreslink',
     );
     b.setAttribute('aria-label', jahr + ' im Bestand suchen · ' + typName(typ));

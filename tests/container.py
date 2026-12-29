@@ -46,15 +46,35 @@ def create():
     assert not api("bestand")["muenzen"]
     receipt = api(path + "uebernehmen", dict(draft, vorschau=preview["vorschau"]))
     assert receipt["nummern"] == ["M0001"]
-    return receipt
+    checklist = api("checklisten", {"name": "Kontrolle", "muenzen": ["M0001"]})
+    return {"receipt": receipt, "list": api("checklisten/" + checklist["id"])}
 
 
-def verify(receipt):
+def verify(snapshot, restored):
+    receipt = snapshot["receipt"]
+    checklist = snapshot["list"]
+    assert api("checklisten/" + checklist["id"]) == checklist
+    assert checklist["eintraege"][0]["muenze"] == "M0001"
+    status = api("verwaltung/integritaet")
+    assert status["integritaet"] == "ok" and status["verweise"] == 0
+    assert status["muenzen"] == 1 and status["bilder"] == 1 and status["offen"] == 0
     assert api("belege/" + receipt["id"]) == receipt
     coin = api("muenzen/M0001")["muenze"]
-    assert coin["id"] == "M0001" and coin["fach"] == 1
+    assert coin["id"] == "M0001" and coin["fach"] == 1 and coin["version"] == 1
+    assert coin["aufnahmen"][0]["serie"] == receipt["serie"]
+    assert coin["aufnahmen"][0]["fotoVorn"] == coin["fotoVorn"]
     assert api("muenzen?q=Musterm%C3%BCnze")["gesamt"] == 1
     assert fetch("/api/v1/fotos/" + coin["fotoVorn"])[4:12] == b"ftypavif"
+    assert fetch("/api/v1/vorschau/" + coin["fotoVorn"])[4:12] == b"ftypavif"
+    crop = fetch("/api/v1/fotos/" + coin["fotoVorn"] + "/ausschnitt?x=0&y=0&breite=32&hoehe=32")
+    assert crop.startswith(b"\xff\xd8") and crop.endswith(b"\xff\xd9")
+    if restored:
+        # Die Sicherung enthält nur das Archiv. Die JPEGs daraus neu berechnen.
+        assert "miniVorn" not in api("katalog")["muenzen"][0]
+        subprocess.run(["docker", "exec", "test-archive", "numismatik", "miniaturen"], check=True)
+    assert api("katalog")["muenzen"][0]["miniVorn"] is True
+    jpeg = fetch("/api/v1/miniaturen/M0001-vorn")
+    assert jpeg.startswith(b"\xff\xd8") and jpeg.endswith(b"\xff\xd9")
     for path in ["muenzen/M0001", "bereiche/" + coin["bereich"],
                  "belege/" + receipt["id"], "aufnahmen/" + receipt["serie"]]:
         assert b"<html" in fetch("/" + path)
@@ -64,4 +84,4 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["create"]:
         print(json.dumps(create()))
     else:
-        verify(json.load(sys.stdin))
+        verify(json.load(sys.stdin), restored=sys.argv[1:] == ["restore"])

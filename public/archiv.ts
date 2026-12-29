@@ -285,6 +285,10 @@ const finder = katalog({
   pin,
   schreiben: () => canEdit,
   add: addToList,
+  mitBestand(aktion) {
+    if (single && current) void withCatalog(current, aktion);
+    else aktion();
+  },
   open: (c, gruppe) => {
     // Ein bereits geöffnetes Münzdetail liegt unter der Standortübersicht.
     if ($('detail').open) topDialog()?.close();
@@ -791,6 +795,11 @@ function openDetail(id: string, side?: Side, items?: Coin[]) {
   show(id, side, items);
 }
 
+function sourceView() {
+  const source = history.state?.from;
+  return source ? destination(new URL(source, location.origin)) : null;
+}
+
 async function restore() {
   const target = destination(new URL(location.href));
   if (!target) return missing('Seite nicht gefunden');
@@ -812,8 +821,7 @@ async function restore() {
     const c = book.get(id);
     if (muenze.id !== id || !c) return missing('Münze nicht gefunden');
     applyCoin(c, muenze, ausgabe);
-    const source = history.state?.from;
-    const previous = source && destination(new URL(source, location.origin));
+    const previous = sourceView();
     if (previous && $('hero').hidden) await route(previous);
     if (url !== location.href) return;
     if (location.search || location.hash) history.replaceState(history.state, '', coinPath(id));
@@ -1205,13 +1213,16 @@ function readCoin(id: string) {
   );
 }
 
-// Ein Direktlink lädt zunächst nur das Exemplar. Erst die Wahl weiterer
-// Typen oder der Vergleich erfordern den gemeinsamen Suchindex.
+// Bei mehreren Klicks während des Ladens nur die letzte Aktion ausführen.
+let catalogLoad: Promise<void> | undefined;
+let catalogAction = 0;
 async function withCatalog(c: Coin, action: (coin: Coin) => void) {
+  const intent = ++catalogAction;
   try {
     if (single) {
-      await loadCollection();
-      if (!$('detail').open || current !== c || editing) return;
+      catalogLoad ??= loadCollection().finally(() => { catalogLoad = undefined; });
+      await catalogLoad;
+      if (intent !== catalogAction || single || !$('detail').open || current !== c || editing) return;
       const refreshed = book.get(c.id);
       if (!refreshed) throw new Error('Münze nicht gefunden.');
       show(c.id);
@@ -1220,7 +1231,7 @@ async function withCatalog(c: Coin, action: (coin: Coin) => void) {
     }
     action(c);
   } catch (error) {
-    report(error);
+    if (intent === catalogAction) report(error);
   }
 }
 
@@ -1766,10 +1777,13 @@ async function initialize() {
   $('reload').onclick = () => location.reload();
   for (const value of priorities) $('rating').add(new Option(value, value));
   const target = destination(new URL(location.href));
-  const direct = target?.view === 'coins' && !history.state?.from ? target.id : '';
+  const source = target?.view === 'coins' && target.id ? sourceView() : null;
+  const direct = target?.view === 'coins' && !source ? target.id : '';
+  // Auch nach einem Neuladen im Dialog braucht das Blatt alle bisherigen Bildlagen.
+  const sheets = target?.view === 'pages' || source?.view === 'pages';
   const [{ rolle }, data] = await Promise.all([
     session(),
-    readCollection(direct ? coinPath(direct) + '/ansicht' : target?.view === 'pages' ? '/bestand' : '/katalog'),
+    readCollection(direct ? coinPath(direct) + '/ansicht' : sheets ? '/bestand' : '/katalog'),
   ]);
   role = rolle;
   canEdit = rolle === 'bearbeiten' || rolle === 'verwalten';

@@ -43,14 +43,15 @@ Der Link **REST-API** im Katalog öffnet `/api/v1/openapi.json`. Die OpenAPI-3.1
 
 | Bedienweg und Seite | API | Mindestrolle | Prüfung |
 | --- | --- | --- | --- |
-| Vergleich, Münzen, Fotos, Blätter und Prüfliste unter `/vergleich`, `/muenzen`, `/fotos`, `/blaetter`, `/pruefliste` | `GET /bestand`, `/muenzen`, `/export.csv` | Lesen | Navigation, Suche, CSV |
+| Vergleich, Münzen, Fotos, Blätter und Prüfliste unter `/vergleich`, `/muenzen`, `/fotos`, `/blaetter`, `/pruefliste` | `GET /katalog`, `/bestand`, `/muenzen`, `/export.csv` | Lesen | Navigation, Suche, CSV |
 | Prägeserien `/serien`, Wert und Quellen `/werte`, Händlerangebot im Münzdetail | `GET /serien?q=…`, `/werte`, `/muenzen/{id}/bewertung?kilopreis=…` | Lesen | Auswertung, Werte |
-| Exemplar `/muenzen/M0042`, Aufnahmen und Bildlagen | `GET /muenzen/{id}` | Lesen | Direktlink, Containerwechsel |
+| Exemplar `/muenzen/M0042`, Aufnahmen und Bildlagen | `GET /muenzen/{id}`, `/muenzen/{id}/ansicht` | Lesen | Direktlink, Containerwechsel |
 | Exemplar bearbeiten, Frage und Begutachtungsauswahl ändern | `PATCH /muenzen/{id}` | Bearbeiten | Korrektur, Versionskonflikt |
 | Begutachtung `/begutachtung`, Drucken und CSV | `GET /begutachtung`, `/export.csv?begutachtung=1` | Lesen | Auswertung, CSV |
 | Checklisten `/checklisten` und `/checklisten/{id}` | `GET /checklisten` und `/checklisten/{id}` | Lesen | Checklisten, Navigation |
 | Liste anlegen, ergänzen, umbenennen, abhaken oder löschen | `POST /checklisten`, `PATCH` und `DELETE` auf `/checklisten/{id}` und `/checklisten/{id}/{eintrag}` | Bearbeiten | Checklisten, konkurrierende Änderungen |
-| Aufbewahrung `/aufbewahrung`, `/aufbewahrung/{id}` und `/bereiche/{id}` | `GET /aufbewahrung`, `/bereiche`, jeweils auch mit `/{id}` | Lesen | Orte, Migration |
+| Bilder und Ausschnitte | `GET /fotos/{id}/ansicht`, `/miniaturen/{id}` | Lesen | Fotos, Direktlinks |
+| Aufbewahrung `/aufbewahrung`, `/aufbewahrung/{id}` und `/bereiche/{id}` | `GET /aufbewahrung`, `/bereiche`, jeweils auch mit `/{id}` und `/{id}/ansicht` | Lesen | Orte, Migration |
 | Behälter und Bereiche anlegen, benennen, Einband auswählen, Bereiche verschieben | `POST /aufbewahrung`, `/bereiche`, jeweils `PATCH` mit `/{id}` | Bearbeiten | Ortswechsel, Konflikt |
 | Beim Exemplar **Umlagern**, in der Reihe **Fächer tauschen oder Fotos ersetzen** | `POST /muenzen/{id}/ort`, `/umsortieren` | Bearbeiten | Belegung, Bildtausch |
 | Foto `/fotos/{id}`, Ausschnitt wählen | `GET /fotos/{id}`, `/vorschau/{id}`, `/fotos/{id}/ausschnitt` | Lesen | Bildabruf, Formular |
@@ -89,6 +90,14 @@ Die Startseite, das Logo und **Sammlung** öffnen die Münzübersicht. Am Deskto
 | Verwaltung | Übersicht | Sicherungen, Integrität und Erstimport |
 
 **Neue Aufnahme** ist ab der Rolle Bearbeiten verfügbar. Nur die Rolle Verwalten sieht die Verwaltung. Beim Verlassen einer neuen Aufnahme oder eines Entwurfs warnt das Archiv vor ungespeicherten Änderungen. Wenn du den Wechsel abbrichst, bleiben Eingaben und ausgewählte Fotos erhalten.
+
+## Ladezeiten und Bildgrößen
+
+Der Katalog lädt die Sitzung und den Suchindex gemeinsam. Die Bildhistorie folgt beim Öffnen eines Stücks. Direktlinks laden nur die Angaben für die jeweilige Ansicht. Der vollständige Bestand mit Aufnahmehistorie bleibt unter `/api/v1/bestand` verfügbar. Die Such- und Sortierregeln im Browser und in der API verwenden dieselben TypeScript-Module. Bei der Seitensuche ergänzt der Dienst die Bildhistorie im selben Lesestand nur für die angezeigten Treffer.
+
+Textantworten ab 512 Byte können mit gzip übertragen werden. Nur Programmdateien unter einer vom Inhalt abhängigen URL dürfen im privaten Browsercache bleiben. HTML, Archivdaten und Fotos werden mit `private, no-store` ausgeliefert. Im Netzwerkfenster des Browsers zeigt `Server-Timing` die Zeit bis zur API-Antwort. Upload, Bildverarbeitung und Auswertung sind getrennt begrenzt. Für den Empfang von Uploads gelten drei Minuten und insgesamt 120 MiB.
+
+Die Liste lädt Bilder erst in der Nähe des sichtbaren Bereichs. Mit `numismatik miniaturen` lassen sich quadratische JPEG-Ausschnitte von 256 Pixeln im privaten Datenordner vorberechnen. Der Befehl erzeugt `miniaturen.cache` und übernimmt beim nächsten Aufruf die noch passenden Ausschnitte. Nach neuen Bildern oder geänderten Bildlagen erneut ausführen. Bis dahin verwendet das Archiv automatisch die Blattvorschau. Die Kennzeichen `miniVorn` und `miniHinten` im Katalog zeigen die Verfügbarkeit an, beispielsweise für `/api/v1/miniaturen/M0042-vorn`. Der Server prüft die aktuelle Bildzuordnung bei jedem Abruf. In der Fotoansicht bleibt die volle Auflösung verfügbar. Den Cache wie private Fotos behandeln. Er ist unabhängig von der Sicherung und kann bei gestopptem Dienst entfernt und neu erzeugt werden.
 
 ## Bilder erfassen und auswerten
 
@@ -174,7 +183,9 @@ Die Rolle **Bearbeiten** kann mit `PATCH /api/v1/aufbewahrung/{id}` die aktuelle
 
 Unter **Aufnahmen** bei der erfassten Serie **Wieder öffnen** wählen. Die optionale Kontrollzahl umfasst alle Stücke auf dem Blatt einschließlich der bereits erfassten. Die Bildfelder können leer bleiben. Bei neuen Gesamtaufnahmen die Wendeart passend zu diesen Bildern wählen. Das Archiv sichert den bisherigen Stand und behält alle alten Fotos. Vorhandene Stücke bleiben mit ihren bisherigen Ausschnitten, Inventarnummern und Korrekturen im Katalog.
 
-Der neue Entwurf enthält nur Ergänzungen. Die belegten Plätze stehen im Editor und im Feld `vorhanden` der Entwurfsabfrage. In der Vorschau umfasst `anzahl` das ganze Blatt, `neu` zählt die Ergänzungen. Der neue Beleg nennt unter `nummern` nur die neu vergebenen Inventarnummern. Zum erneuten Abschließen ohne zusätzliche Stücke den leeren Nachtrag prüfen und übernehmen. Jede erfolgreiche Übernahme hat einen eigenen Beleg. Eine identische Wiederholung liefert den damaligen Beleg, auch nach einem Nachtrag. Bei neuen Fotos die tatsächliche Belegung nach eventuellen Umlagerungen abgleichen.
+**Bei jedem Nachtrag ein aktuelles Paket laden.** Die Vorlage enthält den `fotosatz`. Nach einem Bildwechsel sind frühere Ergebnisdateien für diesen Nachtrag ungültig. Die Bestandszuordnung anhand der aktuellen Bilder prüfen. Nach dem Verschieben eines Blatts neue Gesamtfotos in einer eigenen Serie am aktuellen Ort erfassen. Ergänzungen auf den früheren Bildern sind weiterhin möglich.
+
+Der neue Entwurf enthält nur Ergänzungen. Der Editor zeigt frühere Bildplätze, heute belegte Plätze und bekannte Stücke getrennt. Im Entwurf dienen `bildbelegung` und `abgleich` dem Vergleich mit dem Bestand. In der Vorschau umfasst `anzahl` das ganze Blatt, `neu` zählt die Ergänzungen. Der neue Beleg nennt unter `nummern` nur die neu vergebenen Inventarnummern. Zum erneuten Abschließen ohne zusätzliche Stücke den leeren Nachtrag prüfen und übernehmen. Jede erfolgreiche Übernahme hat einen eigenen Beleg. Eine identische Wiederholung liefert den damaligen Beleg, auch nach einem Nachtrag. Bei neuen Fotos die tatsächliche Belegung nach eventuellen Umlagerungen abgleichen.
 
 ## Aus Codex steuern
 
@@ -202,13 +213,23 @@ Mit dem MCP-Werkzeug `umsortieren` kann Codex zwei oder mehr einzeln belegte Fä
 
 Der [Ablauf im Skill](numismatik/SKILL.md#belegte-fächer-tauschen) verlangt eine Vorschau. Die Bestätigung gilt nur für dieselben Stückversionen, Zielfächer, Angaben und Bilddateien. Vor der gemeinsamen Änderung wird eine Sicherung angelegt. Die aktuelle Belegung steht unter `vorhanden` in der Serie, der ursprüngliche Aufnahmebeleg bleibt erhalten.
 
+**Verbindungsabbruch bei der Freigabe.** Für einen Fachtausch, Fotoersatz oder Erstimport bewahrt das Archiv den bestätigten Auftrag auf. Eine erneute Bestätigung mit derselben Vorschau und genau denselben Eingaben und Bildern liefert das bisherige Ergebnis. Eine neue Vorschau zu anderen Eingaben ist ein eigener Vorgang.
+
 ## Administration und Sicherung
+
+Version 0.8 verwendet SQLite-Schema 8. Beim ersten Start mit einem vorhandenen Archiv erstellt die Anwendung vor der Umstellung eine geschützte Vollkopie. Dafür freien Platz in Größe des Archivs einplanen. Der erste Start umfasst diese Sicherung und die Integritätsprüfung. Für eine Rückkehr zur vorherigen Version die alte Kopie in einem getrennten Datenverzeichnis verwenden.
 
 Die folgenden Befehle sind innerhalb des Containers verfügbar, z. B. über `docker compose exec -T archive numismatik status`. Binäre Ausgaben und Sicherungen ausschließlich außerhalb des Projekts speichern.
 
 | Aufruf nach `numismatik` | Ergebnis |
 | --- | --- |
-| `status` | Stückzahl und Integritätsprüfung |
+| `init` | Archiv initialisieren und bei gesetzter `ARCHIVE_ID` dessen Kennung hinterlegen |
+| `status` | Stückzahl, SQLite, Verweise, Bilddateien und Zuordnungen lesend prüfen |
+| `status --bilder` | Zusätzlich das erste und letzte Bild samt Vorschau stichprobenartig dekodieren |
+| `miniaturen` | Private Listenausschnitte erstellen oder aktualisieren |
+| `mcp --read-only` | Nur lesende Werkzeuge für ein vorhandenes aktuelles Archiv ohne automatische Migration |
+| `sicherungen` | Aufbewahrung einschließlich der geplanten neuen Kopie simulieren |
+| `sicherungen --bereinigen` | Neue Sicherung erstellen, prüfen und anschließend eigene ältere Stände nach der Aufbewahrungsregel entfernen |
 | `list` | Serien samt Foto-Metadaten als JSON |
 | `export ID` | Privates Aufnahmepaket auf der Standardausgabe |
 | `draft ID` | Serie und aktuellen Entwurf mit Version lesen |
@@ -222,7 +243,11 @@ Seit Version 0.3 erwarten `preview` und `accept` die oben genannten JSON-Felder 
 
 Vor jeder Serienübernahme entsteht automatisch eine vollständige, geprüfte Kopie `sicherung-<Kennung>.sqlite3` neben der Datenbank. Bei einem Fehler bleibt die Serie offen. Freien Platz überwachen und ältere Sicherungen nach eigener Aufbewahrungsregel auslagern. Es gibt keine automatische Löschung.
 
-Die Sicherung auf ein unabhängiges Medium kopieren und regelmäßig zurückspielen. Für den Wiederanlauf den Dienst stoppen, das bisherige Datenverzeichnis erhalten und eine geprüfte Sicherung in ein neues leeres Datenvolume als `archiv.sqlite3` einspielen. Schreibrechte für den Containerbenutzer setzen. Anschließend Dienst starten und Bestand, Bilder und Integrität prüfen. Keine offene Datenbank ohne ihre WAL-Dateien kopieren.
+**Aufbewahrung auf ausdrücklichen Aufruf.** `numismatik sicherungen` zeigt zunächst die Auswahl. Erst `numismatik sicherungen --bereinigen` legt eine neue geprüfte Kopie an und bereinigt den Ordner. Erhalten bleiben die drei neuesten gültigen Stände, je ein Stand der letzten sieben Kalendertage und der letzten vier Kalenderwochen einschließlich des laufenden Tages und der laufenden Woche (UTC, Wochenbeginn Montag). Überschneidungen zählen einmal. Die Zuordnung wird anhand eines privaten Prüfbelegs neben der Kopie kontrolliert. Frühere Kopien ohne Beleg, fremde, veränderte oder verschobene Dateien sowie Migrationssicherungen bleiben unangetastet.
+
+**Startschutz für den Dauerbetrieb.** Eine eigene unverwechselbare `ARCHIVE_ID` für das Volume festlegen und beim ersten `numismatik init` sowie bei `serve` übergeben. Erlaubt sind 1 bis 96 Buchstaben aus dem ASCII-Zeichensatz, Ziffern, Punkte, Unterstriche und Bindestriche. `init` schreibt die Datei `archive.id` im Datenverzeichnis. Bei abweichender Kennung oder fehlender Datenbank verweigert `serve` dann den Start. Ohne diese Option bleibt die bisherige Erstinitialisierung möglich.
+
+Die Sicherung auf ein unabhängiges Medium kopieren und regelmäßig zurückspielen. Für den Wiederanlauf den Dienst stoppen, das bisherige Datenverzeichnis erhalten und eine geprüfte Sicherung in ein neues leeres Datenvolume als `archiv.sqlite3` einspielen. Schreibrechte für den Containerbenutzer setzen. Bei eingerichtetem Startschutz die wiederhergestellte Datenbank mit `numismatik init` und der vorgesehenen `ARCHIVE_ID` dem neuen Volume zuordnen. Mit `numismatik status --bilder` prüfen, anschließend den Dienst starten und Bestand, Bilder, Listen und Belege kontrollieren. Keine offene Datenbank ohne ihre WAL-Dateien kopieren.
 
 ### Umstieg von Datenbankversion 3 bis 6
 
@@ -234,7 +259,7 @@ Den alten Dienst stoppen und den vollständigen Bestand einschließlich eventuel
 
 ## Entwicklung
 
-Aktuelles stabiles Rust, Cargo, Bun, einen C-Compiler für SQLite und QuickJS sowie `avifenc` und `avifdec` verwenden. Unter macOS genügen die Command Line Tools und `brew install libavif` neben Rust. HEIC wird dort mit `sips` gelesen. Unter Debian Trixie werden `libavif-bin`, `libheif-examples`, `libheif-plugin-libde265`, `util-linux` und `coreutils` benötigt. Die Voreinstellung für den Datenordner ist ein separater Ordner `Numismatik-Privat` im Benutzerverzeichnis. `ARCHIVE_DIR` kann auf ein anderes externes Verzeichnis verweisen. Die Anwendung verweigert Datenpfade im Quellordner. Zum Testen nur synthetische Daten verwenden.
+Aktuelles stabiles Rust, Cargo, Bun 1.5.0, einen C-Compiler für SQLite und QuickJS sowie `avifenc` und `avifdec` verwenden. Unter macOS genügen die Command Line Tools und `brew install libavif` neben Rust. HEIC wird dort mit `sips` gelesen. Unter Debian Trixie werden `libavif-bin`, `libheif-examples`, `libheif-plugin-libde265`, `util-linux` und `coreutils` benötigt. Die Voreinstellung für den Datenordner ist ein separater Ordner `Numismatik-Privat` im Benutzerverzeichnis. `ARCHIVE_DIR` kann auf ein anderes externes Verzeichnis verweisen. Die Anwendung verweigert Datenpfade im Quellordner. Zum Testen nur synthetische Daten verwenden.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
@@ -242,11 +267,13 @@ bun run check
 bun test
 bun run build
 cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-features
 cargo build --release --locked
 ARCHIVE_DIR="$(mktemp -d)" target/release/numismatik serve
 ```
+
+Nach dem Release-Build vergleicht `python -B tests/contract.py` synthetische API-Antworten mit OpenAPI. Dafür werden die Python-Pakete Playwright und jsonschema benötigt. Anschließend prüft `python tests/browser.py` mit installiertem Playwright, Chromium und WebKit die Kernabläufe an temporären Testarchiven. Die Containerprüfung startet eine Sicherung auf einem eigenen leeren Volume.
 
 Der Server ist in Rust geschrieben. Cargo kompiliert über `build.rs` die TypeScript-Module mit strikter Typprüfung ins Build-Verzeichnis und bettet die Browserdateien ein. Bun bündelt die gemeinsamen Such-, Export- und Wertfunktionen zusätzlich für das eingebettete QuickJS. Der Dienst verarbeitet Daten als JSON in einem Kontext ohne Dateisystem- oder Netzwerkmodule, mit Speicher- und Zeitgrenze. Der Container braucht keine separate Bun-Installation. Für die isolierte Webentwicklung erzeugt `bun run build` die Module unter `target/web`.
 
