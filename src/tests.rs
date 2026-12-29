@@ -112,7 +112,7 @@ async fn json_body(res: Response) -> Value {
     serde_json::from_slice(&bytes(res).await).unwrap()
 }
 
-fn sample() -> Vec<u8> {
+pub(crate) fn sample() -> Vec<u8> {
     let mut buffer = Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(64, 64)
         .write_to(&mut buffer, image::ImageFormat::Png)
@@ -398,7 +398,7 @@ async fn start_script_is_allowed_only_by_its_exact_hash_on_the_start_page() {
     use base64::prelude::*;
     use sha2::{Digest, Sha256};
     let (_dir, app) = fixture();
-    for path in ["/", "/muenzen?q=Test"] {
+    for path in ["/", "/muenzen", "/index.html", "/muenzen?q=Test"] {
         let response = send(
             &app,
             request(PROXY, HOST, path),
@@ -418,7 +418,7 @@ async fn start_script_is_allowed_only_by_its_exact_hash_on_the_start_page() {
             .split(';')
             .map(str::trim)
             .find(|s| s.starts_with("script-src"));
-        if path == "/" {
+        if matches!(path, "/muenzen" | "/index.html") {
             let hash = BASE64_STANDARD.encode(Sha256::digest(
                 inline.expect("Startskript fehlt").as_bytes(),
             ));
@@ -577,6 +577,8 @@ async fn archive_pages_share_navigation() {
     let header = include_str!("../public/navigation.html");
     for path in [
         "/",
+        "/alben",
+        "/auswertungen",
         "/vergleich",
         "/muenzen/M1",
         "/fotos/F1",
@@ -600,7 +602,7 @@ async fn archive_pages_share_navigation() {
             html.contains("href=\"/static/") && html.contains("/navigation.css\""),
             "{path}"
         );
-        assert!(html.contains("class=\"brand\" href=\"/muenzen\""), "{path}");
+        assert!(html.contains("class=\"brand\" href=\"/\""), "{path}");
     }
     let css = send(
         &app,

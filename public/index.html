@@ -10,6 +10,8 @@
     <link rel="stylesheet" href="/listen.css" />
     <link rel="stylesheet" href="/navigation.css" />
     <link rel="stylesheet" href="/stueckfotos.css" />
+    <link rel="stylesheet" href="/statistik.css" />
+    <link rel="stylesheet" href="/alben.css" />
     <script type="module" src="/archiv.js"></script>
   </head>
   <body>
@@ -47,10 +49,20 @@
             <a href="/werte" data-view="values" class="link">Werte einordnen</a>
           </p>
         </div>
-        <p id="checktext" class="note" hidden>
+        <nav id="list-views" aria-label="Ansicht der Treffer"></nav>
+        <div id="checktext" class="note" hidden>
           Hier findest du offene Prüfaufträge, unsichere Angaben und die Treffer aus „Zuerst ansehen“. Ein
           Prüfhinweis allein bedeutet keinen höheren Wert.
-        </p>
+          <label>Prüfgrund
+            <select id="reason">
+              <option value="">Alle Prüfgründe</option>
+              <option value="fotos">Neue Fotos zur Auswertung</option>
+              <option value="jahr">Jahrgang unsicher</option>
+              <option value="typ">Bestimmung unsicher</option>
+              <option value="weitere">Weitere offene Prüfungen</option>
+            </select>
+          </label>
+        </div>
         <div class="tools">
           <label class="search"
             ><svg
@@ -142,6 +154,7 @@
             placeholder="Serie, Motiv oder Nennwert"
           />
         </div>
+        <label class="series-review"><input type="checkbox" id="seriesReview" /> Nur zu prüfende Münzen</label>
         <p class="note" id="seriesCount" role="status"></p>
         <div id="seriesResults"></div>
       </section>

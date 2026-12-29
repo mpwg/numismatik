@@ -56,7 +56,7 @@ def archive():
                     server.kill()
 
 
-def seed(api):
+def seed(api, *, grid=False):
     def post(path, **kwargs):
         return api.post(API + path, headers=HEADERS, fail_on_status_code=True, **kwargs).json()
 
@@ -72,7 +72,8 @@ def seed(api):
         "serie": series,
         "ausgaben": {"TEST": {"name": "2 Groschen", "katalog": 745}, "T2": {"name": "Mustermünze"}},
         "muenzen": [
-            {"reihe": 1, "fach": i + 1, "typ": "TEST" if i < 2 else "T2", "typSicher": True,
+            {"reihe": i // 6 + 1 if grid else 1, "fach": i % 6 + 1 if grid else i + 1,
+             "typ": "TEST" if i < 2 else "T2", "typSicher": True,
              "jahr": [1964, 1967][i] if i < 2 else 1955, "jahrStatus": "abgelesen",
              "vorn": [6 + 10 * (i % 6), 6 + 10 * (i // 6), 8, 90 if i == 0 else 0]}
             for i in range(COUNT)
@@ -300,7 +301,7 @@ def first_page(page, paths):
         const images = new Promise(resolve => window.finishImages = resolve);
         window.fetch = async (...args) => {
             const response = await request(...args);
-            if (args[0] === '/api/v1/start' && location.pathname === '/muenzen')
+            if (args[0] === '/api/v1/start' && location.hash === '#ausfall')
                 return Response.json({}, {status: 503});
             if (args[0] === '/api/v1/katalog') await catalog;
             if (args[0] === '/api/v1/startbilder') {
@@ -321,7 +322,7 @@ def first_page(page, paths):
         assert paths.count(API + "/katalog") == 1, paths
 
     paths.clear()
-    page.goto("/")
+    page.goto("/muenzen")
     rows = page.locator("#comparison article")
     picture = page.get_by_role("link", name="Fotos und Details für M0001")
     photo = "#comparison .pair[data-id=M0001] img"
@@ -369,7 +370,7 @@ def first_page(page, paths):
     expect(rows).to_contain_text("M0033")
     assert urlsplit(page.url).query == "q=M0033"
 
-    for path in ("/muenzen", "/muenzen?q=M0033"):
+    for path in ("/muenzen#ausfall", "/muenzen?q=M0033"):
         paths.clear()
         page.goto(path)
         finish()
@@ -383,7 +384,7 @@ def links_before_main(context):
     page = context.new_page()
     page.set_default_timeout(10000)
     page.route("**/archiv.js", lambda route: route.abort(), times=1)
-    page.goto("/")
+    page.goto("/muenzen")
     expect(page.locator("#comparison article")).to_have_count(32)
     link = page.locator("#comparison .entry a[data-id=M0001]")
     expect(link).to_be_visible()
@@ -403,7 +404,7 @@ def details_focus_survives_startup(context):
     page.set_default_timeout(10000)
     delayed = []
     page.route("**/archiv.js", delayed.append, times=1)
-    page.goto("/", wait_until="commit")
+    page.goto("/muenzen", wait_until="commit")
     details = page.locator("#comparison .money a[data-id=M0001]")
     expect(details).to_be_visible()
     details.focus()
@@ -417,19 +418,117 @@ def details_focus_survives_startup(context):
     page.close()
 
 
+def collection_views(page, width):
+    page.goto("/")
+    expect(page.locator(".home h1")).to_have_text("Meine Sammlung")
+    expect(page.locator(".subpages.collection a")).to_have_count(4)
+    expect(page.locator(".home-counts strong")).to_have_text([str(COUNT), "1", "1", str(COUNT)])
+    image(page, ".home-photo img")
+    fits(page)
+    if width == 390:
+        menu = page.locator(".menu-toggle")
+        menu.tap()
+        expect(page.locator(".side-tools")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(menu).to_be_focused()
+        expect(page.locator(".side-tools")).to_be_hidden()
+    latest = page.locator(".home-recent a").first
+    expect(latest).to_have_attribute("data-id", "M0033")
+    latest.press("Enter")
+    expect(page.locator("#detail")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(latest).to_be_focused()
+    search = page.get_by_role("searchbox", name="Sammlung durchsuchen")
+    search.fill("M0033")
+    search.press("Enter")
+    expect(page.locator("#comparison article")).to_have_count(1)
+    page.locator("#list-views a[href^='/fotos']").click()
+    expect(page.locator("#q")).to_have_value("M0033")
+    page.locator("#grid a[data-id=M0033]").first.press("Enter")
+    expect(page.locator("#detail")).to_be_visible()
+    page.locator(".coin-destinations a", has_text="Zum Blatt").click()
+    target = page.locator(".album-cell[data-id=M0033]")
+    expect(target).to_have_attribute("aria-current", "true")
+    expect(target).to_be_visible()
+    expect(page.locator(".album-cell[data-id]")).to_have_count(COUNT)
+    image(page, ".album-cell[data-id=M0033] img")
+    fits(page)
+    if width == 390:
+        expect(page.locator(".album-active h2")).to_have_text("Reihe 6")
+        page.locator(".album-pick").first.tap()
+    first = page.locator(".album-cell[data-id=M0001]")
+    first.press("Enter")
+    expect(page.locator(".coin-destinations a")).to_have_count(3)
+    page.keyboard.press("Escape")
+    expect(first).to_be_focused()
+    page.locator(".album-body a[href^='/serien']").first.press("Enter")
+    expect(page.locator("#seriesResults details[open]").first).to_be_visible()
+    page.locator("#seriesReview").check()
+    page.wait_for_url("**/serien?*pruefen=1")
+    page.goto("/muenzen/M0001")
+    page.locator(".coin-destinations a", has_text="Zum Album").click()
+    expect(page.locator(".album-recent")).to_be_visible()
+    page.locator(".album-card").first.click()
+    expect(page.locator(".album-body h1")).to_have_text("Blatt 1")
+    page.locator(".album-link", has_text="Zum Album").click()
+    page.locator("#album-suche").fill("M0033")
+    page.locator("#album-suche").press("Enter")
+    expect(page.locator("#box")).to_have_value("TEST")
+    expect(page.locator("#comparison article")).to_have_count(1)
+
+    page.goto("/auswertungen")
+    expect(page.locator(".stats-body a")).to_have_count(5)
+    for section in ("bestand", "mehrfach", "jahrgaenge", "wert", "qualitaet"):
+        page.goto("/auswertungen?bereich=" + section)
+        expect(page.locator(".stats-body h1")).to_be_visible()
+        expect(page.locator(".subpages.reports a[aria-current=page]")).to_have_attribute(
+            "href", "/auswertungen?bereich=" + section)
+        fits(page)
+    page.locator(".stats-body a[href*='filter=bildpaar-fehlt']").click()
+    page.get_by_role("link", name="Weiter", exact=True).click()
+    hit = page.locator(".stats-body a[data-id]")
+    expect(hit).to_have_count(1)
+    expect(hit).to_have_attribute("data-id", "M0033")
+    hit.press("Enter")
+    expect(page.locator("#detail")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(hit).to_be_focused()
+    assert "seite=2" in page.url
+    if width == 390:
+        page.set_viewport_size({"width": 320, "height": 780})
+        for url in ("/", "/alben", "/alben?album=TEST", "/serien", "/pruefliste", "/auswertungen", "/verwaltung"):
+            page.goto(url)
+            expect(page.locator("h1:visible").first).to_be_visible()
+            fits(page)
+            page.evaluate("document.documentElement.style.fontSize = '200%'")
+            fits(page)
+        page.set_viewport_size({"width": width, "height": 844})
+
+    for role in ("lesen", "bearbeiten", "verwalten"):
+        page.route("**" + API + "/sitzung", lambda route: route.fulfill(json={"rolle": role}), times=1)
+        page.goto("/")
+        expect(page.locator(".home h1")).to_be_visible()
+        expect(page.locator(".home-new")).to_have_count(0 if role == "lesen" else 1)
+        expect(page.locator("a[href='/verwaltung']")).to_have_count(1 if role == "verwalten" else 0)
+        page.locator(".home-recent a").first.click()
+        expect(page.locator("#detail")).to_be_visible()
+        expect(page.get_by_role("button", name="Foto aufnehmen", exact=True)).to_have_count(0 if role == "lesen" else 1)
+
+
 def coin_photos(browser, width, height):
     """Einzelbild, Prüfauftrag und Hauptbildpaar in einem eigenen leeren Archiv."""
     with archive() as origin, browser.new_context(
         base_url=origin, viewport={"width": width, "height": height},
         is_mobile=width == 390, has_touch=width == 390,
     ) as context:
-        _, _, original = seed(context.request)
+        _, _, original = seed(context.request, grid=True)
         page = context.new_page()
         page.set_default_timeout(10000)
         errors, external = [], []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.on("request", lambda r: external.append(r.url)
                 if r.url.startswith(("http:", "https:")) and not r.url.startswith(origin + "/") else None)
+        collection_views(page, width)
         page.goto("/muenzen/M0001")
         history = COIN + "/zusatzfotos"
         dialog = page.locator(".sf-dialog")
@@ -470,17 +569,38 @@ def coin_photos(browser, width, height):
         expect(dialog.get_by_role("alert")).to_contain_text("Testabbruch")
         assert not page.request.get(history).json()["fotos"]
         image(page, ".sf-lokal img")
+        # Eine parallele Korrektur darf die lokale Aufnahme weder verwerfen noch automatisch freigeben.
+        page.request.patch(COIN, headers=HEADERS, fail_on_status_code=True,
+                           data={"version": original["version"], "beobachtung": "Geänderte Beobachtung"})
         save.click()
+        expect(dialog.locator(".sf-konflikt")).to_contain_text("Geänderte Beobachtung")
+        confirm = dialog.locator("[type=submit]")
+        expect(confirm).to_be_disabled()
+        image(page, ".sf-lokal img")
+        expect(dialog.get_by_label("Jahrgang", exact=True)).to_be_checked()
+        assert not page.request.get(history).json()["fotos"]
+        dialog.locator("[name=abgleich]").check()
+        confirm.press("Enter")
         expect(dialog).to_have_count(0)
         expect(pending).to_have_count(1)
         expect(pending).to_contain_text("Jahrgang")
         expect(main).to_have_count(0)
         updated = page.request.get(COIN).json()["muenze"]
+        assert updated["beobachtung"] == "Geänderte Beobachtung"
         for field in ("id", "bereich", "reihe", "fach", "fotoVorn", "fotoHinten"):
             assert original[field] == updated[field]
         assert len(page.request.get(API + "/bestand").json()["muenzen"]) == COUNT
         photo, = page.request.get(history).json()["fotos"]
         assert photo["art"] == "hinten" and photo["offen"] and photo["auftraege"] == ["Jahrgang"]
+        page.goto("/")
+        task = page.locator(".home-tasks a[href*='grund=fotos']")
+        expect(task.locator("span")).to_have_text("1")
+        task.click()
+        expect(page.locator("#comparison article")).to_have_count(1)
+        expect(page.locator("#comparison article")).to_contain_text("Neues Foto")
+        expect(page.locator("#comparison article")).to_contain_text("Jahrgang")
+        page.locator("#comparison .pair[data-id=M0001]").press("Enter")
+        expect(pending).to_be_visible()
         pending.get_by_text("Im Chat prüfen", exact=True).click()
         text = pending.get_by_label("Auftragstext")
         assert photo["id"] in text.input_value() and "M0001" in text.input_value()
@@ -504,6 +624,9 @@ def coin_photos(browser, width, height):
         expect(dialog.locator(".sf-lokal img")).to_have_count(2)
         save.click()
         expect(main).to_have_count(1)
+        # Die eigene Auswahl ändert die Stückversion, das Paar bleibt auswählbar.
+        with page.expect_response(lambda r: r.request.method == "PATCH" and r.url.endswith(COIN)):
+            page.locator("#detail [data-pick=M0001]").check()
         main.click()
         expect(pending.get_by_text("Hauptbilder", exact=True)).to_be_visible()
         pair, previous = page.request.get(history).json()["fotos"]

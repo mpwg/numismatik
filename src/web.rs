@@ -640,16 +640,16 @@ fn page(template: &str) -> axum::routing::MethodRouter<App> {
     );
     let html = Bytes::from(html);
     get(move |uri: axum::http::Uri| {
-        let response =
-            if matches!(uri.path(), "/" | "/muenzen" | "/index.html") && uri.query().is_none() {
-                (
-                    [(header::CONTENT_SECURITY_POLICY, policy.clone())],
-                    axum::response::Html(start.clone()),
-                )
-                    .into_response()
-            } else {
-                axum::response::Html(html.clone()).into_response()
-            };
+        let response = if matches!(uri.path(), "/muenzen" | "/index.html") && uri.query().is_none()
+        {
+            (
+                [(header::CONTENT_SECURITY_POLICY, policy.clone())],
+                axum::response::Html(start.clone()),
+            )
+                .into_response()
+        } else {
+            axum::response::Html(html.clone()).into_response()
+        };
         async move { response }
     })
 }
