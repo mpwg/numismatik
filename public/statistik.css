@@ -212,3 +212,22 @@
   .vergleich th:first-child { min-width:8rem; max-width:8rem; }
   .vergleich :is(th,td) { padding:.55rem; font-size:.86rem; }
 }
+
+.vergleich .preiszeile {
+  display:grid;
+  grid-template-columns: 2em 1.3em 1fr 2.95em;
+  align-items:baseline;
+  text-align:right;
+  line-height:1.55;
+  font-variant-numeric:tabular-nums;
+}
+.vergleich .grenze, .vergleich .waehrung {
+  color:var(--mx-muted);
+  font-weight:400;
+  text-align:left;
+}
+.vergleich .grenze { font-size:.84em; }
+.vergleich .dezimal { text-align:left; }
+.vergleich tbody td:nth-child(n+3) { min-width:11em; width:19%; }
+.vergleich tbody td:nth-child(n+3):not(:has(.preiszeile)) { color:var(--mx-muted); }
+.vergleich tbody tr:hover > * { background:#f0f6f5; }

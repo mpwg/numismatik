@@ -1097,7 +1097,7 @@ function valuePanel(c: Coin) {
     add('Preisvergleich', c.vergleichSerie || 'Je Stück', ' · ', outputDate(c.vergleichStand));
     for (const [von,bis,label] of vergleichFelder) {
       const a = c[von], b = c[bis];
-      if (a != null && b != null) add(label+' (€)', vergleichBetrag(a,b));
+      if (a != null && b != null) add(label, vergleichBetrag(a,b));
     }
     add('Grundlage',c.vergleichQuelle);
   }

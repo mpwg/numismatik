@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { vergleich } from './vergleich.js';
+import { vergleich, vergleichBetrag, eurobetrag } from './vergleich.js';
 import { node, span } from './dom.js';
 import { bewertung, standort, titel, year, type Coin, type Collection } from './export.js';
 import { address, coinPath, paths } from './navigation.js';
@@ -20,7 +20,6 @@ interface Gruppe {
 }
 
 const sortieren = new Intl.Collator('de', { numeric: true }).compare;
-const euro = new Intl.NumberFormat('de-AT', { style: 'currency', currency: 'EUR' });
 const anzahl = (n: number) => n + (n === 1 ? ' Münze' : ' Münzen');
 const jahrOffen = 'Jahrgang unsicher';
 const gruppe = (key: string, name: string, coins: Coin[]): Gruppe => ({ key, name, coins });
@@ -104,7 +103,7 @@ export function statistik(daten: Collection) {
 }
 
 function spanne(min: number, max: number) {
-  return min === max ? euro.format(min) : euro.formatRange(min, max);
+  return vergleichBetrag(min, max);
 }
 
 const link = (href: string, text: string) => node('a', { class: 'stats-link', href }, text);
@@ -202,7 +201,7 @@ export function renderStatistik(
     }
     if (bereich === 'wert') {
       if (filter === s.katalog.key && m.preis != null) {
-        betrag = euro.format(m.preis);
+        betrag = eurobetrag(m.preis);
         angaben.push('Katalog · sehr schön');
       } else if (belegt(c)) {
         betrag = spanne(c.wertMin!, c.wertMax!);

@@ -81,7 +81,7 @@ test('Die 40. Münze hat ein neues Detailfoto, aber kein vollständiges Hauptbil
   expect(ids('neue-fotos')).toEqual(['M40']);
 });
 
-import { summen } from '../public/vergleich';
+import { summen, vergleichBetrag } from '../public/vergleich';
 
 test('Preisvergleich zählt Nullwerte, trennt Quellen und lässt Lücken aus', () => {
   expect(summen([
@@ -93,4 +93,10 @@ test('Preisvergleich zählt Nullwerte, trennt Quellen und lässt Lücken aus', (
     { n: 2, min: 3, max: 5 },
     { n: 1, min: 0, max: 0.002 },
   ]);
+});
+
+test('Euroanzeige behält vier Stellen und rundet erst bei der Ausgabe', () => {
+  expect(vergleichBetrag(0, 0)).toBe('€\u00a00,0000');
+  expect(vergleichBetrag(0.1, 21.12349)).toBe('€\u00a00,1000 – €\u00a021,1235');
+  expect(vergleichBetrag(1, 1.00001)).toBe('€\u00a01,0000');
 });

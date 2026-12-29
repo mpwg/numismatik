@@ -1,10 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { node, button } from './dom.js';
+import { node, button, span } from './dom.js';
 import { year, type Coin, type Collection } from './export.js';
 
-const zahlen = new Intl.NumberFormat('de-AT', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+const zahlen = new Intl.NumberFormat('de-AT', {
+  minimumFractionDigits: 4,
+  maximumFractionDigits: 4,
+});
+
+export function eurobetrag(wert: number) {
+  return '€\u00a0' + zahlen.format(wert);
+}
+
 export function vergleichBetrag(a: number, b: number) {
-  return zahlen.format(a) + (zahlen.format(b) === zahlen.format(a) ? '' : ' – ' + zahlen.format(b));
+  const von = eurobetrag(a), bis = eurobetrag(b);
+  return von === bis ? von : von + ' – ' + bis;
+}
+
+function preiszeilen(min: number, max: number) {
+  const von = zahlen.format(min), bis = zahlen.format(max);
+  function zeile(label: string, betrag: string) {
+    const [ganz, nachkomma] = betrag.split(',');
+    return span('preiszeile', span('grenze', label), span('waehrung', '€'),
+      span('eurozahl', ganz), span('dezimal', ',' + nachkomma));
+  }
+  return von === bis ? [zeile('', von)] : [zeile('von', von), zeile('bis', bis)];
 }
 
 const arten = [
@@ -57,11 +76,11 @@ export function vergleich(daten: Collection, open: (id: string) => void) {
       const label = !total && items.length === 1 ? button('link',{},name) : null;
       if (label) label.onclick = () => open(items[0].id);
       return node('tr',{}, node('th',{scope:'row'}, label || name), node('td',{},String(items.length)),
-        werte.map(w => node('td',{}, w.n ? vergleichBetrag(w.min,w.max) : '–',
-          node('small',{}, w.n + ' von ' + items.length))));
+        werte.map(w => node('td',{}, w.n ? preiszeilen(w.min, w.max) : '–',
+          w.n > 0 && w.n < items.length && node('small',{}, w.n + ' von ' + items.length + ' Stück'))));
     }
-    status.textContent = coins.length+' Münzen in '+list.length+' Zeilen · Beträge in Euro. Die Stückzahlen zeigen die Abdeckung. Die drei Wertarten getrennt betrachten.';
-    table.replaceChildren(node('thead',{},node('tr',{},[gruppe.value,'Stück',...arten.map(([n])=>n+' (€)')].map(n=>node('th',{scope:'col'},n)))),
+    status.textContent = coins.length+' Münzen in '+list.length+' Zeilen · Teilbeträge zeigen die Anzahl bewerteter Stücke. Strich = kein Wert.';
+    table.replaceChildren(node('thead',{},node('tr',{},[gruppe.value,'Stück',...arten.map(([n])=>n)].map(n=>node('th',{scope:'col'},n)))),
       node('tbody',{},row('Gesamt',coins,summen(coins),true),list.map(r=>row(r.name,r.items,r.werte))));
   }
   for (const input of [gruppe,feld,sort,suche]) input.oninput = render;
