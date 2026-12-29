@@ -1,0 +1,187 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+.stats-body {
+  container: stats / inline-size;
+  color: var(--mx-ink);
+  overflow-wrap: anywhere;
+}
+.stats-body h1 {
+  font: 500 clamp(1.86rem, 4cqi, 2.7rem) / 1.12 Georgia, 'Iowan Old Style', serif;
+  letter-spacing: -0.04em;
+  text-wrap: balance;
+}
+.stats-group {
+  margin-block-start: 1.4rem;
+}
+.stats-group h2 {
+  margin-block-end: 0.5rem;
+  color: var(--mx-ink);
+  font: 620 1.27rem / 1.27 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  letter-spacing: -0.025em;
+}
+.stats-info,
+.stats-row small,
+.stats-count {
+  color: var(--mx-muted);
+  font: 400 0.93rem / 1.42 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+.stats-info {
+  margin-block: 0.4rem;
+  text-wrap: pretty;
+}
+.stats-nav,
+.stats-years {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+}
+.stats-years {
+  gap: 0.4rem;
+  margin-block: 1rem;
+}
+.stats-link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  color: var(--mx-wine);
+  font-size: 0.95rem;
+  font-weight: 560;
+  text-underline-offset: 0.2em;
+}
+.stats-years .stats-link {
+  padding: 0.44rem 0.65rem;
+  background: var(--mx-wash);
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  text-decoration: none;
+}
+.stats-years a[aria-current],
+.stats-years a:hover {
+  border-color: currentColor;
+}
+.stats-body a:focus-visible {
+  outline: 2px solid var(--mx-wine);
+  outline-offset: 2px;
+}
+.stats-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.stats-info + .stats-list {
+  margin-block-start: 1rem;
+}
+.stats-list li + li {
+  border-block-start: 1px solid var(--mx-line);
+}
+.stats-body .stats-row {
+  display: flex;
+  gap: 0.8rem;
+  align-items: center;
+  min-block-size: 44px;
+  padding-block: 0.82rem;
+  color: var(--mx-ink);
+  text-decoration: none;
+}
+.stats-body .stats-row:hover {
+  background: var(--mx-wash);
+}
+.stats-caption {
+  flex: 1;
+  display: grid;
+  min-inline-size: 0;
+  gap: 0.2rem;
+}
+.stats-caption strong {
+  font-size: 1.025rem;
+  font-weight: 620;
+}
+.stats-count {
+  max-inline-size: 42%;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+.stats-arrow {
+  color: var(--mx-wine);
+  font-size: 1.4rem;
+  line-height: 1;
+}
+.stats-symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 2.55rem;
+  aspect-ratio: 1;
+  border-radius: 0.65rem;
+  color: var(--mx-wine);
+  background: color-mix(in srgb, currentColor 10%, var(--mx-paper));
+}
+.stats-symbol svg {
+  inline-size: 1.5rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.65;
+}
+.stats-row .crop {
+  flex: none;
+  inline-size: min(4.5rem, 22%);
+}
+.stats-scale {
+  block-size: 0.44rem;
+  margin-block-start: 0.16rem;
+  border-radius: 1rem;
+  background: var(--mx-wash);
+}
+.stats-fill {
+  display: block;
+  block-size: 100%;
+  background: var(--mx-wine);
+  border-radius: inherit;
+}
+.stats-sum {
+  display: grid;
+  gap: 0.35rem;
+  margin-block: 1.2rem;
+  padding: 1rem;
+  border-radius: 0.75rem;
+  background: var(--mx-wash);
+  color: var(--mx-ink);
+  text-decoration: none;
+}
+.stats-sum strong {
+  font: 500 clamp(1.7rem, 4cqi, 2.2rem) / 1.2 Georgia, 'Iowan Old Style', serif;
+}
+.stats-sum .stats-link {
+  text-decoration: underline;
+}
+@container stats (inline-size < 31rem) {
+  .stats-body .stats-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.25rem 0.75rem;
+  }
+  .stats-row:has(.stats-symbol, .crop) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .stats-row .crop,
+  .stats-symbol {
+    grid-row: 1 / span 2;
+    inline-size: min(3.8rem, 18cqi);
+  }
+  .stats-symbol {
+    inline-size: min(2.55rem, 18cqi);
+  }
+  .stats-arrow {
+    grid-column: -2;
+    grid-row: 1 / span 2;
+  }
+  .stats-count {
+    grid-column: -3;
+    max-inline-size: none;
+    text-align: start;
+  }
+}

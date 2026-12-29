@@ -45,6 +45,7 @@ interface Aufnahme {
 }
 
 export interface Coin extends Editable, Aufnahme {
+  neueFotos?: number;
   id: string;
   version: number;
   bereich: string | null;
@@ -194,6 +195,7 @@ export const normalize = (value: string) =>
     .trim();
 
 export const pruefen = (c: Coin, priority: number) =>
+  !!c.neueFotos ||
   priority === 2 ||
   !!c.pruefen ||
   !c.typSicher ||
