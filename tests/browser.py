@@ -417,6 +417,105 @@ def details_focus_survives_startup(context):
     page.close()
 
 
+def coin_photos(browser, width, height):
+    """Einzelbild, Prüfauftrag und Hauptbildpaar in einem eigenen leeren Archiv."""
+    with archive() as origin, browser.new_context(
+        base_url=origin, viewport={"width": width, "height": height},
+        is_mobile=width == 390, has_touch=width == 390,
+    ) as context:
+        _, _, original = seed(context.request)
+        page = context.new_page()
+        page.set_default_timeout(10000)
+        errors, external = [], []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda r: external.append(r.url)
+                if r.url.startswith(("http:", "https:")) and not r.url.startswith(origin + "/") else None)
+        page.goto("/muenzen/M0001")
+        history = COIN + "/zusatzfotos"
+        dialog = page.locator(".sf-dialog")
+        start = page.get_by_role("button", name="Foto aufnehmen", exact=True)
+        save = dialog.get_by_role("button", name="Speichern und später prüfen")
+        pending = page.locator(".sf-eintrag[open]")
+        main = page.get_by_role("button", name="Als Hauptbilder verwenden")
+
+        def picture(color):
+            # Synthetisches Testbild, je Seite eine andere Farbe.
+            data = page.evaluate("""color => {
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = 96;
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = color;
+                ctx.fillRect(0, 0, 96, 96);
+                return Array.from(atob(canvas.toDataURL().split(',')[1]), c => c.charCodeAt(0));
+            }""", color)
+            return {"name": color + ".png", "mimeType": "image/png", "buffer": bytes(data)}
+
+        start.press("Enter")
+        expect(dialog).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        expect(page.locator("#detail")).to_be_visible()
+        start.tap() if width == 390 else start.click()
+        dialog.get_by_label("Rückseite", exact=True).check()
+        camera = dialog.locator("input[name=hinten-kamera]")
+        expect(camera).to_have_attribute("capture", "environment")
+        with page.expect_file_chooser() as picker:
+            dialog.get_by_role("button", name="Rückseite mit Kamera aufnehmen").click()
+        picker.value.set_files(picture("blue"))
+        image(page, ".sf-lokal img")
+        dialog.get_by_label("Jahrgang", exact=True).check()
+        assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth")
+        page.route("**" + history, lambda route: route.fulfill(status=503, json={"error": "Testabbruch"}), times=1)
+        save.press("Enter")
+        expect(dialog.get_by_role("alert")).to_contain_text("Testabbruch")
+        assert not page.request.get(history).json()["fotos"]
+        image(page, ".sf-lokal img")
+        save.click()
+        expect(dialog).to_have_count(0)
+        expect(pending).to_have_count(1)
+        expect(pending).to_contain_text("Jahrgang")
+        expect(main).to_have_count(0)
+        updated = page.request.get(COIN).json()["muenze"]
+        for field in ("id", "bereich", "reihe", "fach", "fotoVorn", "fotoHinten"):
+            assert original[field] == updated[field]
+        assert len(page.request.get(API + "/bestand").json()["muenzen"]) == COUNT
+        photo, = page.request.get(history).json()["fotos"]
+        assert photo["art"] == "hinten" and photo["offen"] and photo["auftraege"] == ["Jahrgang"]
+        pending.get_by_text("Im Chat prüfen", exact=True).click()
+        text = pending.get_by_label("Auftragstext")
+        assert photo["id"] in text.input_value() and "M0001" in text.input_value()
+        pending.get_by_label("ChatGPT ohne Archivzugang").check()
+        assert photo["id"] not in text.input_value() and "M0001" not in text.input_value()
+        expect(pending.locator("a[download]")).to_have_attribute("href", API + "/fotos/" + photo["id"])
+        pending.get_by_role("button", name="Manuell prüfen").press("Enter")
+        expect(page.locator("#editor")).to_be_visible()
+        image(page, ".sf-eintrag[open] .sf-bild img")
+        page.locator("#editor").get_by_role("button", name="Abbrechen").click()
+        pending.get_by_role("button", name="Als geprüft markieren").click()
+        expect(pending).to_have_count(0)
+        assert not page.request.get(history).json()["fotos"][0]["offen"]
+
+        start.click()
+        dialog.get_by_label("Bildpaar", exact=True).check()
+        dialog.locator("[name=vorn]").set_input_files(picture("gold"))
+        save.click()
+        expect(dialog.get_by_role("alert")).to_contain_text("Rückseite")
+        dialog.locator("[name=hinten]").set_input_files(picture("green"))
+        expect(dialog.locator(".sf-lokal img")).to_have_count(2)
+        save.click()
+        expect(main).to_have_count(1)
+        main.click()
+        expect(pending.get_by_text("Hauptbilder", exact=True)).to_be_visible()
+        pair, previous = page.request.get(history).json()["fotos"]
+        assert pair["art"] == "paar" and not pair["auftraege"] and previous["id"] == photo["id"]
+        current = page.request.get(COIN).json()["muenze"]
+        assert [current["fotoVorn"], current["fotoHinten"]] == pair["bilder"]
+        assert page.locator("#detail").evaluate("d => d.scrollWidth <= d.clientWidth")
+        fits(page)
+        assert not external, external
+        assert not errors, errors
+
+
 def run(browser, width, height):
     with archive() as origin, browser.new_context(
         base_url=origin, viewport={"width": width, "height": height}, is_mobile=width == 390,
@@ -446,3 +545,4 @@ if __name__ == "__main__":
                 for width, height in ((390, 844), (1440, 960)):
                     print(f"{engine.name} · {width} × {height}", flush=True)
                     run(browser, width, height)
+                    coin_photos(browser, width, height)

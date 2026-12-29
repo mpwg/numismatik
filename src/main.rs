@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 mod cli;
+mod db;
 mod draft;
 mod intake;
 mod listen;
@@ -12,12 +13,12 @@ mod store;
 mod tests;
 mod thumbnails;
 mod web;
+mod zusatzfotos;
 
-use rusqlite::Connection;
+use db::{SCHEMA_VERSION, connect, init, open_existing, read_current, schema_version, upgrade};
 use std::{
     env, fmt, fs, io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 #[derive(Debug)]
@@ -129,26 +130,6 @@ fn data_path(allow_create: bool) -> Result<PathBuf> {
     }
     external(&dir.join("archiv.sqlite3"))
 }
-fn connect(path: &Path) -> Result<Connection> {
-    open_archive(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-}
-
-fn open_archive(path: &Path, flags: rusqlite::OpenFlags) -> Result<Connection> {
-    let db = Connection::open_with_flags(path, flags)?;
-    db.busy_timeout(Duration::from_secs(20))?;
-    db.execute_batch("PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;")?;
-    Ok(db)
-}
-
-fn read_current(path: &Path) -> Result<Connection> {
-    let db = open_archive(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    check(
-        schema_version(&db)? == SCHEMA_VERSION,
-        "Bitte zuerst das Archiv aktualisieren.",
-    )?;
-    Ok(db)
-}
-
 fn archive_id() -> Result<Option<String>> {
     match env::var("ARCHIVE_ID") {
         Err(env::VarError::NotPresent) => Ok(None),
@@ -184,19 +165,8 @@ fn needs_marker(path: &Path, id: &str, initialize: bool) -> Result<bool> {
         path.is_file() && path.metadata()?.len() > 0,
         "Datenbank fehlt.",
     )?;
-    check_archive(&open_archive(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?)?;
+    db::check_archive(&db::inspect(path)?)?;
     Ok(false)
-}
-
-fn check_archive(db: &Connection) -> Result<()> {
-    check(
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='coins'")?
-            .exists([])?,
-        "Archivschema fehlt.",
-    )
 }
 
 fn write_marker(path: &Path, id: &str) -> Result<()> {
@@ -211,157 +181,6 @@ fn write_marker(path: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-const SCHEMA_VERSION: i64 = 8;
-
-fn schema_version(db: &Connection) -> Result<i64> {
-    let version = db.query_one("PRAGMA user_version", [], |r| r.get(0))?;
-    check(
-        matches!(version, 0 | 3..=SCHEMA_VERSION),
-        if matches!(version, 1 | 2) {
-            "Älterer Bestand. Eine externe Sicherung erstellen und die Kopie mit upgrade umstellen."
-        } else {
-            "Unbekannte Datenbankversion. Passende Programmversion verwenden."
-        },
-    )?;
-    Ok(version)
-}
-
-fn migrate_schema(db: &mut Connection) -> Result<()> {
-    // Fremdschlüssel in unveränderten Tabellen behalten beim Austausch der
-    // alten Tabellen ihre Namen. Vor dem Commit alle Verweise prüfen.
-    db.execute_batch("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;")?;
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    // Ein parallel gestarteter Dienst kann die Umstellung inzwischen erledigt haben.
-    let version = schema_version(&tx)?;
-    if version != SCHEMA_VERSION {
-        if version != 0 || tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? {
-            draft::migration_backup(&tx)?;
-        }
-        if version < 4 {
-            tx.execute_batch(draft::SCHEMA)?;
-        }
-        if version < 5 {
-            tx.execute_batch(listen::SCHEMA)?;
-        }
-        if version < 7 {
-            if version == 6 {
-                tx.execute_batch(
-                    "ALTER TABLE containers ADD COLUMN cover TEXT REFERENCES pictures(id);",
-                )?;
-            } else if tx
-                .prepare("SELECT 1 FROM sqlite_schema WHERE name='coins'")?
-                .exists([])?
-            {
-                orte::migrate(&tx)?;
-            } else {
-                check(version == 0, "Ungültiges Datenbankschema.")?;
-                tx.execute_batch(include_str!("schema.sql"))?;
-            }
-            tx.execute_batch(
-                "UPDATE containers SET cover=p.id FROM pictures p
-                 WHERE containers.id=p.box AND p.side='einband';",
-            )?;
-        }
-        // Version 8 ergänzt ausschließlich die Belege. Ein von Hand gewählter
-        // oder entfernter Einband aus Version 7 bleibt unverändert.
-        tx.execute_batch(
-            "CREATE TABLE operation_receipts (
-            preview TEXT PRIMARY KEY, digest TEXT NOT NULL,
-            result TEXT NOT NULL CHECK(json_valid(result))
-        ) STRICT;",
-        )?;
-        check(
-            !tx.prepare("PRAGMA foreign_key_check")?.exists([])?
-                && tx.query_one("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))?
-                    == "ok",
-            "Integritätsprüfung nach Umstellung fehlgeschlagen.",
-        )?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    }
-    tx.commit()?;
-    db.execute_batch("PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON;")?;
-    Ok(())
-}
-
-fn init(path: &Path) -> Result<Connection> {
-    if !path.try_exists()? {
-        let mut f = fs::OpenOptions::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            f.mode(0o600);
-        }
-        f.write(true).create_new(true).open(path)?;
-    }
-    prepare_archive(connect(path)?)
-}
-
-fn open_existing(path: &Path) -> Result<Connection> {
-    // Nach den Vorprüfungen kann der Pfad bereits fehlen oder auf eine leere
-    // Datei zeigen. Ohne CREATE öffnen und diese Verbindung weiterverwenden.
-    let db = connect(path)?;
-    check_archive(&db)?;
-    prepare_archive(db)
-}
-
-fn prepare_archive(mut db: Connection) -> Result<Connection> {
-    let current = schema_version(&db)?;
-    db.execute_batch("PRAGMA journal_mode=WAL;")?;
-    if current != SCHEMA_VERSION {
-        migrate_schema(&mut db)?;
-    }
-    Ok(db)
-}
-
-fn upgrade(path: &Path) -> Result<()> {
-    let mut db = connect(path)?;
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let v: i64 = tx.query_one("PRAGMA user_version", [], |r| r.get(0))?;
-    check(
-        v == 1 || v == 2,
-        "Nur Datenbankversionen 1 und 2 benötigen ein Upgrade.",
-    )?;
-    draft::migration_backup(&tx)?;
-    tx.execute_batch("CREATE TABLE new_files(id TEXT PRIMARY KEY REFERENCES pictures(id), avif BLOB NOT NULL) STRICT;
-       CREATE TABLE new_previews(id TEXT PRIMARY KEY REFERENCES pictures(id), avif BLOB NOT NULL) STRICT;")?;
-    let ids = tx
-        .prepare("SELECT id FROM pictures")?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for id in &ids {
-        let (raw,digest,w,h):(Vec<u8>,String,u32,u32)=tx.query_one("SELECT f.original,p.digest,p.width,p.height FROM pictures p JOIN files f ON p.id=f.id WHERE p.id=?",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-        let pic = photo::picture(raw, "")?;
-        check(
-            pic.digest == digest && (pic.width, pic.height) == (w, h),
-            "Bildgröße oder Prüfsumme abweichend.",
-        )?;
-        tx.execute(
-            "INSERT INTO new_files VALUES(?,?)",
-            rusqlite::params![id, pic.avif],
-        )?;
-        tx.execute(
-            "INSERT INTO new_previews VALUES(?,?)",
-            rusqlite::params![id, pic.preview],
-        )?;
-        tx.execute(
-            "UPDATE pictures SET extension=? WHERE id=?",
-            rusqlite::params![pic.extension, id],
-        )?;
-    }
-    tx.execute_batch(
-        "DROP TABLE files; DROP TABLE IF EXISTS previews;
-        ALTER TABLE new_files RENAME TO files; ALTER TABLE new_previews RENAME TO previews;
-        PRAGMA user_version=3;",
-    )?;
-    check(
-        !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
-        "Ungültige Bildverweise.",
-    )?;
-    tx.commit()?;
-    db.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
-    println!("{} Bilddateien konvertiert.", ids.len());
-    Ok(())
-}
 #[tokio::main(worker_threads = 2)]
 async fn main() -> std::process::ExitCode {
     match run().await {
@@ -425,7 +244,7 @@ async fn run() -> Result<()> {
     if matches!(action, "status" | "backup") {
         // Insbesondere bei der Diagnose einer alten Sicherung nie das
         // Schema aktualisieren oder den Journalmodus der Quelle verändern.
-        let mut db = open_archive(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut db = db::inspect(&path)?;
         return cli::run(&mut db, &args);
     }
     let mut db = if read_only {

@@ -267,15 +267,45 @@ pub fn bundle<W: Write>(db: &Connection, uid: &str, output: W) -> Result<()> {
 
 // Aktuelle Fotos und ursprüngliche Münzserie können nach einer neuen Aufnahme
 // voneinander abweichen. Maßgeblich ist die konkrete Bildzuordnung.
-const INVALID_CAPTURE: &str = "
-    SELECT 1 FROM coins m WHERE NOT EXISTS (
+fn invalid_capture(db: &Connection, version: i64) -> Result<bool> {
+    let pairs = if version >= 9 {
+        // Zusätzliche Einzelbilder dürfen nie als Hauptbild eingesetzt oder
+        // mit einer anderen Aufnahme zu einem neuen Paar kombiniert werden.
+        "UNION ALL SELECT 1 FROM supplements s WHERE s.num=m.num
+            AND s.kind='paar' AND s.id=m.front AND s.back=m.back"
+    } else {
+        ""
+    };
+    if db
+        .prepare(&format!(
+            "SELECT 1 FROM coins m WHERE NOT EXISTS (
         SELECT 1 FROM captures c WHERE c.num=m.num AND c.front=m.front AND c.back IS m.back
-    )
-    UNION ALL
+        {pairs}
+    ) UNION ALL
     SELECT 1 FROM captures c
     JOIN pictures f ON f.id=c.front LEFT JOIN pictures b ON b.id=c.back
     WHERE f.batch IS NOT c.batch OR (c.back IS NOT NULL AND b.batch IS NOT c.batch)
-    LIMIT 1";
+    LIMIT 1"
+        ))?
+        .exists([])?
+    {
+        return Ok(true);
+    }
+    if version < 9 {
+        return Ok(false);
+    }
+    Ok(db.prepare(
+        "SELECT 1 FROM supplements s JOIN pictures f ON f.id=s.id LEFT JOIN pictures b ON b.id=s.back
+         WHERE f.batch IS NOT NULL OR b.batch IS NOT NULL OR f.box IS NOT NULL OR b.box IS NOT NULL
+            OR f.side <> CASE s.kind WHEN 'paar' THEN 'vorn' WHEN 'rand' THEN 'detail' ELSE s.kind END
+            OR b.side <> 'hinten' OR EXISTS (SELECT 1 FROM supplements x WHERE x.id=s.back)
+         UNION ALL
+         SELECT 1 FROM pictures p
+         WHERE p.batch IS NULL AND p.box IS NULL AND p.side <> 'einband'
+           AND NOT EXISTS (SELECT 1 FROM supplements s WHERE s.id=p.id OR s.back=p.id)
+         LIMIT 1"
+    )?.exists([])?)
+}
 
 const INVALID_COVER: &str = "
     SELECT 1 FROM containers c JOIN pictures p ON c.cover=p.id
@@ -309,7 +339,7 @@ fn integrity(db: &Connection) -> Result<(String, i64)> {
                 "Aufnahmen"
             };
             result = format!("Fehlende oder leere Bilddaten bei {missing} {noun}.");
-        } else if version >= 6 && db.prepare(INVALID_CAPTURE)?.exists([])? {
+        } else if version >= 6 && invalid_capture(db, version)? {
             result = "Fehlende oder widersprüchliche Bildzuordnung.".into();
         } else if version >= 7 && db.prepare(INVALID_COVER)?.exists([])? {
             result = "Einband gehört zu einem anderen Behälter.".into();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! MCP über stdin/stdout. Keine frei wählbaren Pfade, SQL-Befehle oder Netzwerkziele.
-use crate::{Error, Result, check, cli, connect, draft, photo, store};
+use crate::{Error, Result, check, cli, db, draft, photo, store, zusatzfotos};
 use base64::prelude::*;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
@@ -11,7 +11,7 @@ use rmcp::{
     },
     service::RequestContext,
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::LazyLock};
 
@@ -63,6 +63,11 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     ] {
         edit[field] = json!({"type":"string","maxLength":2000});
     }
+    let mut correction = edit.clone();
+    correction
+        .as_object_mut()
+        .unwrap()
+        .retain(|key, _| zusatzfotos::FIELDS.contains(&key.as_str()));
     vec![
         tool(
             "verbindung",
@@ -105,6 +110,27 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             id,
             &["id"],
             false,
+        ),
+        tool(
+            "fotopruefungen",
+            "Vorgemerkte Zusatzfotos mit Stückversion und offenen Prüfaufträgen lesen. Optional auf eine Inventarnummer beschränken. Die Bildkennungen unter aufnahme.bilder mit foto öffnen.",
+            json!({"id":text,"offset":version,"limit":{"type":"integer","minimum":1,"maximum":100}}),
+            &[],
+            false,
+        ),
+        tool(
+            "fotopruefung",
+            "Fotoauswertung eines Stücks. Zuerst ohne vorschau aufrufen. Pro Aufnahme id und bilder aus fotopruefungen übergeben. erledigt nennt nur geklärte Fragen. abschliessen ist nur ohne verbleibende Fragen erlaubt. Änderungen und Begründung im Chat zeigen. Nur nach ausdrücklicher Freigabe den identischen Auftrag mit vorschau senden. Bei Änderungen neu prüfen. Automatische Sicherung vor der Übernahme.",
+            json!({"id":text,"version":{"type":"integer","minimum":1},
+                "felder":{"type":"object","properties":correction,"additionalProperties":false},
+                "aufnahmen":{"type":"array","minItems":1,"maxItems":100,
+                    "items":{"type":"object","additionalProperties":false,"required":["id","bilder"],
+                    "properties":{"id":text,"bilder":{"type":"array","items":text,"minItems":1,"maxItems":2},
+                    "erledigt":{"type":"array","uniqueItems":true,"items":{"type":"string","enum":zusatzfotos::TOPICS}},
+                    "abschliessen":{"type":"boolean"}}}},
+                "vorschau":text}),
+            &["id", "version", "aufnahmen", "felder"],
+            true,
         ),
         tool(
             "einband_setzen",
@@ -186,20 +212,12 @@ impl Archive {
         !self.read_only
             || matches!(
                 name,
-                "verbindung" | "status" | "suchen" | "muenze" | "foto" | "serie"
+                "verbindung" | "status" | "suchen" | "muenze" | "foto" | "serie" | "fotopruefungen"
             )
     }
 
     fn tools(&self) -> impl Iterator<Item = &'static Tool> {
         TOOLS.iter().filter(|t| self.allows(&t.name))
-    }
-
-    fn connection(&self) -> Result<Connection> {
-        if self.read_only {
-            crate::read_current(&self.path)
-        } else {
-            connect(&self.path)
-        }
     }
 }
 
@@ -381,6 +399,8 @@ fn execute(db: &Connection, name: &str, a: &Value) -> Result<Value> {
         "status" => cli::status(db),
         "sichern" => Ok(json!({"sicherung":draft::backup(db)?})),
         "suchen" => search(db, a),
+        "fotopruefungen" => zusatzfotos::pending(db, a),
+        "fotopruefung" => zusatzfotos::review(db, a.clone()),
         "serie" => draft::read(db, id()?),
         "muenze" => {
             let num = store::coin_number(id()?)?;
@@ -437,25 +457,24 @@ fn invoke(archive: &Archive, tool: Tool, args: Value) -> Result<CallToolResult> 
                 .all(|k| args.get(k.as_str().unwrap()).is_some()),
         "Fehlende oder unbekannte Argumente.",
     )?;
-    let mut db = archive.connection()?;
     let read = tool
         .annotations
         .as_ref()
         .is_some_and(|t| t.read_only_hint == Some(true));
     // „sichern“ schreibt eine eigene Datei, benötigt aber keine Schreibsperre
     // auf dem Archiv. Die automatische Sicherung vor der Übernahme bleibt gesperrt.
-    let tx = db.transaction_with_behavior(if read || tool.name == "sichern" {
-        TransactionBehavior::Deferred
-    } else {
-        TransactionBehavior::Immediate
-    })?;
-    let reply = if tool.name == "foto" {
-        image(&tx, &args)?
-    } else {
-        CallToolResult::structured(execute(&tx, &tool.name, &args)?)
+    let perform = |tx: &Connection| {
+        if tool.name == "foto" {
+            image(tx, &args)
+        } else {
+            Ok(CallToolResult::structured(execute(tx, &tool.name, &args)?))
+        }
     };
-    tx.commit()?;
-    Ok(reply)
+    if archive.read_only || read || tool.name == "sichern" {
+        db::read(&archive.path, perform)
+    } else {
+        db::write(&archive.path, perform)
+    }
 }
 
 impl ServerHandler for Archive {
@@ -527,10 +546,18 @@ mod tests {
             path,
             read_only: true,
         };
-        assert!(archive.connection()?.is_readonly("main")?);
+        assert!(crate::read_current(&archive.path)?.is_readonly("main")?);
         assert_eq!(
             archive.tools().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
-            ["verbindung", "status", "suchen", "muenze", "foto", "serie"]
+            [
+                "verbindung",
+                "status",
+                "suchen",
+                "muenze",
+                "foto",
+                "serie",
+                "fotopruefungen"
+            ]
         );
         for tool in TOOLS.iter() {
             if archive.get_tool(&tool.name).is_none() {
@@ -550,7 +577,7 @@ mod tests {
         let status = invoke(&archive, archive.get_tool("status").unwrap(), json!({}))?;
         assert_eq!(status.structured_content.unwrap()["integritaet"], "ok");
         db.pragma_update(None, "user_version", crate::SCHEMA_VERSION - 1)?;
-        assert!(archive.connection().is_err());
+        assert!(crate::read_current(&archive.path).is_err());
         assert_eq!(crate::schema_version(&db)?, crate::SCHEMA_VERSION - 1);
         Ok(())
     }
@@ -586,7 +613,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("test.sqlite3");
         let mut db = crate::init(&path)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO containers(id,name,kind) VALUES('A','Test','Album')",
             [],
@@ -597,7 +624,7 @@ mod tests {
         };
         let result = invoke(&archive, archive.get_tool("sichern").unwrap(), json!({}))?;
         let file = result.structured_content.unwrap();
-        let copy = connect(&dir.path().join(file["sicherung"].as_str().unwrap()))?;
+        let copy = crate::connect(&dir.path().join(file["sicherung"].as_str().unwrap()))?;
         assert_eq!(store::boxes(&copy)?, json!({}));
         tx.rollback()?;
         Ok(())

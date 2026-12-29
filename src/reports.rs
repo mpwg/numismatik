@@ -138,7 +138,7 @@ async fn report(
     }
     let permit = slot(&a.reports).await?;
     let body = a
-        .transaction(false, move |db| {
+        .read(move |db| {
             let _permit = permit;
             let data = if mode == "werte" {
                 json!({"ausgaben":store::issues(db)?})

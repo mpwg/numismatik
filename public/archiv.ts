@@ -5,6 +5,7 @@ import {
   pageSize, type StartPage, type StartImages,
 } from './api.js';
 import { katalog, type Auswahl } from './katalog.js';
+import { renderStueckfotos } from './stueckfotos.js';
 import { checklisten } from './listen.js';
 import { node, button, span, type Attributes, type Content } from './dom.js';
 import { amount, asOf, bankUrl, fxUrl, perPiece, seriesFor, seriesLine } from './werte.js';
@@ -406,6 +407,7 @@ function row(c: Coin, firstImages?: FirstImages) {
       rating(c),
       valueHint(c),
       c.erhaltung && span('quality', c.erhaltung),
+      !!c.neueFotos && span('tag', c.neueFotos === 1 ? 'Neues Foto' : c.neueFotos + ' neue Fotos'),
       span('comment', view === 'check' ? c.pruefen || c.beobachtung : c.beobachtung),
     ),
     node(
@@ -680,8 +682,8 @@ function groupPhotos() {
     }
   }
   for (const p of photos.values()) {
-    if (p.seite === 'einband') continue;
-    const key = p.serie ?? p.id;
+    if (p.seite === 'einband' || !p.serie) continue;
+    const key = p.serie;
     const group: SheetGroup = groups.get(key) ?? {
       id: key,
       title: [p.album && albumText(p.album), p.blatt && 'Blatt ' + p.blatt, key].filter(Boolean).join(' · '),
@@ -818,7 +820,7 @@ async function restore() {
   if (target.view === 'coins' && target.id) {
     const id = target.id;
     // Nach abgelehntem Verwerfen muss das noch offene Formular erhalten bleiben.
-    if (editing && current?.id === id && $('detail').open) return;
+    if ((editing || pendingPhoto()) && current?.id === id && $('detail').open) return;
     const url = location.href;
     let response;
     try {
@@ -841,7 +843,7 @@ async function restore() {
     return;
   }
   if ($('detail').open) {
-    if ($('body').querySelector('#editor[inert]')) {
+    if (pendingPhoto() || $('body').querySelector('#editor[inert]')) {
       history.forward();
       return;
     }
@@ -902,7 +904,7 @@ function applyCoin(c: Coin, update: Coin, issue?: CoinType) {
     collection.ausgaben[update.typ] = issue;
   }
   if (update.version > c.version) detailChanged = true;
-  Object.assign(c, update);
+  Object.assign(c, { neueFotos: 0 }, update);
   search.remember(c);
 }
 
@@ -1279,14 +1281,31 @@ function show(id: string, side: Side = 'vorn', items?: Coin[]) {
       node('figcaption', {}, photo ? photoLink(photo, caption) : caption),
     );
   });
+  const historyPanel = node('section', {});
   const evidence = node(
     'div',
     { class: 'evidence' },
     node('div', { class: 'photos' }, figures),
+    historyPanel,
     node('div', { id: 'blattsicht' }),
     button('', { id: 'flip' }),
   );
   $('body').replaceChildren(node('div', { class: 'split' }, evidence, details(c)));
+  renderStueckfotos(historyPanel, c, {
+    schreiben: canEdit,
+    edit: () => void withCatalog(c, edit),
+    crop: (coin, face) => crop(coin, face, true),
+    async refresh() {
+      detailChanged = true;
+      const previous = detailItems.map(item => item.id);
+      // Ein Wechsel des Hauptpaars ändert auch die Bilder im Katalog.
+      await loadCollection();
+      if (!historyPanel.isConnected || !$('detail').open || current !== c || editing) return;
+      if (!book.has(id)) throw new Error('Das Stück fehlt im Katalog.');
+      refreshPicks();
+      show(id, side, previous.flatMap(key => book.get(key) ?? []));
+    },
+  });
   showMap(c, photoFor(c, side) ? side : 'vorn');
   if (canEdit) {
     $('addCoin').onclick = () => addToList({ sicher: [c], moeglich: [] });
@@ -1446,14 +1465,18 @@ function edit(c: Coin) {
   form.scrollIntoView({ block: 'start' });
 }
 
+function pendingPhoto() {
+  return !!document.querySelector('[data-foto-offen]');
+}
+
 function step(direction: number) {
-  if (editing || !current) return;
+  if (pendingPhoto() || editing || !current) return;
   const c = detailItems[detailItems.indexOf(current) + direction];
   if (c) openDetail(c.id, 'vorn', detailItems);
 }
 
 function closeDialog() {
-  if ($('body').querySelector('#editor[inert]')) return;
+  if (pendingPhoto() || $('body').querySelector('#editor[inert]')) return;
   if (editing && !confirm('Bearbeitung abbrechen und ungespeicherte Eingaben verwerfen?')) return;
   editing = false;
   if (returnTo) history.back();
@@ -1783,7 +1806,7 @@ function events() {
     closeDialog();
   };
   window.addEventListener('beforeunload', (event) => {
-    if (saves.size || drafts.size || editing || writing) {
+    if (saves.size || drafts.size || editing || writing || pendingPhoto()) {
       event.preventDefault();
       event.returnValue = true;
     }

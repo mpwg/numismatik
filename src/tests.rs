@@ -1557,7 +1557,7 @@ fn schema_seven_upgrade_preserves_cover_choice_and_protects_the_old_copy() -> cr
     drop(db);
     for _ in 0..2 {
         let db = crate::init(&path)?;
-        assert_eq!(crate::schema_version(&db)?, 8);
+        assert_eq!(crate::schema_version(&db)?, crate::SCHEMA_VERSION);
         assert!(crate::orte::box_info(&db, "TEST")?["einband"].is_null());
         assert!(!db.prepare("SELECT 1 FROM operation_receipts")?.exists([])?);
     }
