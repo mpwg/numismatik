@@ -284,10 +284,8 @@ pub fn run(db: &Connection, id: &str, action: &str, args: &Value) -> Result<Valu
     check(version > 0, "Zuerst den Entwurf speichern.")?;
     check_photos(&current["serie"], &current["ergebnis"])?;
     if action == "pruefen" {
-        db.execute_batch("SAVEPOINT simulation")?;
-        let simulation = store::apply_batch(db, id, &current["ergebnis"]);
-        db.execute_batch("ROLLBACK TO simulation; RELEASE simulation")?;
-        let mut result = simulation?;
+        let mut result =
+            crate::db::simulate(db, |db| store::apply_batch(db, id, &current["ergebnis"]))?;
         if let Some(items) = result["zuordnungen"].as_array_mut() {
             for item in items {
                 if item["neu"] == true {

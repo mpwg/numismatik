@@ -551,14 +551,12 @@ pub fn scoped_view(db: &Connection, id: &str, scope: Scope) -> Result<Value> {
             }
         }
     };
-    let mut query = db.prepare("SELECT details FROM types WHERE id=?")?;
     for coin in &coins {
         let kind = coin["typ"]
             .as_str()
             .ok_or_else(|| Error::bad("Typ fehlt."))?;
         if out["ausgaben"].get(kind).is_none() {
-            let raw: String = query.query_one([kind], |r| r.get(0))?;
-            out["ausgaben"][kind] = serde_json::from_str(&raw)?;
+            out["ausgaben"][kind] = issue(db, kind)?;
         }
     }
     out["muenzen"] = Value::Array(coins);
@@ -581,15 +579,20 @@ pub fn coin_view(db: &Connection, id: &str) -> Result<Value> {
     let kind = coin["typ"]
         .as_str()
         .ok_or_else(|| Error::bad("Typ fehlt."))?;
-    let details: String =
-        db.query_one("SELECT details FROM types WHERE id=?", [kind], |r| r.get(0))?;
-    out["ausgaben"][kind] = serde_json::from_str(&details)?;
+    out["ausgaben"][kind] = issue(db, kind)?;
     out["fotos"] = by_id(json_rows(db, &format!("{PHOTO_SELECT}
         WHERE p.id IN (SELECT front FROM captures WHERE num=?1 UNION SELECT back FROM captures WHERE num=?1
         UNION SELECT front FROM coins WHERE num=?1 UNION SELECT back FROM coins WHERE num=?1
         UNION SELECT id FROM supplements WHERE num=?1 UNION SELECT back FROM supplements WHERE num=?1)"), [num])?)?;
     out["muenzen"] = Value::Array(vec![coin]);
     Ok(out)
+}
+
+pub(crate) fn issue(db: &Connection, id: &str) -> Result<Value> {
+    let details: String = db
+        .prepare_cached("SELECT details FROM types WHERE id=?")?
+        .query_one([id], |r| r.get(0))?;
+    Ok(serde_json::from_str(&details)?)
 }
 
 pub fn issues(db: &Connection) -> Result<Value> {

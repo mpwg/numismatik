@@ -387,10 +387,7 @@ pub fn review(db: &Connection, mut args: Value) -> Result<Value> {
     if before["version"] != review.version {
         return Err(conflict());
     }
-    db.execute_batch("SAVEPOINT fotopruefung")?;
-    let simulation = apply_review(db, &review, &before);
-    db.execute_batch("ROLLBACK TO fotopruefung; RELEASE fotopruefung")?;
-    let mut result = simulation?;
+    let mut result = crate::db::simulate(db, |db| apply_review(db, &review, &before))?;
     let token = hex::encode(Sha256::digest(serde_json::to_vec(&(
         "fotopruefung",
         &args,

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use super::{App, blocking, receive, slot};
+use crate::db::{
+    self,
+    repository::{self, ImageKind},
+};
 use crate::{Error, Result, check, cli, draft, intake, orte, photo, store, zusatzfotos};
 use axum::{
     Json, Router,
@@ -7,7 +11,7 @@ use axum::{
     http::header,
     routing::{get, patch, post},
 };
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -38,19 +42,8 @@ pub(super) fn routes() -> Router<App> {
         .route("/api/v1/fotos/{id}/ausschnitt", get(crop))
 }
 type Output = Result<Json<Value>>;
-async fn places(State(app): State<App>) -> Output {
-    app.read(|db| {
-        let counts = store::json_rows(
-            db,
-            "SELECT json_object('album',coalesce(c.box,a.box),'anzahl',count(*))
-             FROM coins c LEFT JOIN areas a ON a.id=c.area GROUP BY coalesce(c.box,a.box)",
-            [],
-        )?;
-        Ok(Json(
-            json!({"alben":store::boxes(db)?,"bereiche":orte::areas(db)?,"summen":counts}),
-        ))
-    })
-    .await
+async fn places(State(app): State<App>) -> Result<Json<repository::Places>> {
+    app.read(repository::places).await.map(Json)
 }
 async fn areas(State(app): State<App>) -> Output {
     app.read(|db| Ok(Json(json!({"bereiche":orte::areas(db)?}))))
@@ -120,12 +113,8 @@ async fn crop(
     Query(rect): Query<Rect>,
 ) -> Result<([(header::HeaderName, &'static str); 1], Vec<u8>)> {
     let permit = slot(&app.processing).await?;
-    let raw: Vec<u8> = app
-        .read(move |db| {
-            db.query_row("SELECT avif FROM files WHERE id=?", [id], |r| r.get(0))
-                .optional()?
-                .ok_or_else(|| Error::new(404, "Bild fehlt."))
-        })
+    let raw = app
+        .read(move |db| repository::image(db, &id, ImageKind::Full))
         .await?;
     let jpeg = blocking(move || {
         let _permit = permit;
@@ -135,7 +124,7 @@ async fn crop(
             breite: w,
             hoehe: h,
         } = rect;
-        let img = photo::decode_container(&raw)?;
+        let img = photo::decode_container(&raw.avif)?;
         check(
             (1..=1800).contains(&w)
                 && (1..=1800).contains(&h)
@@ -386,9 +375,7 @@ fn import_index(
         approval.save(db, &receipt)?;
         Ok(receipt)
     } else {
-        db.execute_batch("SAVEPOINT erstimport")?;
-        let result = cli::migrate(db, migration)?;
-        db.execute_batch("ROLLBACK TO erstimport; RELEASE erstimport")?;
+        let result = db::simulate(db, |db| cli::migrate(db, migration))?;
         Ok(json!({"vorschau":token,"ergebnis":result}))
     }
 }
@@ -430,7 +417,7 @@ async fn first_import_binds_uploads_to_preview_and_rechecks_empty_archive() -> R
     let token = preview["vorschau"].as_str().unwrap().to_string();
     assert_eq!(preview["ergebnis"]["anzahl"], 1);
     cli::require_empty(&db)?;
-    assert!(!db.prepare("SELECT 1 FROM operation_receipts")?.exists([])?);
+    assert_eq!(repository::receipt_count(&db)?, 0);
 
     let mut changed = index.clone();
     changed["album"]["name"] = "Anderes Album".into();
@@ -474,11 +461,7 @@ async fn first_import_binds_uploads_to_preview_and_rechecks_empty_archive() -> R
             .status,
         409
     );
-    assert_eq!(
-        db.query_one("SELECT count(*) FROM operation_receipts", [], |row| row
-            .get::<_, i64>(0))?,
-        1
-    );
+    assert_eq!(repository::receipt_count(&db)?, 1);
     assert_eq!(
         std::fs::read_dir(dir.path())?
             .flatten()

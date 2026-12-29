@@ -9,7 +9,14 @@ mod operations;
 mod reports;
 #[path = "snapshots.rs"]
 mod snapshots;
-use crate::{Error, Result, check, cli, db, listen, photo, store};
+use crate::{
+    Error, Result, check, cli,
+    db::{
+        self,
+        repository::{self, ImageKind},
+    },
+    listen, photo, store,
+};
 use access::Role;
 use axum::{
     Json, Router,
@@ -226,7 +233,7 @@ impl App {
 
 async fn health(State(app): State<App>) -> Result<Json<Value>> {
     app.read(|db| {
-        db.query_one("SELECT EXISTS(SELECT 1 FROM batches)", [], |_| Ok(()))?;
+        repository::health(db)?;
         Ok(Json(json!({"ok":true})))
     })
     .await
@@ -291,23 +298,13 @@ async fn coin_view(State(app): State<App>, Path(id): Path<String>) -> Result<Jso
         .map(Json)
 }
 
-async fn specimen(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
-    app.read(move |db| {
-        let number = store::coin_number(&id)?;
-        let coin = store::coins(db, Some(number))?
-            .pop()
-            .filter(|c| c["id"] == id)
-            .ok_or_else(|| Error::new(404, "Münze fehlt."))?;
-        let issue: String = db.query_one(
-            "SELECT details FROM types WHERE id=?",
-            [coin["typ"].as_str()],
-            |r| r.get(0),
-        )?;
-        Ok(Json(
-            json!({"muenze":coin,"ausgabe":serde_json::from_str::<Value>(&issue)?}),
-        ))
-    })
-    .await
+async fn specimen(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<repository::Specimen>> {
+    app.read(move |db| repository::specimen(db, &id))
+        .await
+        .map(Json)
 }
 
 async fn one_list(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
@@ -505,21 +502,9 @@ async fn thumbnail(State(app): State<App>, Path(id): Path<String>) -> Result<Res
     Ok(([(header::CONTENT_TYPE, "image/jpeg")], raw).into_response())
 }
 
-async fn image(app: App, id: String, small: bool) -> Result<Response> {
-    let sql = if small {
-        "SELECT avif FROM previews WHERE id=?"
-    } else {
-        "SELECT avif FROM files WHERE id=?"
-    };
-    let raw: Vec<u8> = app
-        .read(move |db| {
-            use rusqlite::OptionalExtension;
-            db.query_one(sql, [id], |row| row.get(0))
-                .optional()?
-                .ok_or_else(|| Error::new(404, "Bild fehlt."))
-        })
-        .await?;
-    Ok(([(header::CONTENT_TYPE, "image/avif")], raw).into_response())
+async fn image(app: App, id: String, kind: ImageKind) -> Result<Response> {
+    let image = app.read(move |db| repository::image(db, &id, kind)).await?;
+    Ok(([(header::CONTENT_TYPE, "image/avif")], image.avif).into_response())
 }
 async fn export(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
     check(
@@ -578,6 +563,8 @@ const ASSETS: &[(&str, &[u8])] = &[
         "/stueckfotos.css",
         include_bytes!("../public/stueckfotos.css"),
     ),
+    ("/statistik.css", include_bytes!("../public/statistik.css")),
+    ("/alben.css", include_bytes!("../public/alben.css")),
     ("/listen.css", include_bytes!("../public/listen.css")),
     (
         "/aufnahme/aufnahme.css",
@@ -723,11 +710,11 @@ pub(crate) fn router(state: App) -> Router {
         .route("/api/muenzen/{id}", patch(edit))
         .route(
             "/api/fotos/{id}",
-            get(|State(a), Path(id)| image(a, id, false)),
+            get(|State(a), Path(id)| image(a, id, ImageKind::Full)),
         )
         .route(
             "/api/vorschau/{id}",
-            get(|State(a), Path(id)| image(a, id, true)),
+            get(|State(a), Path(id)| image(a, id, ImageKind::Preview)),
         )
         .route(
             "/api/serien",
@@ -804,11 +791,11 @@ pub(crate) fn router(state: App) -> Router {
         .route("/api/v1/muenzen/{id}", get(specimen).patch(edit))
         .route(
             "/api/v1/fotos/{id}",
-            get(|State(a), Path(id)| image(a, id, false)),
+            get(|State(a), Path(id)| image(a, id, ImageKind::Full)),
         )
         .route(
             "/api/v1/vorschau/{id}",
-            get(|State(a), Path(id)| image(a, id, true)),
+            get(|State(a), Path(id)| image(a, id, ImageKind::Preview)),
         )
         .route(
             "/api/v1/aufnahmen",

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! MCP über stdin/stdout. Keine frei wählbaren Pfade, SQL-Befehle oder Netzwerkziele.
+use crate::db::repository::{self, ImageKind, Search, SearchArea};
 use crate::{Error, Result, check, cli, db, draft, photo, store, zusatzfotos};
 use base64::prelude::*;
 use rmcp::{
@@ -11,7 +12,7 @@ use rmcp::{
     },
     service::RequestContext,
 };
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::LazyLock};
 
@@ -228,42 +229,14 @@ fn string<'a>(obj: &'a Value, k: &str) -> Result<&'a str> {
         .ok_or_else(|| Error::bad("Textfeld fehlt."))
 }
 
-// Nur Feldwerte durchsuchen. JSON-Schlüssel wie „land“ und ein fehlender
-// Wert (null) sind keine Treffer.
-fn matches_text(value: &Value, query: &str) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Object(fields) => fields.values().any(|v| matches_text(v, query)),
-        Value::Array(values) => values.iter().any(|v| matches_text(v, query)),
-        Value::String(s) => s.to_lowercase().contains(query),
-        Value::Bool(_) | Value::Number(_) => value.to_string().contains(query),
-    }
-}
-
 fn search(db: &Connection, a: &Value) -> Result<Value> {
-    let area = string(a, "bereich")?;
-    let sql = match area {
-        "muenzen" => {
-            "SELECT json_object('id',printf('M%04d',m.num),'version',m.version,
-                'album',coalesce(m.box,a.box),'blatt',a.sheet,'bereichId',m.area,'serie',m.batch,'reihe',m.row_no,'fach',m.pocket,'lage',m.position,
-                'typ',m.type_id,'name',t.details->>'name','jahr',m.details->>'jahr',
-                'jahrStatus',m.details->>'jahrStatus','land',m.details->>'land',
-                'einschaetzung',m.details->>'einschaetzung','ausgewaehlt',m.details->'ausgewaehlt',
-                'wertMin',m.details->>'wertMin','wertMax',m.details->>'wertMax'),m.details,t.details
-                 FROM coins m JOIN types t ON m.type_id=t.id LEFT JOIN areas a ON m.area=a.id ORDER BY m.num"
-        }
-        "serien" => {
-            "SELECT json_object('id',b.id,
-                'album',b.box,'blatt',b.sheet,'name',c.name,'modus',b.mode,
-                'anzahl',b.expected,'status',iif(b.finished IS NULL,'offen','erfasst'),
-                'version',coalesce(d.version,0),'bearbeitet',json_array_length(d.body,'$.ergebnis.muenzen')),json_quote(b.notes)
-                 FROM batches b LEFT JOIN containers c ON b.box=c.id LEFT JOIN drafts d ON d.batch=b.id ORDER BY b.finished IS NULL DESC,b.rowid DESC"
-        }
-        "bereiche"=>"SELECT json_object('id',id,'album',box,'blatt',sheet,'name',name,'version',version) FROM areas ORDER BY box,sheet",
-        "alben" => {
-            "SELECT json_object('id',id,'name',name,'version',version,'art',kind,'land',country,'einband',cover) FROM containers ORDER BY id"
-        }
-        "ausgaben" => "SELECT json_set(details,'$.id',id) FROM types ORDER BY id",
+    use SearchArea::{Albums, Areas, Batches, Coins, Issues};
+    let area = match string(a, "bereich")? {
+        "muenzen" => Coins,
+        "serien" => Batches,
+        "bereiche" => Areas,
+        "alben" => Albums,
+        "ausgaben" => Issues,
         _ => return Err(Error::bad("Unbekannter Bereich.")),
     };
     let limit = a
@@ -275,17 +248,12 @@ fn search(db: &Connection, a: &Value) -> Result<Value> {
         .get("offset")
         .map_or(Some(0), Value::as_u64)
         .ok_or_else(|| Error::bad("Ungültiger Offset."))?;
-    let q = a
+    let text = a
         .get("suche")
         .map_or(Some(""), Value::as_str)
-        .ok_or_else(|| Error::bad("Ungültige Suche."))?
-        .to_lowercase();
-    let mut query = db.prepare(sql)?;
-    let columns = query.column_count();
-    let mut rows = query.query([])?;
-    let mut hits = Vec::new();
-    let mut total = 0u64;
-    let filters = [
+        .ok_or_else(|| Error::bad("Ungültige Suche."))?;
+    let mut filters = Vec::new();
+    for field in [
         "typ",
         "jahr",
         "ausgewaehlt",
@@ -294,61 +262,40 @@ fn search(db: &Connection, a: &Value) -> Result<Value> {
         "blatt",
         "bereichId",
         "jahrStatus",
-    ];
-    for field in filters {
+    ] {
         if let Some(v) = a.get(field) {
             check(
                 match field {
-                    "status" => area == "serien" && matches!(v.as_str(), Some("offen" | "erfasst")),
+                    "status" => area == Batches && matches!(v.as_str(), Some("offen" | "erfasst")),
                     "blatt" => {
-                        matches!(area, "serien" | "muenzen" | "bereiche")
+                        matches!(area, Batches | Coins | Areas)
                             && v.as_u64().is_some_and(|n| (1..=99999).contains(&n))
                     }
                     "jahrStatus" => {
-                        area == "muenzen"
+                        area == Coins
                             && matches!(v.as_str(), Some("offen" | "vermutet" | "abgelesen"))
                     }
                     "album" => {
-                        (matches!(area, "serien" | "muenzen" | "bereiche") && v.is_string())
-                            || (area == "muenzen" && v.is_null())
+                        (matches!(area, Batches | Coins | Areas) && v.is_string())
+                            || (area == Coins && v.is_null())
                     }
-                    "jahr" => {
-                        area == "muenzen" && v.as_u64().is_some_and(|n| (1..=3000).contains(&n))
-                    }
-                    "ausgewaehlt" => area == "muenzen" && v.is_boolean(),
-                    _ => area == "muenzen" && v.is_string(),
+                    "jahr" => area == Coins && v.as_u64().is_some_and(|n| (1..=3000).contains(&n)),
+                    "ausgewaehlt" => area == Coins && v.is_boolean(),
+                    _ => area == Coins && v.is_string(),
                 },
                 "Filter passt nicht zum Bereich.",
             )?;
+            filters.push((field, v));
         }
     }
-    while let Some(row) = rows.next()? {
-        let raw: String = row.get(0)?;
-        let entry: Value = serde_json::from_str(&raw)?;
-        if filters
-            .iter()
-            .any(|k| a.get(*k).is_some_and(|v| *v != entry[*k]))
-        {
-            continue;
-        }
-        if !q.is_empty() && !matches_text(&entry, &q) {
-            let mut found = false;
-            for col in 1..columns {
-                if matches_text(&serde_json::from_str(&row.get::<_, String>(col)?)?, &q) {
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
-                continue;
-            }
-        }
-        if total >= offset && hits.len() < limit as usize {
-            hits.push(entry);
-        }
-        total += 1;
-    }
-    Ok(json!({"gesamt":total,"treffer":hits,"offset":offset}))
+    let params = Search {
+        area,
+        limit: limit as usize,
+        offset,
+        text,
+        filters,
+    };
+    Ok(serde_json::to_value(repository::search(db, params)?)?)
 }
 
 fn image(db: &Connection, a: &Value) -> Result<CallToolResult> {
@@ -357,15 +304,17 @@ fn image(db: &Connection, a: &Value) -> Result<CallToolResult> {
         .get("bereich")
         .map(|v| serde_json::from_value::<[u32; 4]>(v.clone()))
         .transpose()?;
-    let table = if rect.is_some() { "files" } else { "previews" };
-    let sql = format!(
-        "SELECT p.width,p.height,f.avif FROM pictures p JOIN {table} f ON p.id=f.id WHERE p.id=?"
-    );
-    let (width, height, bytes): (u32, u32, Vec<u8>) = db
-        .query_row(&sql, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .optional()?
-        .ok_or_else(|| Error::new(404, "Bild fehlt."))?;
-    let mut img = photo::decode_container(&bytes)?;
+    let kind = if rect.is_some() {
+        ImageKind::Full
+    } else {
+        ImageKind::Preview
+    };
+    let repository::ArchiveImage {
+        width,
+        height,
+        avif,
+    } = repository::image(db, id, kind)?;
+    let mut img = photo::decode_container(&avif)?;
     if let Some([x, y, w, h]) = rect {
         check(
             (1..=1800).contains(&w)
@@ -393,7 +342,7 @@ fn execute(db: &Connection, name: &str, a: &Value) -> Result<Value> {
     let series = || string(a, "serie");
     match name {
         "verbindung" => {
-            db.prepare("SELECT version FROM drafts LIMIT 0")?;
+            repository::health(db)?;
             Ok(json!({"ok":true,"version":env!("CARGO_PKG_VERSION")}))
         }
         "status" => cli::status(db),
@@ -402,18 +351,7 @@ fn execute(db: &Connection, name: &str, a: &Value) -> Result<Value> {
         "fotopruefungen" => zusatzfotos::pending(db, a),
         "fotopruefung" => zusatzfotos::review(db, a.clone()),
         "serie" => draft::read(db, id()?),
-        "muenze" => {
-            let num = store::coin_number(id()?)?;
-            let coin = store::coins(db, Some(num))?
-                .pop()
-                .ok_or_else(|| Error::new(404, "Münze fehlt."))?;
-            let details: String = db.query_one(
-                "SELECT details FROM types WHERE id=?",
-                [coin["typ"].as_str()],
-                |r| r.get(0),
-            )?;
-            Ok(json!({"muenze":coin,"ausgabe":serde_json::from_str::<Value>(&details)?}))
-        }
+        "muenze" => Ok(serde_json::to_value(repository::specimen(db, id()?)?)?),
         "einband_setzen" => crate::orte::save_box(
             db,
             Some(string(a, "album")?),
@@ -584,15 +522,20 @@ mod tests {
 
     #[test]
     fn search_matches_only_values_and_includes_details() -> Result<()> {
-        let db = Connection::open_in_memory()?;
-        db.execute_batch(include_str!("schema.sql"))?;
-        db.execute_batch(crate::draft::SCHEMA)?;
-        db.execute_batch(
-            r#"INSERT INTO batches(id,mode,notes) VALUES('batch','einseitig','Anmerkung');
-               INSERT INTO pictures VALUES('pic',NULL,'batch','vorn',64,64,'d','avif','');
-               INSERT INTO types VALUES('T','{"name":"Test","motiv":"Stern"}');
-               INSERT INTO coins(batch,type_id,front,details) VALUES('batch','T','pic',
-                    '{"jahr":null,"land":"","ausgewaehlt":false,"frage":"Prüfen"}');"#,
+        let dir = tempfile::tempdir()?;
+        let db = crate::init(&dir.path().join("test.sqlite3"))?;
+        let pic = photo::picture(crate::tests::sample(), "probe.png")?;
+        let id = pic.id.clone();
+        let batch = store::new_batch(
+            &db,
+            &json!({"modus":"einseitig","notiz":"Anmerkung"}),
+            &[("vorn".into(), pic)],
+        )?;
+        store::apply_batch(
+            &db,
+            &batch,
+            &json!({"serie":batch,"ausgaben":{"T":{"name":"Test","motiv":"Stern"}},
+            "muenzen":[{"typ":"T","frage":"Prüfen","vorn":[32,32,40,0]}]}),
         )?;
         for (area, q, count) in [
             ("muenzen", "land", 0),
@@ -605,6 +548,28 @@ mod tests {
             let result = search(&db, &json!({"bereich":area,"suche":q}))?;
             assert_eq!(result["gesamt"], count, "{area} {q}");
         }
+        let entry = execute(&db, "muenze", &json!({"id":"M0001"}))?;
+        assert_eq!(entry["ausgabe"]["motiv"], "Stern");
+        assert_eq!(entry["muenze"]["fotoVorn"], id);
+        assert_eq!(image(&db, &json!({"id":id}))?.content.len(), 2);
+        assert_eq!(
+            image(&db, &json!({"id":id,"bereich":[1,2,20,20]}))?
+                .content
+                .len(),
+            2
+        );
+        assert_eq!(image(&db, &json!({"id":"fehlt"})).unwrap_err().status, 404);
+        assert_eq!(
+            search(
+                &db,
+                &json!({"bereich":"muenzen","album":null,"ausgewaehlt":false})
+            )?["gesamt"],
+            1
+        );
+        assert_eq!(
+            search(&db, &json!({"bereich":"muenzen","album":"A"}))?["gesamt"],
+            0
+        );
         Ok(())
     }
 
@@ -614,10 +579,7 @@ mod tests {
         let path = dir.path().join("test.sqlite3");
         let mut db = crate::init(&path)?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO containers(id,name,kind) VALUES('A','Test','Album')",
-            [],
-        )?;
+        crate::orte::save_box(&tx, None, &json!({"id":"A","name":"Test","art":"Album"}))?;
         let archive = Archive {
             path,
             read_only: false,
@@ -635,7 +597,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("test.sqlite3");
         let db = crate::init(&path)?;
-        db.execute_batch("INSERT INTO containers(id,name,kind) VALUES('A','Münzen','Album'),('B','Blätter','Album');")?;
+        for (id, name) in [("A", "Münzen"), ("B", "Blätter")] {
+            crate::orte::save_box(&db, None, &json!({"id":id,"name":name,"art":"Album"}))?;
+        }
         let archive = Archive {
             path,
             read_only: false,
@@ -656,23 +620,23 @@ mod tests {
             .unwrap();
         assert_eq!(page["gesamt"], 1);
         assert_eq!(page["treffer"][0]["id"], "A");
-        db.execute_batch(
-            "INSERT INTO pictures VALUES('cover','A',NULL,'einband',64,64,'1','png','');",
-        )?;
-        let args = json!({"album":"A","version":1,"einband":"cover"});
-        assert!(call("einband_setzen", json!({"album":"A","version":1})).is_err());
+        let cover = photo::picture(crate::tests::sample(), "einband.png")?;
+        store::save_pic(&db, Some("A"), None, "einband", &cover)?;
+        crate::orte::save_box(&db, Some("A"), &json!({"version":1,"einband":null}))?;
+        let args = json!({"album":"A","version":2,"einband":cover.id});
+        assert!(call("einband_setzen", json!({"album":"A","version":2})).is_err());
         let saved = call("einband_setzen", args.clone())?
             .structured_content
             .unwrap();
-        assert_eq!(saved["version"], 2);
+        assert_eq!(saved["version"], 3);
         assert_eq!(call("einband_setzen", args).unwrap_err().status, 409);
         let page = call("suchen", json!({"bereich":"alben"}))?
             .structured_content
             .unwrap();
-        assert_eq!(page["treffer"][0]["einband"], "cover");
+        assert_eq!(page["treffer"][0]["einband"], cover.id);
         let cleared = call(
             "einband_setzen",
-            json!({"album":"A","version":2,"einband":null}),
+            json!({"album":"A","version":3,"einband":null}),
         )?
         .structured_content
         .unwrap();

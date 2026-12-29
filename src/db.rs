@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Datenbankgrenze für das Archiv. Nur der Programmstart darf initialisieren
 //! oder migrieren. Pro Auftrag wird eine eigene SQLite-Verbindung geöffnet.
+pub(crate) mod repository;
+
 use crate::{Result, check, draft, listen, orte, photo};
 use rusqlite::{Connection, TransactionBehavior};
 use std::{fs, path::Path, time::Duration};
@@ -18,6 +20,16 @@ pub(crate) fn read<T>(path: &Path, op: impl FnOnce(&Connection) -> Result<T>) ->
 /// Die Schreibsperre gilt bereits beim Versionsabgleich und bei der Sicherung.
 pub(crate) fn write<T>(path: &Path, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     run(connect(path)?, TransactionBehavior::Immediate, op)
+}
+
+/// Eine Vorschau führt die tatsächlichen Schreibschritte aus. Der äußere
+/// Auftrag darf anschließend den Entwurf oder einen Freigabevermerk speichern.
+/// Auch bei einer fehlgeschlagenen Vorschau bleiben keine Teilschritte stehen.
+pub(crate) fn simulate<T>(db: &Connection, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    db.execute_batch("SAVEPOINT simulation")?;
+    let result = op(db);
+    db.execute_batch("ROLLBACK TO simulation; RELEASE simulation")?;
+    result
 }
 
 fn run<T>(
@@ -259,6 +271,36 @@ mod tests {
             Ok(())
         })?;
         assert_eq!(read(&path, count)?, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn preview_never_commits_and_preserves_surrounding_writes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.sqlite3");
+        init(&path)?;
+        write(&path, |db| {
+            db.execute("INSERT INTO types VALUES('A','{}')", [])?;
+            for fail in [true, false] {
+                let result = simulate(db, |db| {
+                    db.execute("INSERT INTO types VALUES('B','{}')", [])?;
+                    check(!fail, "Vorschau fehlgeschlagen")?;
+                    crate::store::issues(db)
+                });
+                if fail {
+                    assert!(result.is_err());
+                } else {
+                    assert_eq!(result?, serde_json::json!({"A":{},"B":{}}));
+                }
+                assert_eq!(crate::store::issues(db)?, serde_json::json!({"A":{}}));
+            }
+            db.execute("INSERT INTO types VALUES('C','{}')", [])?;
+            Ok(())
+        })?;
+        assert_eq!(
+            read(&path, crate::store::issues)?,
+            serde_json::json!({"A":{},"C":{}})
+        );
         Ok(())
     }
 

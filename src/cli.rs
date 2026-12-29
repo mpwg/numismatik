@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Lokale Verwaltung. Nur der Export schreibt Binärdaten auf die Standardausgabe.
 
+use crate::db::repository::{self, ImageKind};
 use crate::{Error, Result, check, external, photo, store};
 use flate2::{Compression, write::GzEncoder};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -371,12 +372,10 @@ fn image_sample(db: &Connection) -> Result<usize> {
             )?;
             photo::decode_original(&raw)?
         } else {
-            let preview: Vec<u8> =
-                db.query_one("SELECT avif FROM previews WHERE id=?", [&id], |r| r.get(0))?;
-            photo::decode_container(&preview)?;
-            let avif: Vec<u8> =
-                db.query_one("SELECT avif FROM files WHERE id=?", [&id], |r| r.get(0))?;
-            photo::decode_container(&avif)?
+            let preview = repository::image(db, &id, ImageKind::Preview)?;
+            photo::decode_container(&preview.avif)?;
+            let image = repository::image(db, &id, ImageKind::Full)?;
+            photo::decode_container(&image.avif)?
         };
         check(
             (image.width(), image.height()) == dims,
