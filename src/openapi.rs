@@ -64,6 +64,7 @@ fn errors() -> Value {
             "409",
             "Veralteter Stand, abweichende Vorschau oder Konflikt mit dem Bestand.",
         ),
+        ("408", "Zeitlimit für die Übertragung überschritten."),
         ("413", "Anfrage oder Datei überschreitet das Größenlimit."),
         ("415", "Nicht unterstützter Medientyp."),
         ("422", "JSON lässt sich nicht verarbeiten."),
@@ -118,7 +119,9 @@ fn parameters(path: &str, write: bool) -> Vec<Value> {
     };
     for name in ["id", "eintrag"] {
         if path.contains(&format!("{{{name}}}")) {
-            let kind = if path.starts_with("/muenzen/") {
+            let kind = if path.starts_with("/miniaturen/") {
+                "Miniaturkennung"
+            } else if path.starts_with("/muenzen/") {
                 "Muenznummer"
             } else if path.starts_with("/checklisten/") || path.starts_with("/aufnahmen/") {
                 "Uuid"
@@ -177,6 +180,9 @@ fn paths() -> Value {
         }
         if !matches!(body, Empty) {
             codes.extend(["413", "415"]);
+        }
+        if matches!(body, Form(_)) {
+            codes.push("408");
         }
         if matches!(body, Json(_)) {
             codes.push("422");
@@ -239,6 +245,62 @@ fn paths() -> Value {
         "Gesamten Bestand mit Bildverweisen laden",
         Empty,
         data("Bestand"),
+    );
+    add(
+        Method::GET,
+        "/start",
+        "startseite",
+        "Erste Treffer in Standardreihenfolge ohne Bilddaten lesen",
+        Empty,
+        data("Startseite"),
+    );
+    add(
+        Method::GET,
+        "/startbilder",
+        "startbilder",
+        "Kleine JPEG-Ausschnitte der ersten vier Treffer mit den zugehörigen Versionen lesen",
+        Empty,
+        data("Startbilder"),
+    );
+    add(
+        Method::GET,
+        "/katalog",
+        "katalogIndex",
+        "Bestandsindex ohne historische Bildzuordnungen lesen",
+        Empty,
+        data("Katalog"),
+    );
+    add(
+        Method::GET,
+        "/fotos/{id}/ansicht",
+        "fotoAnzeigen",
+        "Foto mit den abgebildeten Münzen und ihrer Bildhistorie laden",
+        Empty,
+        data("Bestand"),
+    );
+    add(
+        Method::GET,
+        "/aufbewahrung/{id}/ansicht",
+        "behaelterAnzeigen",
+        "Behälter mit Einbandwahl, Stücken und möglichen Zielorten laden",
+        Empty,
+        data("Katalog"),
+    );
+    add(
+        Method::GET,
+        "/bereiche/{id}/ansicht",
+        "bereichAnzeigen",
+        "Bereich mit seinen Stücken und möglichen Zielorten laden",
+        Empty,
+        data("Katalog"),
+    );
+    add(
+        Method::GET,
+        "/muenzen/{id}/ansicht",
+        "muenzeAnzeigen",
+        "Einzelstück mit seinem Typ, aktuellen Ort und zugehörigen Bildverweisen laden",
+        Empty,
+        data("Einzelansicht"),
     );
     add(
         Method::GET,
@@ -443,6 +505,14 @@ fn paths() -> Value {
         "Vollbild als AVIF laden",
         Empty,
         binary("image/avif"),
+    );
+    add(
+        Method::GET,
+        "/miniaturen/{id}",
+        "miniatur",
+        "Vorab berechneten Münzausschnitt als JPEG laden",
+        Empty,
+        binary("image/jpeg"),
     );
     add(
         Method::GET,
@@ -731,7 +801,10 @@ fn place_schemas(s: &mut Value) {
         json!({"id":schema("Kennung"),"version":version()}),
     ));
     s["Bereiche"] = complete(json!({"bereiche":index("Bereich")}));
-    s["Aufbewahrung"] = complete(json!({"alben":index("Behaelter"),"bereiche":index("Bereich")}));
+    s["Aufbewahrung"] = complete(
+        json!({"alben":index("Behaelter"),"bereiche":index("Bereich"),
+        "summen":array(complete(json!({"album":nullable(schema("Kennung")),"anzahl":count()})))}),
+    );
     s["Ort"] = object(
         json!({
             "album":schema("Kennung"),"bereich":schema("Kennung"),"reihe":slot(),"fach":slot(),"lage":nonblank(120)
@@ -815,22 +888,50 @@ fn coin_schemas(s: &mut Value) {
     );
     let capture = extend(location, sides());
     s["Bildzuordnung"] = complete(extend(capture.clone(), json!({"serie":schema("Uuid")})));
-    s["Muenze"] = complete(extend(
+    let catalog_coin = extend(
         extend(capture, editable()),
         json!({
-            "id":schema("Muenznummer"),"version":version(),"bereich":nullable(schema("Kennung")),
-            "aufnahmen":array(schema("Bildzuordnung"))
+            "id":schema("Muenznummer"),"version":version(),"bereich":nullable(schema("Kennung"))
         }),
+    );
+    s["Miniaturkennung"] = json!({"type":"string","pattern":"^M[0-9]{4,}-(vorn|hinten)$"});
+    s["Katalogstueck"] = complete(catalog_coin.clone());
+    for name in ["miniVorn", "miniHinten"] {
+        s["Katalogstueck"]["properties"][name] = boolean();
+    }
+    s["Muenze"] = complete(extend(
+        catalog_coin,
+        json!({"aufnahmen":array(schema("Bildzuordnung"))}),
     ));
     s["Muenze"]["description"] = json!(
         "Die Ortsangaben der Münze gelten heute. Die Einträge in aufnahmen zeigen die jeweilige Lage zum Aufnahmezeitpunkt."
     );
     s["GeaenderteMuenze"] = complete(json!({"muenze":schema("Muenze")}));
     s["Exemplar"] = complete(json!({"muenze":schema("Muenze"),"ausgabe":schema("Ausgabe")}));
-    s["Bestand"] = complete(json!({
-        "alben":index("Behaelter"),"bereiche":index("Bereich"),"ausgaben":schema("Ausgaben"),
-        "fotos":index("Foto"),"muenzen":array(schema("Muenze"))
+    for (name, entry) in [
+        ("Bestand", "Muenze"),
+        ("Katalog", "Katalogstueck"),
+        ("Einzelansicht", "Muenze"),
+    ] {
+        s[name] = complete(json!({
+            "alben":index("Behaelter"),"bereiche":index("Bereich"),"ausgaben":schema("Ausgaben"),
+            "fotos":index("Foto"),"muenzen":array(schema(entry))
+        }));
+    }
+    s["Startseite"] = s["Katalog"].clone();
+    s["Startseite"]["properties"]["gesamt"] = count();
+    s["Startseite"]["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("gesamt"));
+    s["Startseite"]["properties"]["muenzen"]["maxItems"] = json!(32);
+    s["Startbilder"] = complete(json!({
+        "versionen":{"type":"object","additionalProperties":version(),"maxProperties":4},
+        "bilder":{"type":"object","maxProperties":8,"propertyNames":schema("Miniaturkennung"),
+            "additionalProperties":{"type":"string","contentEncoding":"base64","contentMediaType":"image/jpeg"}}
     }));
+    s["Einzelansicht"]["properties"]["muenzen"]["minItems"] = json!(1);
+    s["Einzelansicht"]["properties"]["muenzen"]["maxItems"] = json!(1);
 }
 
 fn list_schemas(s: &mut Value) {
@@ -938,12 +1039,19 @@ fn report_schemas(s: &mut Value) {
 
 fn intake_schemas(s: &mut Value) {
     let total = nullable(integer(1, 1000));
+    s["Fotosatz"] = complete(json!({
+        "vorn":schema("Kennung"),"hinten":nullable(schema("Kennung")),"modus":schema("Modus")
+    }));
+    s["Fotosatz"]["description"] = json!(
+        "Bildkennungen und Wendeart der ausgewerteten Gesamtaufnahme. Unverändert aus der Ergebnisvorlage übernehmen."
+    );
     s["Kontrollzahl"] = complete(json!({"bisher":total,"anzahl":total}));
     s["Serie"] = complete(json!({
         "id":schema("Uuid"),"album":nullable(schema("Kennung")),"name":nullable(text()),"art":nullable(schema("Art")),
         "bereich":nullable(schema("Kennung")),"blatt":nullable(slot()),"modus":schema("Modus"),
         "notiz":text(),"anzahl":total,"erstellt":text(),"status":choices(&["offen","erfasst"]),
-        "bestand":count(),"fotos":array(schema("Foto")),"belege":array(schema("Beleg"))
+        "bestand":count(),"fotos":array(schema("Foto")),"belege":array(schema("Beleg")),
+        "nachtrag":boolean(),"fotosatz":schema("Fotosatz")
     }));
     s["Aufnahme"] = complete(json!({"serie":schema("Serie")}));
     s["Aufnahmen"] =
@@ -990,7 +1098,7 @@ fn intake_schemas(s: &mut Value) {
     );
     s["Ergebnis"] = object(
         json!({
-            "serie":schema("Uuid"),"ausgaben":schema("NeueAusgaben"),
+            "serie":schema("Uuid"),"fotosatz":schema("Fotosatz"),"ausgaben":schema("NeueAusgaben"),
             "muenzen":{"type":"array","items":schema("Entwurfsstueck"),"maxItems":1000}
         }),
         &["serie", "muenzen"],
@@ -1012,7 +1120,7 @@ fn intake_schemas(s: &mut Value) {
     let draft = json!({"serie":schema("Uuid"),"version":count(),"ergebnis":schema("Ergebnis"),"notiz":string(8000)});
     s["EntwurfSpeichern"] = object(draft.clone(), &["serie", "version", "ergebnis"]);
     s["EntwurfSpeichern"]["description"] = json!(
-        "Mit Version 0 beginnen. Beide Serienkennungen müssen mit dem Pfad übereinstimmen. Ergebnis und Notiz zusammen bis 4 000 000 Bytes als kompaktes JSON."
+        "Mit Version 0 beginnen. Beide Serienkennungen müssen mit dem Pfad übereinstimmen. ergebnis.fotosatz ist ab dem ersten Nachtrag Pflicht. Fehlende Notiz unverändert lassen, zum Löschen eine leere Zeichenfolge angeben. Ergebnis und Notiz zusammen bis 4 000 000 Bytes als kompaktes JSON."
     );
     let assigned = array(complete(extend(
         position(),
@@ -1023,20 +1131,29 @@ fn intake_schemas(s: &mut Value) {
             draft,
             json!({
                 "serie":schema("Serie"),"ausgaben":schema("Ausgaben"),"vorschau":nullable(text()),
-                "beleg":schema("Beleg"),"vorhanden":assigned
+                "beleg":schema("Beleg"),"vorhanden":assigned,"bildbelegung":assigned,
+                "abgleich":array(complete(extend(position(),json!({
+                    "id":schema("Muenznummer"),"version":version(),"album":nullable(schema("Kennung")),
+                    "bereich":nullable(schema("Kennung")),"blatt":nullable(slot())
+                }))))
             }),
         ),
         &["serie", "version", "ergebnis", "notiz"],
+    );
+    s["Entwurf"]["description"] = json!(
+        "vorhanden zählt die für den Nachtrag berücksichtigten Stücke mit ihren heutigen Plätzen. bildbelegung zeigt die Markierungen auf dem aktuellen Vorderseitenfoto. abgleich enthält die heutigen Standorte und Versionen aller jemals in dieser Serie fotografierten Stücke, auch der losen."
     );
     let seats = array(complete(
         json!({"reihe":slot(),"fach":slot(),"anzahl":count()}),
     ));
     let assignments = |id: Value| {
-        array(complete(
-            json!({"id":id,"neu":boolean(),"ort":nullable(schema("Ort"))}),
+        array(object(
+            json!({"id":id,"neu":boolean(),"ort":nullable(schema("Ort")),
+                "aufnahmeziel":complete(json!({"album":schema("Kennung"),"blatt":slot()}))}),
+            &["id", "neu", "ort"],
         ))
     };
-    let stats = json!({"anzahl":count(),"bekannt":count(),"neu":count(),"plaetze":seats,"vorhanden":assigned});
+    let stats = json!({"anzahl":count(),"bekannt":count(),"neu":count(),"plaetze":seats,"vorhanden":assigned,"fotosatz":schema("Fotosatz")});
     s["Vorschau"] = object(
         extend(
             extend(stats.clone(), current),
@@ -1048,6 +1165,7 @@ fn intake_schemas(s: &mut Value) {
             "serie",
             "version",
             "vorschau",
+            "fotosatz",
             "anzahl",
             "bekannt",
             "neu",
@@ -1101,7 +1219,7 @@ fn reorder_schemas(s: &mut Value) {
     s["Auftrag"]["oneOf"] =
         json!([{"required":["serie"]},{"required":["album"]},{"required":["bereich"]}]);
     s["Auftrag"]["description"] = json!(
-        "Eine abgeschlossene Serie, einen Behälter oder einen Bereich wählen. Die Zielfächer müssen genau den bisherigen Fächern der Einzelstücke entsprechen. Ohne Fotos nur 2 bis 1000 geänderte Plätze ohne Korrekturen und Ausgaben senden. Mit Fotos für jedes der 1 bis 12 Stücke beide Bildlagen angeben. Zuerst ohne vorschau prüfen, dann mit der zurückgegebenen vorschau unverändert erneut senden."
+        "Eine abgeschlossene Serie, einen Behälter oder einen Bereich wählen. Die Zielfächer müssen genau den bisherigen Fächern der Einzelstücke entsprechen. Ohne Fotos nur 2 bis 1000 geänderte Plätze ohne Korrekturen und Ausgaben senden. Mit Fotos für jedes der 1 bis 12 Stücke beide Bildlagen angeben. Zuerst ohne vorschau prüfen, dann mit der zurückgegebenen vorschau unverändert erneut senden. Eine identische Wiederholung der Freigabe liefert den gespeicherten Beleg."
     );
     let pictures = json!({"type":"array","minItems":1,"maxItems":12,"items":schema("Bilddatei")});
     s["Umsortierung"] = object(
@@ -1192,7 +1310,7 @@ fn admin_schemas(s: &mut Value) {
         &["index", "fotos"],
     );
     s["Importformular"]["description"] = json!(
-        "index als JSON bis 4 MiB und alle Bilder mit eindeutigen Dateinamen senden. Zunächst ohne vorschau prüfen, danach dieselben Daten mit der zurückgegebenen vorschau übermitteln."
+        "index als JSON bis 4 MiB und alle Bilder mit eindeutigen Dateinamen senden. Zunächst ohne vorschau prüfen, danach dieselben Daten mit der zurückgegebenen vorschau übermitteln. Eine identische Wiederholung der Freigabe liefert das gespeicherte Ergebnis."
     );
     let result = complete(json!({"anzahl":count()}));
     s["Importergebnis"] = json!({"oneOf":[

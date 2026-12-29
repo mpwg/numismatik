@@ -404,19 +404,23 @@ interface Specimen {
   typSicher: boolean;
 }
 
-export function assess(c: Specimen, id?: number | null) {
+export function assess(c: Specimen, id?: number | null, nominalConflict = false) {
   const type = seriesFor(id);
   if (!type || (c.land && !/^(österreich|austria|at)$/i.test(c.land.trim()))) return null;
   const y = c.jahr;
-  const conflict = y != null && (y < type.first || y > type.last || !!type.gaps?.includes(y));
-  const rule = type.rules.find((r) => y != null && r.years.includes(y));
+  const conflict = nominalConflict || (y != null && (y < type.first || y > type.last || !!type.gaps?.includes(y)));
+  const rule = conflict ? undefined : type.rules.find((r) => y != null && r.years.includes(y));
   const certain = c.typSicher && c.jahrStatus === 'abgelesen' && y != null && !conflict;
-  const title = conflict
-    ? 'Jahr passt nicht zum Typ'
-    : (rule?.title ?? (type.silver ? 'Silbergehalt prüfen' : ''));
-  const detail = conflict
-    ? 'Jahreszahl, Motiv und Material am Original abgleichen.'
-    : (rule?.detail ?? type.note);
+  const title = nominalConflict
+    ? 'Nennwert und Typ widersprechen sich'
+    : conflict
+      ? 'Jahr passt nicht zum Typ'
+      : (rule?.title ?? (type.silver ? 'Silbergehalt prüfen' : ''));
+  const detail = nominalConflict
+    ? 'Nennwert, Typbezeichnung und Katalognummer am Original abgleichen.'
+    : conflict
+      ? 'Jahreszahl, Motiv und Material am Original abgleichen.'
+      : (rule?.detail ?? type.note);
   const bank =
     !c.typSicher || conflict ? null : type.silver ? 'Umtauschfrist abgelaufen' : amount(type.ats / 13.7603);
   const quote = type.quote;

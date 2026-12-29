@@ -203,13 +203,24 @@ pub fn new_batch(db: &Connection, info: &Value, pictures: &[(String, Picture)]) 
                 current["modus"] == mode,
                 "Wendeart ohne neue Fotos beibehalten.",
             )?;
+        } else if let Some(area) = current["bereich"].as_str() {
+            let now = orte::area(db, area)?;
+            if now["album"] != current["album"] || now["blatt"] != current["blatt"] {
+                return Err(Error::new(
+                    409,
+                    "Der Bereich wurde verschoben. Neue Fotos am heutigen Ort als neue Serie aufnehmen und bekannte Stücke zuordnen.",
+                ));
+            }
         }
         crate::draft::reopen_batch(
             db,
             uid,
             &info["version"],
             &info["anzahl"],
-            !pictures.is_empty(),
+            (!pictures.is_empty()).then(|| {
+                let side = |key| pictures.iter().find(|(s, _)| s == key).map(|(_, p)| &p.id);
+                json!({"vorn":side("vorn"),"hinten":side("hinten"),"modus":mode})
+            }),
         )?;
         if !pictures.is_empty() {
             // Die bereits katalogisierten Stücke verweisen weiter auf ihre Originalansichten.
@@ -280,22 +291,32 @@ pub(crate) fn by_id(rows: Vec<Value>) -> Result<Value> {
     Ok(obj)
 }
 
-fn photo_rows(db: &Connection, uid: Option<&str>, finished_only: bool) -> Result<Vec<Value>> {
-    json_rows(
-        db,
-        "SELECT json_object(
+const PHOTO_SELECT: &str = "SELECT json_object(
             'id',p.id, 'album',p.box, 'blatt',b.sheet, 'serie',p.batch, 'seite',p.side,
             'breite',p.width, 'hoehe',p.height,
             'url','/api/v1/fotos/' || p.id, 'vorschau','/api/v1/vorschau/' || p.id)
-         FROM pictures p LEFT JOIN batches b ON b.id=p.batch
+         FROM pictures p LEFT JOIN batches b ON b.id=p.batch";
+
+pub(crate) fn photo_rows(
+    db: &Connection,
+    uid: Option<&str>,
+    finished_only: bool,
+) -> Result<Vec<Value>> {
+    json_rows(
+        db,
+        &format!("{PHOTO_SELECT}
          WHERE (?1 IS NULL OR p.batch=?1)
            AND (NOT ?2 OR p.batch IS NULL OR b.finished IS NOT NULL
                 OR EXISTS(SELECT 1 FROM containers c WHERE c.id=p.box AND c.cover=p.id)
                 OR EXISTS(SELECT 1 FROM captures m WHERE m.batch=p.batch AND (m.front=p.id OR m.back=p.id)))
-         ORDER BY p.side='detail',p.rowid",
+         ORDER BY p.side='detail',p.rowid"),
         params![uid, finished_only],
     )
 }
+
+const SERIES_COINS: &str = "FROM captures c JOIN pictures p ON p.id=c.front
+         JOIN coins m ON m.num=c.num JOIN batches b ON b.id=c.batch";
+const COUNTED: &str = "(p.side='vorn' OR m.area=b.area OR (b.area IS NULL AND m.box=b.box))";
 
 pub fn batches(db: &Connection, uid: Option<&str>) -> Result<Value> {
     let mut rows = json_rows(
@@ -323,12 +344,31 @@ pub fn batches(db: &Connection, uid: Option<&str>) -> Result<Value> {
             .or_default()
             .push(receipt);
     }
+    // Eine gebündelte Zählung für den ganzen Eingang. Beim Einzelabruf
+    // direkt über den Serienindex nur deren Aufnahmezeilen lesen.
+    let filter = if uid.is_some() { "WHERE c.batch=?" } else { "" };
+    let mut counts = db
+        .prepare(&format!(
+            "SELECT c.batch, count(DISTINCT m.num) FILTER (WHERE {COUNTED})
+        {SERIES_COINS} {filter} GROUP BY c.batch"
+        ))?
+        .query_map(rusqlite::params_from_iter(uid), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
     for row in &mut rows {
         let id = row["id"].as_str().unwrap_or_default();
-        let count = occupied(db, id)?.len();
+        let count = counts.remove(id);
         let belege = receipts.remove(id).unwrap_or_default();
         row["fotos"] = Value::Array(photos.remove(id).unwrap_or_default());
-        row["bestand"] = json!(count);
+        let side = |name| {
+            row["fotos"]
+                .as_array()
+                .and_then(|list| list.iter().find(|p| p["seite"] == name).map(|p| &p["id"]))
+        };
+        row["fotosatz"] = json!({"vorn":side("vorn"),"hinten":side("hinten"),"modus":row["modus"]});
+        row["nachtrag"] = json!(count.is_some() || !belege.is_empty());
+        row["bestand"] = json!(count.unwrap_or_default());
         row["belege"] = Value::Array(belege);
     }
     Ok(Value::Array(rows))
@@ -390,29 +430,161 @@ pub fn change_count(db: &Connection, uid: &str, patch: &Value) -> Result<Value> 
 }
 
 pub(crate) fn coins(db: &Connection, num: Option<i64>) -> Result<Vec<Value>> {
-    json_rows(
+    coin_rows(db, num, true)
+}
+
+// Nur die Detailansicht, der Export und die Blattansicht benötigen die
+// komplette Bildhistorie. Die optionale SQL-Klausel ist statisch.
+pub(crate) fn coin_rows(db: &Connection, num: Option<i64>, history: bool) -> Result<Vec<Value>> {
+    selected_coins(
         db,
-        "SELECT json_set(m.details, '$.id',printf('M%04d',m.num),
-            '$.album',coalesce(m.box,a.box), '$.blatt',a.sheet, '$.bereich',m.area, '$.reihe',m.row_no, '$.fach',m.pocket,
-            '$.aufnahmen',json((SELECT json_group_array(json_object(
-                'serie',c.batch,'album',b.box,'blatt',b.sheet,'reihe',c.row_no,'fach',c.pocket,'lage',c.position,
-                'fotoVorn',c.front,'fotoHinten',c.back,'vorn',json(c.front_region),'hinten',json(c.back_region)
-                ) ORDER BY c.rowid) FROM captures c JOIN batches b ON c.batch=b.id WHERE c.num=m.num)),
-            '$.lage',m.position, '$.typ',m.type_id, '$.fotoVorn',m.front,
-            '$.fotoHinten',m.back, '$.version',m.version)
-         FROM coins m LEFT JOIN areas a ON m.area=a.id
-         WHERE m.num BETWEEN ? AND ? ORDER BY m.num",
+        "m.num BETWEEN ? AND ?",
         [num.unwrap_or(1), num.unwrap_or(i64::MAX)],
+        history,
     )
 }
 
-pub fn collection(db: &Connection) -> Result<Value> {
+fn selected_coins(
+    db: &Connection,
+    condition: &'static str,
+    args: impl Params,
+    history: bool,
+) -> Result<Vec<Value>> {
+    let captures = if history {
+        "'$.aufnahmen',json((SELECT json_group_array(json_object(
+                'serie',c.batch,'album',b.box,'blatt',b.sheet,'reihe',c.row_no,'fach',c.pocket,'lage',c.position,
+                'fotoVorn',c.front,'fotoHinten',c.back,'vorn',json(c.front_region),'hinten',json(c.back_region)
+                ) ORDER BY c.rowid) FROM captures c JOIN batches b ON c.batch=b.id WHERE c.num=m.num)),"
+    } else {
+        ""
+    };
+    json_rows(
+        db,
+        &format!("SELECT json_set(m.details, '$.id',printf('M%04d',m.num),
+            '$.album',coalesce(m.box,a.box), '$.blatt',a.sheet, '$.bereich',m.area, '$.reihe',m.row_no, '$.fach',m.pocket,
+            {captures}
+            '$.lage',m.position, '$.typ',m.type_id, '$.fotoVorn',m.front,
+            '$.fotoHinten',m.back, '$.version',m.version)
+         FROM coins m LEFT JOIN areas a ON m.area=a.id
+         WHERE {condition} ORDER BY m.num"),
+        args,
+    )
+}
+
+pub fn page_coins(db: &Connection, numbers: &[i64]) -> Result<Vec<Value>> {
+    selected_coins(
+        db,
+        "m.num IN (SELECT value FROM json_each(?))",
+        [serde_json::to_string(numbers)?],
+        true,
+    )
+}
+
+pub fn report_data(db: &Connection, history: bool) -> Result<Value> {
     let mut out = json!({});
     out["alben"] = boxes(db)?;
     out["bereiche"] = orte::areas(db)?;
-    out["muenzen"] = Value::Array(coins(db, None)?);
+    out["muenzen"] = Value::Array(coin_rows(db, None, history)?);
     out["ausgaben"] = issues(db)?;
+    Ok(out)
+}
+
+pub fn collection(db: &Connection) -> Result<Value> {
+    let mut out = report_data(db, true)?;
     out["fotos"] = by_id(photo_rows(db, None, true)?)?;
+    Ok(out)
+}
+
+pub fn catalog_index(db: &Connection) -> Result<Value> {
+    let mut out = report_data(db, false)?;
+    if let Some(coins) = out["muenzen"].as_array_mut() {
+        crate::thumbnails::annotate(db, coins)?;
+    }
+    out["fotos"] = by_id(photo_rows(db, None, true)?)?;
+    Ok(out)
+}
+
+pub enum Scope {
+    Photo,
+    Box,
+    Area,
+}
+
+pub fn scoped_view(db: &Connection, id: &str, scope: Scope) -> Result<Value> {
+    let mut out = json!({"alben":{}, "bereiche":{}, "fotos":{}, "ausgaben":{}});
+    let coins = match scope {
+        Scope::Photo => {
+            let photos = json_rows(db, &format!("{PHOTO_SELECT} WHERE p.id=?"), [id])?;
+            if photos.is_empty() {
+                return Err(Error::new(404, "Dieses Foto gibt es nicht."));
+            }
+            out["fotos"] = by_id(photos)?;
+            selected_coins(
+                db,
+                "m.num IN (SELECT num FROM captures WHERE front=?1 OR back=?1)",
+                [id],
+                true,
+            )?
+        }
+        Scope::Box | Scope::Area => {
+            out["alben"] = boxes(db)?;
+            out["bereiche"] = orte::areas(db)?;
+            if matches!(scope, Scope::Box) {
+                let album = orte::box_info(db, id)?;
+                out["fotos"] = by_id(json_rows(
+                    db,
+                    &format!(
+                        "{PHOTO_SELECT}
+                    WHERE p.box=? AND p.side IN ('einband','detail')
+                      AND (b.finished IS NOT NULL OR p.batch IS NULL OR p.id=?)
+                    ORDER BY p.side='detail',p.rowid"
+                    ),
+                    params![id, album["einband"].as_str()],
+                )?)?;
+                selected_coins(db, "coalesce(m.box,a.box)=?", [id], false)?
+            } else {
+                orte::area(db, id)?;
+                selected_coins(db, "m.area=?", [id], false)?
+            }
+        }
+    };
+    let mut query = db.prepare("SELECT details FROM types WHERE id=?")?;
+    for coin in &coins {
+        let kind = coin["typ"]
+            .as_str()
+            .ok_or_else(|| Error::bad("Typ fehlt."))?;
+        if out["ausgaben"].get(kind).is_none() {
+            let raw: String = query.query_one([kind], |r| r.get(0))?;
+            out["ausgaben"][kind] = serde_json::from_str(&raw)?;
+        }
+    }
+    out["muenzen"] = Value::Array(coins);
+    Ok(out)
+}
+
+pub fn coin_view(db: &Connection, id: &str) -> Result<Value> {
+    let num = coin_number(id)?;
+    let coin = orte::coin(db, id)?;
+    if coin["id"] != id {
+        return Err(Error::new(404, "Münze fehlt."));
+    }
+    let mut out = json!({"alben":{}, "bereiche":{}, "ausgaben":{}});
+    if let Some(album) = coin["album"].as_str() {
+        out["alben"][album] = orte::box_info(db, album)?;
+    }
+    if let Some(area) = coin["bereich"].as_str() {
+        out["bereiche"][area] = orte::area(db, area)?;
+    }
+    let kind = coin["typ"]
+        .as_str()
+        .ok_or_else(|| Error::bad("Typ fehlt."))?;
+    let details: String =
+        db.query_one("SELECT details FROM types WHERE id=?", [kind], |r| r.get(0))?;
+    out["ausgaben"][kind] = serde_json::from_str(&details)?;
+    out["fotos"] = by_id(json_rows(db, &format!("{PHOTO_SELECT}
+        WHERE p.id IN (SELECT front FROM captures WHERE num=?1 UNION SELECT back FROM captures WHERE num=?1
+        UNION SELECT front FROM coins WHERE num=?1 UNION SELECT back FROM coins WHERE num=?1)"), [num])?)?;
+    out["muenzen"] = Value::Array(vec![coin]);
     Ok(out)
 }
 
@@ -535,6 +707,11 @@ pub fn change(db: &Connection, ident: &str, patch: &Value) -> Result<Value> {
         &original_type
     };
     let mut details = previous.clone();
+    // Die Bestimmung bezieht sich auf den bisherigen Typ. Eine neue
+    // Bestätigung muss sich ausdrücklich auf den gewählten Typ beziehen.
+    if new_type != original_type && !fields.contains_key("typSicher") {
+        details["typSicher"] = false.into();
+    }
     for (field, value) in fields {
         if field != "version" && field != "typ" {
             details[field] = value.clone();
@@ -586,7 +763,9 @@ fn type_details(raw: &Value) -> Result<Value> {
     static COST: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\d{1,10}([,.]\d{1,2})?$").expect("Richtwertmuster"));
     static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+$").expect("Jahrmuster"));
-    check(raw.is_object(), "Ungültige Ausgabe.")?;
+    let fields = raw
+        .as_object()
+        .ok_or_else(|| Error::bad("Ungültige Ausgabe."))?;
     let mut details = json!({});
     for k in [
         "name",
@@ -622,6 +801,12 @@ fn type_details(raw: &Value) -> Result<Value> {
         "Ungültiger Richtwert.",
     )?;
     details["vergleich"] = prices;
+    check(
+        fields
+            .keys()
+            .all(|k| k == "praegeserie" || details.get(k).is_some()),
+        "Unbekanntes Feld der Ausgabe.",
+    )?;
     Ok(details)
 }
 
@@ -682,25 +867,39 @@ fn legacy_id(id: &Value) -> Result<i64> {
         .ok_or_else(|| Error::bad("Ungültige Bestandsnummer."))
 }
 
-/// Bei einem Nachtrag bleiben markierte Stücke auf demselben Bild erhalten.
-/// Bei neuen Fotos nur frühere Stücke in diesem Bereich vorschlagen. Eine
-/// frische Serie beginnt immer mit einer eigenen Zählung.
+/// Die Kontrollzahl umfasst die Stücke des aktiven Bildes sowie frühere
+/// Stücke, die noch am Aufnahmeort liegen. Die Plätze sind die heutigen.
 pub fn occupied(db: &Connection, uid: &str) -> Result<Vec<Value>> {
     json_rows(
         db,
-        "WITH known AS (
-           SELECT c.num,c.row_no,c.pocket,c.position FROM captures c
-             JOIN pictures p ON p.id=c.front WHERE c.batch=?1 AND p.side='vorn'
-           UNION ALL
-           SELECT m.num,m.row_no,m.pocket,m.position FROM coins m
-             JOIN batches b ON b.id=?1
-             WHERE (m.area=b.area OR (b.area IS NULL AND m.box=b.box))
-             AND EXISTS (SELECT 1 FROM captures c WHERE c.batch=?1 AND c.num=m.num)
-             AND NOT EXISTS (SELECT 1 FROM captures c JOIN pictures p ON c.front=p.id
-                     WHERE c.batch=?1 AND c.num=m.num AND p.side='vorn')
-         )
-         SELECT json_object('id',printf('M%04d',num),'reihe',row_no,'fach',pocket,'lage',position)
-         FROM known ORDER BY row_no,pocket,num",
+        &format!("SELECT json_object('id',printf('M%04d',m.num),'reihe',m.row_no,'fach',m.pocket,'lage',m.position)
+         {SERIES_COINS} WHERE c.batch=? AND {COUNTED}
+         GROUP BY m.num ORDER BY m.row_no,m.pocket,m.num"),
+        [uid],
+    )
+}
+
+/// Nur Markierungen auf dem aktuellen Vorderseitenfoto belegen Bildplätze.
+pub fn photo_occupants(db: &Connection, uid: &str) -> Result<Vec<Value>> {
+    json_rows(
+        db,
+        "SELECT json_object('id',printf('M%04d',c.num),'reihe',c.row_no,'fach',c.pocket,'lage',c.position)
+         FROM captures c JOIN pictures p ON p.id=c.front
+         WHERE c.batch=? AND p.side='vorn' ORDER BY c.row_no,c.pocket,c.num",
+        [uid],
+    )
+}
+
+/// Auch lose und inzwischen umgelagerte Stücke zur Identifikation anbieten.
+/// Dieser Abgleich allein erhöht die Kontrollzahl nicht.
+pub fn matching_coins(db: &Connection, uid: &str) -> Result<Vec<Value>> {
+    json_rows(
+        db,
+        "SELECT json_object('id',printf('M%04d',m.num),'version',m.version,
+             'album',coalesce(m.box,a.box),'blatt',a.sheet,'bereich',m.area,
+             'reihe',m.row_no,'fach',m.pocket,'lage',m.position)
+         FROM coins m LEFT JOIN areas a ON a.id=m.area
+         WHERE m.num IN (SELECT num FROM captures WHERE batch=?) ORDER BY m.num",
         [uid],
     )
 }
@@ -729,32 +928,27 @@ fn default_target(batch: &Value, item: &Value) -> Result<Value> {
     Ok(target)
 }
 
-/// Ohne Fachnummer bleibt der Bildmittelpunkt als eindeutige Markierung.
+/// Auch verschiedene Fachnummern rechtfertigen keine identischen Bildmittelpunkte.
 /// Auch bereits gebuchte Ausschnitte bei Nachträgen berücksichtigen.
 fn check_centers(db: &Connection, front: &str, entries: &[Value]) -> Result<()> {
     let existing = json_rows(
         db,
-        "SELECT json_object('vorn',json(front_region),'hinten',json(back_region),'fach',pocket)
+        "SELECT json_object('vorn',json(front_region),'hinten',json(back_region))
         FROM captures WHERE front=?",
         [front],
     )?;
     for side in ["vorn", "hinten"] {
-        let mut seen = HashMap::new();
+        let mut seen = HashSet::new();
         for (i, item) in existing.iter().chain(entries).enumerate() {
             let region = &item[side];
             let (Some(x), Some(y)) = (region[0].as_f64(), region[1].as_f64()) else {
                 continue;
             };
             let center = ((x + 0.).to_bits(), (y + 0.).to_bits());
-            let loose = item["fach"].is_null();
-            if let Some(previous) = seen.insert(center, loose)
-                && i >= existing.len()
-            {
-                check(
-                    !previous && !loose,
-                    "Dieser Bildmittelpunkt ist bereits zugeordnet.",
-                )?;
-            }
+            check(
+                seen.insert(center) || i < existing.len(),
+                "Dieser Bildmittelpunkt ist bereits zugeordnet.",
+            )?;
         }
     }
     Ok(())
@@ -807,7 +1001,8 @@ pub fn add_coins(db: &Connection, uid: &str, items: &Value, initial: bool) -> Re
     )?;
 
     let mut places = std::collections::BTreeMap::<(i64, i64), HashSet<String>>::new();
-    for item in existing.iter().chain(entries) {
+    let marked = photo_occupants(db, uid)?;
+    for item in marked.iter().chain(entries) {
         if let (Some(row), Some(pocket), Some(pos)) = image_slot(item)? {
             let seats = places.entry((row, pocket)).or_default();
             let pos = pos.to_lowercase().to_uppercase();
@@ -821,6 +1016,7 @@ pub fn add_coins(db: &Connection, uid: &str, items: &Value, initial: bool) -> Re
     let mut assigned = Vec::new();
     let mut numbers = Vec::new();
     let mut targets = Vec::new();
+    let mut destinations = HashMap::new();
     for item in entries {
         let obj = item
             .as_object()
@@ -895,9 +1091,19 @@ pub fn add_coins(db: &Connection, uid: &str, items: &Value, initial: bool) -> Re
         };
         db.execute("INSERT INTO captures(num,batch,front,back,front_region,back_region,row_no,pocket,position)
             VALUES(?,?,?,?,?,?,?,?,?)",params![num,uid,front_id,back_id,item["vorn"].to_string(),item["hinten"].to_string(),row,pocket,pos])?;
-        assigned.push(
-            json!({"id":format!("M{num:04}"),"neu":item.get("bestand").is_none(),"ort":target}),
-        );
+        let mut assignment =
+            json!({"id":format!("M{num:04}"),"neu":item.get("bestand").is_none(),"ort":target});
+        if let Some(id) = target["bereich"].as_str() {
+            if !destinations.contains_key(id) {
+                let area = orte::area(db, id)?;
+                destinations.insert(
+                    id.to_owned(),
+                    json!({"album":area["album"],"blatt":area["blatt"]}),
+                );
+            }
+            assignment["aufnahmeziel"] = destinations[id].clone();
+        }
+        assigned.push(assignment);
         targets.push((num, target));
     }
     // Erst alle bisherigen Ziele freigeben, damit auch ein Platztausch
@@ -914,7 +1120,7 @@ pub fn add_coins(db: &Connection, uid: &str, items: &Value, initial: bool) -> Re
         .into_iter()
         .map(|((r, f), seats)| json!({"reihe":r,"fach":f,"anzahl":seats.len()}))
         .collect::<Vec<_>>();
-    let mut stats = json!({"anzahl":total,"plaetze":places,"neu":numbers.len(),"bekannt":known.len(),"nummern":numbers,"zuordnungen":assigned});
+    let mut stats = json!({"anzahl":total,"plaetze":places,"neu":numbers.len(),"bekannt":known.len(),"nummern":numbers,"zuordnungen":assigned,"fotosatz":batch["fotosatz"]});
     if !existing.is_empty() {
         stats["vorhanden"] = json!(existing);
     }
@@ -930,7 +1136,7 @@ pub fn apply_batch(db: &Connection, uid: &str, data: &Value) -> Result<Value> {
         data["serie"] == uid
             && data.as_object().is_some_and(|obj| {
                 obj.keys()
-                    .all(|k| matches!(k.as_str(), "serie" | "ausgaben" | "muenzen"))
+                    .all(|k| matches!(k.as_str(), "serie" | "fotosatz" | "ausgaben" | "muenzen"))
             }),
         "Ergebnis passt nicht zur Serie.",
     )?;
@@ -1086,6 +1292,7 @@ mod tests {
         for entries in [
             json!([upper, duplicate]),
             json!([first, upper]),
+            json!([first, {"typ":"T","reihe":2,"fach":5,"vorn":[24,80.5,31,-20]}]),
             json!([{"id":"M9023","typ":"T","reihe":1,"fach":1,"vorn":[40,20,8,90]}]),
             json!([{"typ":"T","reihe":2,"fach":1,"vorn":[5,128,2,0]}]),
             json!([{"typ":"T","reihe":2,"fach":1,"vorn":[1,1,1,0],"hinten":[1,1,1,0]}]),
@@ -1096,6 +1303,36 @@ mod tests {
             tx.rollback()?;
             assert_eq!(collection(&db)?, before);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn changing_type_requires_fresh_certainty_but_keeps_valuation() -> Result<()> {
+        let (db, uid, data) = fixture()?;
+        apply_batch(&db, &uid, &data)?;
+        add_types(&db, &json!({"X":{"name":"Korrektur"}}))?;
+        let before = change(
+            &db,
+            "M0001",
+            &json!({"version":1,"typSicher":true,"wertMin":1,"wertMax":3,
+                    "wertQuelle":"Muster","wertStand":"2026-01-02"}),
+        )?;
+        let same = change(&db, "M0001", &json!({"version":2,"typ":"T"}))?;
+        assert_eq!(before, same);
+        let after = change(&db, "M0001", &json!({"version":2,"typ":"X"}))?;
+        assert_eq!(after["typSicher"], false);
+        for field in ["wertMin", "wertMax", "wertQuelle", "wertStand"] {
+            assert_eq!(after[field], before[field]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_issue_fields_are_not_silently_discarded() -> Result<()> {
+        let typo = json!({"name":"Muster","motif":"Stern"});
+        assert_eq!(type_details(&typo).unwrap_err().status, 400);
+        let valid = json!({"name":"Muster","motiv":"Stern","praegeserie":""});
+        assert_eq!(type_details(&valid)?["motiv"], "Stern");
         Ok(())
     }
 

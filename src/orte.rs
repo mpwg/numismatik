@@ -357,8 +357,8 @@ mod tests {
                     height: 200,
                     digest: id.into(),
                     extension: "png".into(),
-                    avif: vec![],
-                    preview: vec![],
+                    avif: vec![1],
+                    preview: vec![2],
                     provenance: String::new(),
                 },
             )],
@@ -530,11 +530,12 @@ mod tests {
         draft::reopen(&tx, &id, &json!(3), &json!(6))?;
         tx.commit()?;
         assert_eq!(action(&mut db, &id, "uebernehmen", accept.clone())?, first);
+        let photos = draft::read(&db, &id)?["serie"]["fotosatz"].clone();
         action(
             &mut db,
             &id,
             "speichern",
-            json!({"version":4,"ergebnis":{"serie":id,"muenzen":[{"typ":"T","vorn":[110,20,10,0]}]}}),
+            json!({"version":4,"ergebnis":{"serie":id,"fotosatz":photos,"muenzen":[{"typ":"T","vorn":[110,20,10,0]}]}}),
         )?;
         let preview = action(&mut db, &id, "pruefen", json!({"version":5}))?;
         let second = action(
@@ -578,7 +579,7 @@ mod tests {
         let current = draft::read(&db, id)?;
         assert_eq!(current["serie"]["bestand"], 2);
         assert_eq!(current["vorhanden"][0]["id"], "M0002");
-        let data = json!({"serie":id,"muenzen":[
+        let data = json!({"serie":id,"fotosatz":current["serie"]["fotosatz"],"muenzen":[
             {"bestand":"M0002","version":1,"vorn":[40,20,10,0]},
             {"bestand":"M0003","version":1,"vorn":[70,20,10,0]}]});
         action(
@@ -606,6 +607,117 @@ mod tests {
             1
         );
         assert_eq!(crate::cli::status(&db)?["muenzen"], 3);
+        Ok(())
+    }
+
+    #[test]
+    fn new_loose_photos_bind_results_and_preserve_matching_numbers_and_notes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = crate::init(&dir.path().join("test.sqlite3"))?;
+        let id = batch(&db, "old", json!({"anzahl":1}))?;
+        let first = json!({"serie":id,"ausgaben":{"T":{"name":"Probe"}},
+           "muenzen":[{"typ":"T","vorn":[10,20,10,0]}]});
+        action(
+            &mut db,
+            &id,
+            "speichern",
+            json!({"version":0,"ergebnis":first,"notiz":"Nachsehen"}),
+        )?;
+        let bound = draft::read(&db, &id)?["ergebnis"].clone();
+        assert_eq!(bound["fotosatz"]["vorn"], "old");
+        let preview = action(&mut db, &id, "pruefen", json!({"version":1}))?;
+        let approve = json!({"version":1,"vorschau":preview["vorschau"]});
+        let receipt = action(&mut db, &id, "uebernehmen", approve.clone())?;
+        assert_eq!(receipt["fotosatz"], bound["fotosatz"]);
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        batch(
+            &tx,
+            "new",
+            json!({"anzahl":1,"wiederaufnahme":id,"version":1}),
+        )?;
+        tx.commit()?;
+        let now = draft::read(&db, &id)?;
+        assert_eq!(now["serie"]["fotosatz"]["vorn"], "new");
+        assert_eq!(now["ergebnis"]["fotosatz"], now["serie"]["fotosatz"]);
+        assert_eq!(now["abgleich"][0]["id"], "M0001");
+        assert!(now["abgleich"][0]["album"].is_null());
+        assert_eq!(now["vorhanden"], json!([]));
+        assert_eq!(now["bildbelegung"], json!([]));
+        for stale in [first, bound] {
+            assert_eq!(
+                action(
+                    &mut db,
+                    &id,
+                    "speichern",
+                    json!({"version":2,"ergebnis":stale})
+                )
+                .unwrap_err()
+                .status,
+                409
+            );
+        }
+        assert_eq!(action(&mut db, &id, "uebernehmen", approve)?, receipt);
+        let mut fresh = now["ergebnis"].clone();
+        fresh["muenzen"] = json!([{"bestand":"M0001","version":1,"vorn":[10,20,10,0]}]);
+        action(
+            &mut db,
+            &id,
+            "speichern",
+            json!({"version":2,"ergebnis":fresh}),
+        )?;
+        assert_eq!(draft::read(&db, &id)?["notiz"], "Nachsehen");
+        action(
+            &mut db,
+            &id,
+            "speichern",
+            json!({"version":3,"ergebnis":fresh,"notiz":""}),
+        )?;
+        assert_eq!(draft::read(&db, &id)?["notiz"], "");
+        let check = action(&mut db, &id, "pruefen", json!({"version":4}))?;
+        assert_eq!(check["fotosatz"], fresh["fotosatz"]);
+        let result = action(
+            &mut db,
+            &id,
+            "uebernehmen",
+            json!({"version":4,"vorschau":check["vorschau"]}),
+        )?;
+        assert_eq!(result["nummern"], json!([]));
+        assert_eq!(result["fotosatz"], fresh["fotosatz"]);
+        assert_eq!(crate::cli::status(&db)?["muenzen"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn photo_marks_and_current_seats_remain_separate_on_reopen() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = crate::init(&dir.path().join("test.sqlite3"))?;
+        let initial = fixture(&db)?;
+        let id = initial["id"].as_str().unwrap();
+        let area = initial["bereich"].as_str().unwrap();
+        move_coin(
+            &db,
+            "M0001",
+            &json!({"version":1,"ort":{"bereich":area,"reihe":1,"fach":4}}),
+        )?;
+        let current = draft::read(&db, id)?;
+        assert_eq!(current["bildbelegung"][0]["fach"], 1);
+        assert_eq!(current["vorhanden"][2]["fach"], 4);
+        assert_eq!(current["abgleich"][0]["fach"], 4);
+        save_area(&db, Some(area), &json!({"version":1,"album":"B","blatt":3}))?;
+        let moved = batch(
+            &db,
+            "different",
+            json!({"album":"A","art":"Album","name":"Album A","blatt":2,
+            "anzahl":3,"version":0,"wiederaufnahme":id}),
+        )
+        .unwrap_err();
+        assert_eq!(moved.status, 409);
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        draft::reopen(&tx, id, &json!(0), &json!(3))?;
+        tx.commit()?;
+        let preview = action(&mut db, id, "pruefen", json!({"version":1}))?;
+        assert_eq!(preview["plaetze"][0]["fach"], 1);
+        assert_eq!(preview["vorhanden"][2]["fach"], 4);
         Ok(())
     }
 
@@ -640,6 +752,7 @@ mod tests {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         draft::reopen(&tx, &id, &json!(2), &Value::Null)?;
         tx.commit()?;
+        data["fotosatz"] = draft::read(&db, &id)?["serie"]["fotosatz"].clone();
         action(
             &mut db,
             &id,

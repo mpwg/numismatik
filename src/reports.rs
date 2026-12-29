@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Dieselben reinen TypeScript-Regeln wie im Browser. Keine Daten als Code,
 //! keine Dateisystem-, Netzwerk- oder Laufzeitmodule im JS-Kontext.
-use super::{App, blocking};
+use super::{App, slot};
 use crate::{Error, Result, check, store};
 use axum::{
     extract::{Path, Query, State},
@@ -67,6 +67,52 @@ fn validate(filters: &Filters) -> Result<()> {
     }
     Ok(())
 }
+// Die Reihenfolge stammt aus der gleichen Auswertung wie die reguläre API.
+// Nur die ersten 32 Treffer, ihre Typen und die nötigen Fotoangaben senden.
+pub(super) fn start(db: &rusqlite::Connection) -> Result<Value> {
+    let mut data = store::report_data(db, false)?;
+    let result: Value = serde_json::from_str(&evaluate(
+        json!({"daten":data,"filter":{},"format":"liste"}).to_string(),
+    )?)?;
+    data["gesamt"] = result["gesamt"].clone();
+    data["muenzen"] = result["sicher"].clone();
+    let mut kinds = std::collections::HashSet::new();
+    let mut ids = std::collections::HashSet::new();
+    for coin in data["muenzen"]
+        .as_array()
+        .ok_or_else(|| Error::bad("Trefferliste fehlt."))?
+    {
+        if let Some(kind) = coin["typ"].as_str() {
+            kinds.insert(kind.to_owned());
+        }
+        for field in ["fotoVorn", "fotoHinten"] {
+            if let Some(id) = coin[field].as_str() {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    if let Some(types) = data["ausgaben"].as_object_mut() {
+        types.retain(|kind, _| kinds.contains(kind));
+    }
+    let mut photos = store::photo_rows(db, None, true)?;
+    photos.retain(|p| p["id"].as_str().is_some_and(|id| ids.contains(id)));
+    data["fotos"] = store::by_id(photos)?;
+    Ok(data)
+}
+
+pub(super) fn pictures(db: &rusqlite::Connection, data: &Value) -> Result<Value> {
+    let coins = data["muenzen"]
+        .as_array()
+        .ok_or_else(|| Error::bad("Trefferliste fehlt."))?;
+    let mut versions = json!({});
+    for coin in coins.iter().take(4) {
+        if let Some(id) = coin["id"].as_str() {
+            versions[id] = coin["version"].clone();
+        }
+    }
+    Ok(json!({"versionen":versions,"bilder":crate::thumbnails::initial(db,coins,&data["fotos"])}))
+}
+
 async fn report(
     a: App,
     mode: &'static str,
@@ -90,28 +136,49 @@ async fn report(
     if mode == "bericht" {
         filter.insert("begutachtung".into(), "1".into());
     }
-    let _permit = a
-        .processing
-        .acquire()
-        .await
-        .map_err(|_| Error::new(503, "Auswertung belegt."))?;
-    let data = a
+    let permit = slot(&a.reports).await?;
+    let body = a
         .transaction(false, move |db| {
-            if mode == "werte" {
-                return Ok(json!({"ausgaben":store::issues(db)?}));
+            let _permit = permit;
+            let data = if mode == "werte" {
+                json!({"ausgaben":store::issues(db)?})
+            } else if let Some(id) = id {
+                store::coin_view(db, &id)?
+            } else {
+                store::report_data(db, mode == "csv")?
+            };
+            let result = evaluate(json!({"daten":data,"filter":filter,"format":mode}).to_string())?;
+            if mode != "liste" {
+                return Ok(result);
             }
-            if let Some(id) = id {
-                let coin = crate::orte::coin(db, &id)?;
-                return Ok(json!({"muenzen":[coin],"ausgaben":store::issues(db)?}));
+            // Nur für die angezeigte Seite die Bildhistorie ergänzen. Dieselbe
+            // Lesetransaktion garantiert eine konsistente Reihenfolge und Version.
+            let mut page: Value = serde_json::from_str(&result)?;
+            let mut numbers = Vec::new();
+            for group in ["sicher", "moeglich"] {
+                for item in page[group]
+                    .as_array()
+                    .ok_or_else(|| Error::bad("Trefferliste fehlt."))?
+                {
+                    numbers.push(store::coin_number(item["id"].as_str().unwrap_or_default())?);
+                }
             }
-            let mut data = store::collection(db)?;
-            data["fotos"] = Value::Null;
-            Ok(data)
+            let mut rows = store::by_id(store::page_coins(db, &numbers)?)?;
+            for group in ["sicher", "moeglich"] {
+                for item in page[group]
+                    .as_array_mut()
+                    .ok_or_else(|| Error::bad("Trefferliste fehlt."))?
+                {
+                    let id = item["id"].as_str().unwrap_or_default();
+                    let full = rows
+                        .get_mut(id)
+                        .ok_or_else(|| Error::bad("Treffer fehlt."))?;
+                    *item = full.take();
+                }
+            }
+            Ok(page.to_string())
         })
         .await?;
-    let body =
-        blocking(move || evaluate(json!({"daten":data,"filter":filter,"format":mode}).to_string()))
-            .await?;
     if mode == "csv" {
         Ok((
             [

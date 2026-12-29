@@ -23,6 +23,7 @@ interface Archiv {
   pin: (c: Coin, side: Side) => HTMLElement | null;
   schreiben: () => boolean;
   add: (a: Auswahl) => void;
+  mitBestand: (aktion: () => void) => void;
   open: (c: Coin, coins: Coin[]) => void;
 }
 
@@ -214,8 +215,8 @@ export function katalog(a: Archiv) {
       const knoepfe = node('div', { class: 'jahrknopfe' });
       const nachJahr = Map.groupBy(coins, (c) => {
         const m = a.index.get(c.id)!;
-        if (unsicher.has(c) || !m.typSicher || m.jahrKonflikt || m.jahrStatus !== 'abgelesen') return 0;
-        return m.jahr ?? 0;
+        if (unsicher.has(c) || m.jahr == null) return 0;
+        return treffer(m, { typ, jahr: m.jahr }) === 'sicher' ? m.jahr : 0;
       });
       for (const [jahr, stuecke] of [...nachJahr].sort(([x], [y]) => (x || Infinity) - (y || Infinity))) {
         const text = jahr ? String(jahr) : 'Zu prüfen';
@@ -262,7 +263,7 @@ export function katalog(a: Archiv) {
   function jahreslink(typ: string, jahr: number) {
     const b = aktion(
       String(jahr),
-      () => orte(typName(typ) + ' · ' + jahr, auswahl({ typ, jahr })),
+      () => a.mitBestand(() => orte(typName(typ) + ' · ' + jahr, auswahl({ typ, jahr }))),
       'link jahreslink',
     );
     b.setAttribute('aria-label', jahr + ' im Bestand suchen · ' + typName(typ));

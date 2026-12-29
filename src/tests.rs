@@ -73,6 +73,9 @@ fn fixture() -> (TempDir, Router) {
         proxy: Some(PROXY.parse().unwrap()),
         origin: Some(ORIGIN.into()),
         processing: Arc::new(Semaphore::new(1)),
+        uploads: Arc::new(Semaphore::new(1)),
+        snapshots: Arc::default(),
+        reports: Arc::new(Semaphore::new(1)),
     });
     (dir, router)
 }
@@ -244,7 +247,9 @@ async fn write_boundary_upload_and_preview_rollback() {
     )
     .await;
     assert_eq!(read["ausgaben"], json!({}));
-    assert_eq!(read["ergebnis"], result);
+    let mut bound = result.clone();
+    bound["fotosatz"] = series["fotosatz"].clone();
+    assert_eq!(read["ergebnis"], bound);
     assert_eq!(read["notiz"], "Test");
     let mut args = json!({"serie":id,"version":1});
     send(
@@ -389,6 +394,184 @@ async fn only_compiled_browser_scripts_are_served() {
 }
 
 #[tokio::test]
+async fn start_script_is_allowed_only_by_its_exact_hash_on_the_start_page() {
+    use base64::prelude::*;
+    use sha2::{Digest, Sha256};
+    let (_dir, app) = fixture();
+    for path in ["/", "/muenzen?q=Test"] {
+        let response = send(
+            &app,
+            request(PROXY, HOST, path),
+            Body::empty(),
+            StatusCode::OK,
+        )
+        .await;
+        let policy = response.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let html = String::from_utf8(bytes(response).await).unwrap();
+        let inline = html
+            .split_once("<script>")
+            .map(|(_, rest)| rest.split_once("</script>").unwrap().0);
+        let scripts = policy
+            .split(';')
+            .map(str::trim)
+            .find(|s| s.starts_with("script-src"));
+        if path == "/" {
+            let hash = BASE64_STANDARD.encode(Sha256::digest(
+                inline.expect("Startskript fehlt").as_bytes(),
+            ));
+            assert_eq!(
+                scripts.unwrap(),
+                format!("script-src 'self' 'sha256-{hash}'")
+            );
+        } else {
+            assert!(inline.is_none() && scripts.is_none());
+            assert!(policy.starts_with("default-src 'self';"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn static_assets_are_versioned_and_only_authentically_cached() {
+    use std::io::Read;
+    let (_dir, app) = fixture();
+    let page = send(
+        &app,
+        request(PROXY, HOST, "/"),
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    let body = String::from_utf8(bytes(page).await).unwrap();
+    let hashed: Vec<_> = body
+        .split('"')
+        .filter(|s| s.starts_with("/static/"))
+        .collect();
+    assert!(hashed.iter().any(|s| s.ends_with("/archiv.js")));
+    assert!(hashed.iter().any(|s| s.ends_with("/navigation.css")));
+    for path in hashed {
+        let response = app
+            .clone()
+            .oneshot(
+                request(PROXY, HOST, path)
+                    .header("accept-encoding", "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()["cache-control"],
+            "private, max-age=31536000, immutable"
+        );
+        assert_eq!(response.headers()["content-encoding"], "gzip");
+        assert!(
+            response.headers()["vary"]
+                .to_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("accept-encoding")
+        );
+        let encoded = bytes(response).await;
+        let mut content = Vec::new();
+        flate2::read::GzDecoder::new(&encoded[..])
+            .read_to_end(&mut content)
+            .unwrap();
+        assert!(path.contains(&hex::encode(Sha256::digest(&content))));
+        send(
+            &app,
+            request("192.0.2.2", HOST, path),
+            Body::empty(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    let raw = send(
+        &app,
+        request(PROXY, HOST, "/api/v1/openapi.json").header("accept-encoding", "gzip;q=0"),
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(!raw.headers().contains_key("content-encoding"));
+    let compressed = send(
+        &app,
+        request(PROXY, HOST, "/api/v1/openapi.json").header("accept-encoding", "gzip"),
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(compressed.headers()["content-encoding"], "gzip");
+    let encoded = bytes(compressed).await;
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(&encoded[..])
+        .read_to_end(&mut decoded)
+        .unwrap();
+    assert!(encoded.len() < decoded.len() / 2);
+    assert_eq!(decoded, bytes(raw).await);
+}
+
+#[tokio::test]
+async fn projected_views_limit_coins_and_preserve_image_history() -> crate::Result<()> {
+    let (dir, app) = fixture();
+    let db = crate::connect(&dir.path().join("test.sqlite3"))?;
+    checklist_coins(&db)?;
+    db.execute_batch("INSERT INTO areas(id,box,sheet,name) VALUES('B1','TEST',1,'Testblatt');
+        UPDATE coins SET area='B1' WHERE num=9876;
+        INSERT INTO captures(num,batch,front,front_region) VALUES(9876,'sheet','pic','[20,20,20,0]');
+        INSERT INTO pictures VALUES('other','TEST','sheet','detail',64,64,'other','png','');
+        INSERT INTO types VALUES('unused','{}');")?;
+    let read = |path: &str| {
+        let req = request(PROXY, HOST, path);
+        let app = &app;
+        async move { json_body(send(app, req, Body::empty(), StatusCode::OK).await).await }
+    };
+    let full = read("/api/v1/bestand").await;
+    let index = read("/api/v1/katalog").await;
+    assert_eq!(index["muenzen"].as_array().unwrap().len(), 2);
+    assert!(index["muenzen"][0].get("aufnahmen").is_none());
+    assert_eq!(full["muenzen"][0]["aufnahmen"][0]["fotoVorn"], "pic");
+    let single = read("/api/v1/muenzen/M9876/ansicht").await;
+    assert_eq!(single["muenzen"], json!([full["muenzen"][0]]));
+    assert!(single["ausgaben"].get("unused").is_none());
+    assert!(single["fotos"].get("other").is_none());
+    assert_eq!(single["bereiche"]["B1"]["album"], "TEST");
+    let photo = read("/api/v1/fotos/pic/ansicht").await;
+    assert_eq!(photo["muenzen"], single["muenzen"]);
+    assert_eq!(photo["fotos"], single["fotos"]);
+    for path in [
+        "/api/v1/bereiche/B1/ansicht",
+        "/api/v1/aufbewahrung/TEST/ansicht",
+    ] {
+        assert_eq!(read(path).await["muenzen"], json!([index["muenzen"][0]]));
+    }
+    assert_eq!(
+        read("/api/v1/aufbewahrung").await["summen"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for path in [
+        "/api/v1/muenzen/M0001/ansicht",
+        "/api/v1/fotos/absent/ansicht",
+        "/api/v1/miniaturen/M9876-vorn",
+    ] {
+        send(
+            &app,
+            request(PROXY, HOST, path),
+            Body::empty(),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn archive_pages_share_navigation() {
     let (_dir, app) = fixture();
     let header = include_str!("../public/navigation.html");
@@ -413,7 +596,10 @@ async fn archive_pages_share_navigation() {
         .await;
         let html = String::from_utf8(bytes(res).await).unwrap();
         assert_eq!(html.matches(header).count(), 1, "{path}");
-        assert!(html.contains("href=\"/navigation.css\""), "{path}");
+        assert!(
+            html.contains("href=\"/static/") && html.contains("/navigation.css\""),
+            "{path}"
+        );
         assert!(html.contains("class=\"brand\" href=\"/muenzen\""), "{path}");
     }
     let css = send(
@@ -569,6 +755,7 @@ fn draft_requires_current_version_and_preview() -> crate::Result<()> {
     let mut data = json!({"serie":id,"ausgaben":{"A":{"name":"Muster"}},"muenzen":[{"typ":"A"}]});
     action(&mut db, "speichern", json!({"version":0,"ergebnis":data}))?;
     assert!(action(&mut db, "pruefen", json!({"version":1})).is_err());
+    data["fotosatz"] = store::one_batch(&db, &id)?["fotosatz"].clone();
     assert_eq!(draft::read(&db, &id)?["ergebnis"], data);
     data["muenzen"][0] = json!({"reihe":1,"fach":1,"typ":"A","vorn":[32,32,12,0]});
     action(&mut db, "speichern", json!({"version":1,"ergebnis":data}))?;
@@ -717,6 +904,7 @@ fn reopen_preserves_catalogue_and_only_books_additions() -> crate::Result<()> {
         "detail"
     );
     assert!(action(&mut db, "pruefen", json!({"version":2})).is_err());
+    data["fotosatz"] = opened["serie"]["fotosatz"].clone();
     action(&mut db, "speichern", json!({"version":2,"ergebnis":data}))?;
     assert!(action(&mut db, "pruefen", json!({"version":3})).is_err());
     data["muenzen"][0]["fach"] = json!(2);
@@ -791,7 +979,11 @@ fn reorder_checks_the_whole_row_and_binds_the_preview_to_photos() -> crate::Resu
     let result = run(&plan)?;
     let backup = crate::connect(&dir.path().join(result["sicherung"].as_str().unwrap()))?;
     assert_eq!(store::coins(&backup, None)?, original);
-    assert_eq!(run(&plan).unwrap_err().status, 409);
+    drop(backup);
+    assert_eq!(run(&plan)?, result);
+    let mut changed_plan = plan.clone();
+    changed_plan["plaetze"][0]["version"] = json!(2);
+    assert_eq!(run(&changed_plan).unwrap_err().status, 409);
     let mut expected = original.clone();
     for (coin, target) in expected.iter_mut().zip([3, 5, 1]) {
         coin["fach"] = json!(target);
@@ -827,7 +1019,13 @@ fn reorder_checks_the_whole_row_and_binds_the_preview_to_photos() -> crate::Resu
     update["vorschau"] = preview["vorschau"].clone();
     assert_eq!(send_pair(&update, 68).unwrap_err().status, 409);
     assert_eq!(store::collection(&db)?, before);
-    send_pair(&update, 67)?;
+    let receipt = send_pair(&update, 67)?;
+    assert_eq!(send_pair(&update, 67)?, receipt);
+    assert_eq!(send_pair(&update, 68).unwrap_err().status, 409);
+    assert_eq!(run(&update).unwrap_err().status, 409);
+    let mut changed_update = update.clone();
+    changed_update["plaetze"][0]["felder"]["jahr"] = json!(2002);
+    assert_eq!(send_pair(&changed_update, 67).unwrap_err().status, 409);
     let after = store::collection(&db)?;
     let coin = &after["muenzen"][0];
     assert_eq!(coin["id"], original[0]["id"]);
@@ -845,6 +1043,78 @@ fn reorder_checks_the_whole_row_and_binds_the_preview_to_photos() -> crate::Resu
         serde_json::from_str::<Value>(&old)?["fotoVorn"],
         original[0]["fotoVorn"]
     );
+    assert_eq!(coin["typSicher"], true);
+
+    // Bei Auswahl über den Bereich ist auch die tatsächlich gewählte Serie
+    // Teil der Vorschau, selbst wenn die Münzversion unverändert bleibt.
+    let image = |name: &str| crate::photo::Picture {
+        id: name.to_owned(),
+        digest: name.to_owned(),
+        width: 64,
+        height: 64,
+        extension: "avif".into(),
+        avif: vec![1],
+        preview: vec![2],
+        provenance: String::new(),
+    };
+    let pair = [
+        ("vorn".to_string(), image("new_front")),
+        ("hinten".to_string(), image("new_back")),
+    ];
+    let mut again = json!({"bereich":coin["bereich"],"reihe":1,"plaetze":[{
+        "id":coin["id"],"version":3,"fach":3,"vorn":[30,30,15,0],"hinten":[35,35,20,90],
+        "felder":{"typ":"A"}
+    }]});
+    let mut write = crate::connect(&path)?;
+    let tx = write.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let preview = intake::reorder(&tx, &again, &pair)?;
+    tx.commit()?;
+    assert_eq!(preview["serie"], id);
+    assert_eq!(preview["plaetze"][0]["typSicher"], false);
+    again["vorschau"] = preview["vorschau"].clone();
+    let next = store::new_batch(
+        &db,
+        &json!({"album":"TEST","name":"Muster","art":"Album","blatt":1,"modus":"einseitig"}),
+        &[("vorn".into(), image("other_sheet"))],
+    )?;
+    store::apply_batch(
+        &db,
+        &next,
+        &json!({"serie":next,"muenzen":[
+        {"typ":"A","reihe":2,"fach":1,"vorn":[30,30,15,0]}]}),
+    )?;
+    let tx = write.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    assert_eq!(intake::reorder(&tx, &again, &pair).unwrap_err().status, 409);
+    tx.rollback()?;
+    again.as_object_mut().unwrap().remove("vorschau");
+    let tx = write.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let preview = intake::reorder(&tx, &again, &pair)?;
+    tx.commit()?;
+    assert_eq!(preview["serie"], next);
+    again["vorschau"] = preview["vorschau"].clone();
+    let tx = write.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    assert_eq!(intake::reorder(&tx, &again, &pair)?["serie"], next);
+    tx.commit()?;
+    assert_eq!(store::coins(&db, None)?[0]["typSicher"], false);
+    // Ein Beleg bleibt nach weiteren Änderungen als ursprüngliche Antwort abrufbar.
+    assert_eq!(run(&plan)?, result);
+    assert_eq!(send_pair(&update, 67)?, receipt);
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM operation_receipts", [], |row| row
+            .get::<_, i64>(0))?,
+        3
+    );
+    assert_eq!(
+        std::fs::read_dir(dir.path())?
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("sicherung-") && name.ends_with(".sqlite3")
+            })
+            .count(),
+        3
+    );
     Ok(())
 }
 
@@ -853,6 +1123,8 @@ fn checklist_coins(db: &rusqlite::Connection) -> crate::Result<()> {
         r#"INSERT INTO containers(id,name,kind) VALUES('TEST','Muster','Album');
         INSERT INTO batches(id,box,sheet,mode,notes,finished) VALUES('sheet','TEST',1,'einseitig','',CURRENT_TIMESTAMP);
         INSERT INTO pictures VALUES('pic','TEST','sheet','vorn',64,64,'dummy','png','');
+        INSERT INTO files VALUES('pic',X'0001');
+        INSERT INTO previews VALUES('pic',X'04');
         INSERT INTO types VALUES('A','{}');
         INSERT INTO coins(num,batch,row_no,pocket,position,type_id,front,details) VALUES
           (9876,'sheet',1,1,'','A','pic','{"ausgewaehlt":true}'),
@@ -928,11 +1200,12 @@ fn checklist_migration_aborts_on_invalid_backup_or_schema() -> crate::Result<()>
     assert_eq!(crate::schema_version(&db)?, 3);
     assert!(db.prepare("SELECT * FROM drafts").is_err());
     assert!(db.prepare("SELECT * FROM checklists").is_err());
-    db.execute_batch("PRAGMA user_version=8")?;
+    let future = crate::SCHEMA_VERSION + 1;
+    db.pragma_update(None, "user_version", future)?;
     assert!(crate::init(&path).is_err());
     assert_eq!(
         db.query_one("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        8
+        future
     );
     Ok(())
 }
@@ -975,6 +1248,7 @@ async fn checklist_entries_are_independent_and_restorable() -> crate::Result<()>
     let path = dir.path().join("test.sqlite3");
     let db = crate::connect(&path)?;
     checklist_coins(&db)?;
+    db.execute_batch("INSERT INTO captures(num,batch,front,front_region) SELECT num,batch,front,'[20,20,20,0]' FROM coins;")?;
     let before = crate::store::collection(&db)?;
     assert_eq!(lists(&app).await, json!([]));
     let ok = StatusCode::OK;
@@ -1196,8 +1470,8 @@ fn schema_five_keeps_drafts_pictures_lists_and_historical_receipts() -> crate::R
         INSERT INTO checklist_entries(id,list_id,num) VALUES('entry','list',9876);
         INSERT INTO batches(id,box,sheet,mode,notes) VALUES('pending','TEST',2,'einseitig','');
         INSERT INTO pictures VALUES('new','TEST','sheet','detail',64,64,'other','png','');
-        INSERT INTO files VALUES('pic',X'0001'),('new',X'0203');
-        INSERT INTO previews VALUES('pic',X'04'),('new',X'05');
+        INSERT INTO files VALUES('new',X'0203');
+        INSERT INTO previews VALUES('new',X'05');
         INSERT INTO drafts VALUES('pending',4,'{"ergebnis":{"serie":"pending","muenzen":[{"typ":"A"}]},"notiz":"Prüfen"}','stale',NULL);
         INSERT INTO drafts VALUES('sheet',3,'{"ergebnis":{"serie":"sheet","muenzen":[]},"notiz":"OK"}','old',
             '{"serie":"sheet","nummern":["M9876","M10000"],"anzahl":2,"sicherung":"test.sqlite3"}');
@@ -1264,6 +1538,45 @@ fn schema_five_keeps_drafts_pictures_lists_and_historical_receipts() -> crate::R
     assert_eq!(rows(&restored)?, before);
     assert_eq!(listen::all(&restored)?, expected_list);
     assert!(restored.prepare("SELECT * FROM areas").is_err());
+    Ok(())
+}
+
+#[test]
+fn schema_seven_upgrade_preserves_cover_choice_and_protects_the_old_copy() -> crate::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.sqlite3");
+    let db = crate::init(&path)?;
+    db.execute_batch(
+        "DROP TABLE operation_receipts;
+        PRAGMA user_version=7;
+        INSERT INTO containers(id,name,kind) VALUES('TEST','Test','Album');
+        INSERT INTO pictures VALUES('pic','TEST',NULL,'einband',64,64,'dummy','png','');
+        INSERT INTO files VALUES('pic',X'01');
+        INSERT INTO previews VALUES('pic',X'01');",
+    )?;
+    drop(db);
+    for _ in 0..2 {
+        let db = crate::init(&path)?;
+        assert_eq!(crate::schema_version(&db)?, 8);
+        assert!(crate::orte::box_info(&db, "TEST")?["einband"].is_null());
+        assert!(!db.prepare("SELECT 1 FROM operation_receipts")?.exists([])?);
+    }
+    let backups = std::fs::read_dir(dir.path())?
+        .filter_map(Result::ok)
+        .filter(|f| {
+            f.file_name()
+                .to_string_lossy()
+                .starts_with("sicherung-migration-")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(backups.len(), 1);
+    let restored = crate::connect(&backups[0].path())?;
+    assert_eq!(crate::schema_version(&restored)?, 7);
+    assert!(
+        restored
+            .prepare("SELECT 1 FROM operation_receipts")
+            .is_err()
+    );
     Ok(())
 }
 
@@ -1475,9 +1788,12 @@ fn schema_six_preserves_the_original_cover_and_container_version() -> crate::Res
     let path = dir.path().join("test.sqlite3");
     let db = crate::init(&path)?;
     db.execute_batch(
-        "ALTER TABLE containers DROP COLUMN cover;
+        "DROP TABLE operation_receipts;
+         ALTER TABLE containers DROP COLUMN cover;
          INSERT INTO containers(id,name,kind,version) VALUES('A','Test','Album',3);
          INSERT INTO pictures VALUES('pic','A',NULL,'einband',64,64,'1','png','');
+         INSERT INTO files VALUES('pic',X'01');
+         INSERT INTO previews VALUES('pic',X'02');
          PRAGMA user_version=6;",
     )?;
     drop(db);

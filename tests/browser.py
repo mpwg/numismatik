@@ -1,0 +1,448 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Playwright gegen den lokalen Release-Build mit einem leeren Archiv je Testlauf."""
+
+import json
+import os
+import runpy
+import socket
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SAMPLE = runpy.run_path(str(ROOT / "tests/container.py"))["sample"]
+API = "/api/v1"
+COIN = API + "/muenzen/M0001"
+HEADERS = {"X-Numismatik": "1"}
+COUNT = 33  # Mehr als die ersten 32 Treffer.
+
+
+@contextmanager
+def archive():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        address = sock.getsockname()
+    listen = f"{address[0]}:{address[1]}"
+    with tempfile.TemporaryDirectory(prefix="numismatik-browser-") as directory:
+        env = dict(os.environ, ARCHIVE_DIR=directory, LISTEN=listen)
+        env.pop("ARCHIVE_ID", None)
+        env.pop("TRUSTED_PROXY", None)
+        env.pop("PUBLIC_ORIGIN", None)
+        with subprocess.Popen([ROOT / "target/release/numismatik", "serve"], env=env) as server:
+            try:
+                deadline = time.monotonic() + 15
+                while True:
+                    if server.poll() is not None:
+                        raise RuntimeError("Das Testarchiv konnte nicht starten.")
+                    try:
+                        with socket.create_connection(address, timeout=1):
+                            break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.05)
+                yield "http://" + listen
+            finally:
+                server.terminate()
+                try:
+                    server.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+
+
+def seed(api):
+    def post(path, **kwargs):
+        return api.post(API + path, headers=HEADERS, fail_on_status_code=True, **kwargs).json()
+
+    assert not api.get(API + "/bestand").json()["muenzen"]
+    upload = post("/aufnahmen", multipart={
+        "modus": "einseitig", "anzahl": str(COUNT), "album": "TEST", "name": "Muster",
+        "art": "Album", "blatt": "1",
+        "vorn": {"name": "test.png", "mimeType": "image/png", "buffer": SAMPLE()},
+    })
+    series = upload["serie"]["id"]
+    path = "/aufnahmen/" + series
+    result = {
+        "serie": series,
+        "ausgaben": {"TEST": {"name": "2 Groschen", "katalog": 745}, "T2": {"name": "Mustermünze"}},
+        "muenzen": [
+            {"reihe": 1, "fach": i + 1, "typ": "TEST" if i < 2 else "T2", "typSicher": True,
+             "jahr": [1964, 1967][i] if i < 2 else 1955, "jahrStatus": "abgelesen",
+             "vorn": [6 + 10 * (i % 6), 6 + 10 * (i // 6), 8, 90 if i == 0 else 0]}
+            for i in range(COUNT)
+        ],
+    }
+    draft = post(path + "/entwurf", data={"serie": series, "version": 0, "ergebnis": result})
+    preview = post(path + "/pruefen", data=draft)
+    receipt = post(path + "/uebernehmen", data=dict(draft, vorschau=preview["vorschau"]))
+    assert receipt["nummern"] == [f"M{i:04}" for i in range(1, COUNT + 1)]
+    checklist = post("/checklisten", data={"name": "Kontrolle", "muenzen": ["M0001"]})
+    return series, checklist["id"], api.get(COIN).json()["muenze"]
+
+
+def image(page, selector):
+    img = page.locator(selector).first
+    expect(img).to_be_visible()
+    img.evaluate("image => image.decode()")
+    assert img.evaluate("image => image.naturalWidth > 0 && image.naturalHeight > 0")
+
+
+def fits(page):
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), page.url
+
+
+def catalog(page, paths):
+    page.goto("/muenzen")
+    picture = page.get_by_role("link", name="Fotos und Details für M0001")
+    picture.focus()
+    image(page, "#comparison .crop img")
+    fits(page)
+    assert API + "/katalog" in paths and API + "/bestand" not in paths, paths
+    assert not any(path.startswith(API + "/fotos/") for path in paths), paths
+    page.keyboard.press("Enter")
+    expect(page.locator("#detail")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#detail")).to_be_hidden()
+    expect(picture).to_be_focused()
+
+    paths.clear()
+    page.goto("/muenzen/M0001")
+    expect(page.locator("#did")).to_have_text("M0001")
+    image(page, "#detail .crop img")
+    image(page, "#blattsicht img")
+    fits(page)
+    assert COIN + "/ansicht" in paths, paths
+    assert API + "/bestand" not in paths and API + "/katalog" not in paths, paths
+    page.get_by_text("Alle Hinweise zu diesem Typ").click()
+    page.locator("#detail .jahreslink", has_text="1967").click()
+    expect(page.locator(".fundorte-inhalt .space strong")).to_have_text("1 Stück")
+    expect(page.get_by_role("link", name="Details zu M0002")).to_be_visible()
+    assert paths.count(API + "/katalog") == 1, paths
+
+
+def sheet_and_editor(page, paths, series):
+    page.goto("/blaetter?serie=" + series)
+    expect(page.locator("#album .pin")).to_have_count(COUNT)
+    page.locator(".sheet-index a[data-id=M0001]").click()
+    expect(page.locator("#detail")).to_be_visible()
+    page.reload()
+    expect(page.locator("#detail")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#detail")).to_be_hidden()
+    expect(page.locator(".sheet-index li")).to_have_count(COUNT)
+    expect(page.locator("#album .pin")).to_have_count(COUNT)
+
+    paths.clear()
+    page.goto("/muenzen/M0001")
+    expect(page.locator("#edit")).to_be_visible()
+    page.evaluate("""() => {
+        const request = window.fetch;
+        const gate = new Promise(resolve => window.finishLoad = resolve);
+        window.fetch = async (...args) => {
+            const response = await request(...args);
+            if (args[0] === '/api/v1/katalog') await gate;
+            return response;
+        };
+    }""")
+    page.locator("#edit").dblclick()
+    page.evaluate("() => finishLoad()")
+    expect(page.locator("#editor [name=typ] option")).to_have_count(2)
+    assert paths.count(API + "/katalog") == 1, paths
+    page.locator("#editor").get_by_role("button", name="Abbrechen").click()
+
+
+def place_and_photo(page, paths, coin):
+    area = "/bereiche/" + coin["bereich"]
+    photo = "/fotos/" + coin["fotoVorn"]
+    for path, target in [
+        ("/aufbewahrung/TEST", area),
+        (area, "/muenzen/M0001"),
+        (photo, "/muenzen/M0001"),
+    ]:
+        paths.clear()
+        page.goto(path)
+        expect(page.locator(f'#content a[href="{target}"]')).to_be_visible()
+        if path == photo:
+            image(page, "#content .picture img")
+        assert API + path + "/ansicht" in paths, paths
+        assert not {API + "/bestand", API + "/katalog", API + "/aufnahmen"}.intersection(paths), paths
+
+    paths.clear()
+    page.goto("/aufbewahrung?muenze=M0001")
+    expect(page.get_by_label("Neuer Aufbewahrungsort")).to_have_value("bereich:" + coin["bereich"])
+    expect(page.get_by_label("Reihe (optional)")).to_have_value("1")
+    expect(page.get_by_label("Lage im Fach (optional)")).to_have_value("einzeln")
+    pocket = page.get_by_label("Fach (optional)", exact=True)
+    expect(pocket).to_have_value("1")
+    pocket.press("Enter")
+    expect(page.locator("#content [role=status]")).to_contain_text("unverändert")
+    assert API + "/aufbewahrung" in paths and COIN + "/ansicht" in paths, paths
+    assert API + "/bestand" not in paths, paths
+    assert COIN + "/ort" not in paths, paths
+    assert page.request.get(COIN).json()["muenze"] == coin
+    fits(page)
+
+
+def edit_during_refresh(page, checklist, coin):
+    page.goto("/checklisten/" + checklist)
+    entry = page.locator("#lists a[data-id=M0001]")
+    expect(entry).to_be_visible()
+    page.request.patch(COIN, headers=HEADERS, fail_on_status_code=True,
+                       data={"version": coin["version"], "beobachtung": "Andere Fassung"})
+    # Beide Antworten kommen vom Server. Nur die Auslieferung an die Seite verzögern.
+    page.evaluate("""() => {
+        const request = window.fetch;
+        window.fetch = async (...args) => {
+            const response = await request(...args);
+            if (args[0] === '/api/v1/katalog') {
+                const data = await response.json();
+                await new Promise(resolve => window.finishRefresh = resolve);
+                response.json = async () => data;
+            } else if (args[1]?.method === 'PATCH') {
+                await new Promise(resolve => window.finishSave = resolve);
+            }
+            return response;
+        };
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    page.wait_for_function("() => !!window.finishRefresh")
+    entry.press("Enter")
+    page.locator("#edit").press("Enter")
+    observation = page.locator("#editor [name=beobachtung]")
+    expect(observation).to_have_value(coin["beobachtung"])
+    observation.fill("Eigener Text")
+    page.evaluate("() => { finishRefresh(); return new Promise(requestAnimationFrame); }")
+    with page.expect_response(lambda r: r.request.method == "PATCH" and r.url.endswith(COIN)) as saved:
+        page.locator("#editor [type=submit]").press("Enter")
+    assert saved.value.status == 409
+    assert saved.value.request.post_data_json["version"] == coin["version"]
+    page.wait_for_function("() => !!window.finishSave")
+    expect(page.locator("#editor[inert]")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#detail")).to_be_visible()
+    page.evaluate("() => finishSave()")
+    expect(page.locator("#detailError")).to_contain_text("zwischenzeitlich")
+    expect(observation).to_have_value("Eigener Text")
+    expect(observation).to_be_editable()
+    assert page.request.get(COIN).json()["muenze"]["beobachtung"] == "Andere Fassung"
+    page.locator("#editor").get_by_role("button", name="Abbrechen").click()
+    expect(page.locator("#editor")).to_have_count(0)
+
+
+def supplement(page, series, paths):
+    paths.clear()
+    page.goto("/aufnahmen/" + series)
+    page.get_by_role("button", name="Wieder öffnen").press("Enter")
+    page.locator("#resumeForm [name=anzahl]").fill(str(COUNT + 1))
+    page.locator("#resumeForm [type=submit]").press("Enter")
+    expect(page.locator("#draftForm")).to_be_visible()
+    image(page, "#draftPhotos img")
+    assert API + "/katalog" in paths and API + "/bestand" not in paths, paths
+    raw = page.locator("#rawDraft")
+    template = json.loads(raw.input_value())
+    assert template["fotosatz"]["vorn"] and not template["muenzen"]
+    extra = {"serie": series, "muenzen": [
+        {"reihe": 1, "fach": COUNT + 1, "typ": "TEST", "typSicher": True, "vorn": [36, 56, 8, 0]},
+    ]}
+
+    def load(data):
+        page.locator("#resultFile").set_input_files({
+            "name": "test.json", "mimeType": "application/json", "buffer": json.dumps(data).encode(),
+        })
+
+    load(extra)
+    expect(page.locator("#draftError")).to_contain_text("Fotosatz")
+    assert json.loads(raw.input_value()) == template
+    load(dict(extra, fotosatz=template["fotosatz"]))
+    expect(page.locator("#identify")).to_have_value("neu")
+    expect(page.locator("#draftError")).to_be_hidden()
+    certain = page.locator("#pieceFields [name=typSicher]")
+    expect(certain).to_be_checked()
+    kind = page.locator("#pieceFields [name=typ]")
+    kind.fill("ANDERER")
+    expect(certain).not_to_be_checked()
+    kind.fill("TEST")
+    page.locator("#checkDraft").press("Enter")
+    expect(page.locator("#review")).to_be_visible()
+    expect(page.locator("#reviewCount")).to_contain_text("1 neu")
+    fits(page)
+    page.keyboard.press("Escape")
+    expect(page.locator("#review")).to_be_hidden()
+    assert len(page.request.get(API + "/bestand").json()["muenzen"]) == COUNT
+
+
+def invalid_responses(page, paths):
+    catalog = page.request.get(API + "/katalog").json()
+    catalog["muenzen"][0]["version"] = "1"
+    for path, endpoint, data, error in [
+        ("/aufnahmen/neu", "/sitzung", {"rolle": "unbekannt"}, "#loadStatus"),
+        ("/aufbewahrung", "/aufbewahrung", [], "#content [role=alert]"),
+        ("/muenzen", "/katalog", catalog, "#error"),
+    ]:
+        paths.clear()
+        page.route("**" + API + endpoint, lambda route: route.fulfill(json=data), times=1)
+        page.goto(path)
+        expect(page.locator(error)).to_contain_text("Ungültige Antwort")
+        assert paths.count(API + endpoint) == 1, paths
+
+
+def first_page(page, paths):
+    # Beide Hintergrundantworten unabhängig anhalten, ohne auf ein bestimmtes Timing zu setzen.
+    page.add_init_script("""(() => {
+        const request = window.fetch;
+        const catalog = new Promise(resolve => window.finishCatalog = resolve);
+        const images = new Promise(resolve => window.finishImages = resolve);
+        window.fetch = async (...args) => {
+            const response = await request(...args);
+            if (args[0] === '/api/v1/start' && location.pathname === '/muenzen')
+                return Response.json({}, {status: 503});
+            if (args[0] === '/api/v1/katalog') await catalog;
+            if (args[0] === '/api/v1/startbilder') {
+                await images;
+                if (location.pathname === '/index.html') {
+                    const data = await response.json();
+                    data.versionen.M0001++;
+                    return Response.json(data);
+                }
+            }
+            return response;
+        };
+    })()""")
+
+    def finish():
+        page.evaluate("() => finishCatalog()")
+        page.wait_for_function("() => performance.getEntriesByName('katalog-bereit').length === 1")
+        assert paths.count(API + "/katalog") == 1, paths
+
+    paths.clear()
+    page.goto("/")
+    rows = page.locator("#comparison article")
+    picture = page.get_by_role("link", name="Fotos und Details für M0001")
+    photo = "#comparison .pair[data-id=M0001] img"
+    expect(rows).to_have_count(32)
+    expect(page.locator("#loading")).to_be_hidden()
+    expect(page.locator("#meta")).to_have_text(f"{COUNT} Münzen")
+    expect(page.locator("#hits")).to_contain_text("Suche")
+    for selector in ("#export", "#locations", "#pickall", "#typ", "[data-pick=M0001]"):
+        expect(page.locator(selector)).to_be_disabled()
+    assert not page.evaluate("performance.getEntriesByName('katalog-bereit').length")
+    expect(page.locator(photo)).to_have_count(0)
+    picture.press("Enter")
+    expect(page.locator("#detail")).to_be_visible()
+    expect(page.locator("#counter")).to_be_hidden()
+    page.evaluate("() => finishImages()")
+    image(page, photo)
+    assert page.locator(photo).evaluate("""img => {
+        window.firstImage = img;
+        return img.src.startsWith('data:image/jpeg;base64,') &&
+            img.naturalWidth === 96 && img.style.transform === 'rotate(90deg)';
+    }""")
+    finish()
+    expect(page.locator("#counter")).to_have_text(f"1 von {COUNT}")
+    page.keyboard.press("Escape")
+    expect(picture).to_be_focused()
+    expect(page.locator("#export")).to_be_enabled()
+    assert page.locator(photo).evaluate("img => window.firstImage === img")
+    for endpoint in ("/sitzung", "/start", "/startbilder"):
+        assert paths.count(API + endpoint) == 1, (endpoint, paths.count(API + endpoint))
+
+    paths.clear()
+    page.goto("/index.html")
+    expect(rows).to_have_count(32)
+    page.evaluate("() => finishImages()")
+    image(page, photo)
+    assert page.locator(photo).evaluate("img => new URL(img.src).pathname.startsWith('/api/v1/vorschau/')")
+    search = page.locator("#q")
+    search.fill("M0033")
+    expect(page.locator("#comparison")).to_be_hidden()
+    expect(page.locator("#hits")).to_contain_text("Suche")
+    finish()
+    expect(search).to_be_focused()
+    expect(search).to_have_value("M0033")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("M0033")
+    assert urlsplit(page.url).query == "q=M0033"
+
+    for path in ("/muenzen", "/muenzen?q=M0033"):
+        paths.clear()
+        page.goto(path)
+        finish()
+        expect(rows).to_have_count(1 if "?" in path else 32)
+        assert (API + "/start" in paths) == ("?" not in path), paths
+        assert API + "/startbilder" not in paths, paths
+
+
+def links_before_main(context):
+    # Die erste Seite muss auch vor Ausführung des Hauptmoduls bedienbar sein.
+    page = context.new_page()
+    page.set_default_timeout(10000)
+    page.route("**/archiv.js", lambda route: route.abort(), times=1)
+    page.goto("/")
+    expect(page.locator("#comparison article")).to_have_count(32)
+    link = page.locator("#comparison .entry a[data-id=M0001]")
+    expect(link).to_be_visible()
+    expect(page.locator("#pickall")).to_be_disabled()
+    search = page.locator("#q")
+    search.fill("M0033")
+    expect(page.locator("#comparison")).to_be_hidden()
+    search.clear()
+    link.press("Enter")
+    page.wait_for_url("**/muenzen/M0001")
+    expect(page.locator("#detail")).to_be_visible()
+    page.close()
+
+
+def details_focus_survives_startup(context):
+    page = context.new_page()
+    page.set_default_timeout(10000)
+    delayed = []
+    page.route("**/archiv.js", delayed.append, times=1)
+    page.goto("/", wait_until="commit")
+    details = page.locator("#comparison .money a[data-id=M0001]")
+    expect(details).to_be_visible()
+    details.focus()
+    expect(details).to_be_focused()
+    delayed.pop().continue_()
+    expect(page.locator("#export")).to_be_enabled()
+    page.wait_for_function("() => performance.getEntriesByName('katalog-bereit').length === 1")
+    expect(details).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator("#detail")).to_be_visible()
+    page.close()
+
+
+def run(browser, width, height):
+    with archive() as origin, browser.new_context(
+        base_url=origin, viewport={"width": width, "height": height}, is_mobile=width == 390,
+    ) as context:
+        series, checklist, coin = seed(context.request)
+        page = context.new_page()
+        page.set_default_timeout(10000)
+        errors, paths = [], []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda request: paths.append(urlsplit(request.url).path))
+        catalog(page, paths)
+        sheet_and_editor(page, paths, series)
+        place_and_photo(page, paths, coin)
+        edit_during_refresh(page, checklist, coin)
+        supplement(page, series, paths)
+        invalid_responses(page, paths)
+        first_page(page, paths)
+        links_before_main(context)
+        details_focus_survives_startup(context)
+        assert not errors, errors
+
+
+if __name__ == "__main__":
+    with sync_playwright() as playwright:
+        for engine in (playwright.chromium, playwright.webkit):
+            with engine.launch() as browser:
+                for width, height in ((390, 844), (1440, 960)):
+                    print(f"{engine.name} · {width} × {height}", flush=True)
+                    run(browser, width, height)

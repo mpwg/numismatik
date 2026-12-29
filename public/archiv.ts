@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import {
+  api, isCoin, isIssue, readCatalog, readStart, readStartImages, record, RequestError, session,
+  pageSize, type StartPage, type StartImages,
+} from './api.js';
 import { katalog, type Auswahl } from './katalog.js';
 import { checklisten } from './listen.js';
 import { node, button, span, type Attributes, type Content } from './dom.js';
-import { amount, asOf, assess, bankUrl, fxUrl, perPiece, seriesFor, seriesLine } from './werte.js';
+import { amount, asOf, bankUrl, fxUrl, perPiece, seriesFor, seriesLine } from './werte.js';
 
 import {
+  bewertung,
+  conflict,
   csv,
   frage,
+  korrektur,
   imageSides,
-  katalogpreis,
   ortFilter,
   priorities,
   pruefen,
@@ -53,6 +59,7 @@ interface SheetGroup {
 }
 
 type PrintQueue = Map<Photo, ((img: HTMLImageElement) => void)[]>;
+type FirstImages = Promise<StartImages | null>;
 type Controls = Record<'q' | 'seriesSearch' | 'priced' | 'includePlace', HTMLInputElement> &
   Record<
     'box' | 'area' | 'blatt' | 'typ' | 'rating' | 'status' | 'sort' | 'rarity' | 'page' | 'sheetId',
@@ -91,7 +98,7 @@ const book = new Map<string, Coin>(),
 const sheetGroups: SheetGroup[] = [];
 let collection: Collection;
 let search: ReturnType<typeof suchindex>;
-const pageSize = 32;
+let firstPage: StartPage | undefined;
 const byName = new Intl.Collator('de', { numeric: true }).compare;
 const money = new Intl.NumberFormat('de-AT', { style: 'currency', currency: 'EUR' });
 let canEdit = false;
@@ -126,8 +133,8 @@ const title = (c: Coin) => titel(c, types.get(c.typ));
 const label = (c: Coin) => title(c) + ' · ' + year(c);
 const rating = (c: Coin) =>
   span('tag ' + (c.einschaetzung === priorities[3] ? '' : 'alert'), c.einschaetzung);
-const valuation = (c: Coin) => assess(c, types.get(c.typ)?.katalog);
-const check = (c: Coin) => pruefen(c, valuation(c)?.priority ?? 0);
+const valuation = (c: Coin) => bewertung(c, types.get(c.typ)).info;
+const check = (c: Coin) => pruefen(c, search.priority(c));
 const notable = (c: Coin) => priorities.slice(0, 2).includes(c.einschaetzung);
 const file = (c: Coin, s: Side) => (s === 'vorn' ? c.fotoVorn : c.fotoHinten);
 const getAll = () => [...book.values()];
@@ -145,7 +152,7 @@ function source(value: string, caption = value) {
   return value;
 }
 
-const guidePrice = (c: Coin) => katalogpreis(c, types.get(c.typ));
+const guidePrice = (c: Coin) => search.guidePrice(c);
 
 function valueText(c: Coin) {
   if (c.wertMin == null || c.wertMax == null) {
@@ -177,41 +184,75 @@ function photoFor(c: Coin, side: Side) {
   return p;
 }
 
-function image(p: Photo, alt: string, large: boolean) {
+function image(p: Photo, alt: string, eager: boolean) {
   const img = node('img', {
     alt,
-    loading: large ? 'eager' : 'lazy',
+    loading: eager ? 'eager' : 'lazy',
     decoding: 'async',
-    src: large ? p.url : p.vorschau,
+    src: p.vorschau,
   });
   img.addEventListener('error', () => {
-    if (img.src !== p.url) img.src = p.url;
-    else {
-      const host = img.closest('.sheet,.map');
-      if (host) host.replaceChildren(span('missing', 'Foto fehlt'));
-      else img.replaceWith(span('missing', 'Foto fehlt'));
-    }
+    const host = img.closest('.sheet,.map');
+    if (host) host.replaceChildren(span('missing', 'Foto fehlt'));
+    else img.replaceWith(span('missing', 'Foto fehlt'));
   });
   return img;
 }
 
-function crop(c: Coin, side: Side, large = false) {
+// Die sichtbare Fläche ist der Münzkreis. Das stark vergrößerte, versetzte
+// Blatt dahinter wäre für natives Lazy Loading häufig schon im Sichtbereich.
+function crop(c: Coin, side: Side, large = false, firstImages?: FirstImages) {
   const p = photoFor(c, side);
   const coords = c[side];
   if (!p || !coords) return span('crop', span('missing', 'Kein Foto'));
   const [x, y, d, a = 0] = coords,
     size = d * (large ? 1.07 : 0.93);
-  const img = image(p, c.id + ' · ' + side, large);
-  Object.assign(img.style, {
-    // Ohne Höhe vor dem Laden hält WebKit das verschobene Bild für unsichtbar.
-    aspectRatio: p.breite + ' / ' + p.hoehe,
-    width: (100 * p.breite) / size + '%',
-    left: 50 - (100 * x) / size + '%',
-    top: 50 - (100 * y) / size + '%',
-    transformOrigin: (100 * x) / p.breite + '% ' + (100 * y) / p.hoehe + '%',
-    transform: 'rotate(' + a + 'deg)',
-  });
-  return span('crop', img);
+  const host = span('crop');
+  const loadSheet = () => {
+    const img = image(p, c.id + ' · ' + side, true);
+    Object.assign(img.style, {
+      aspectRatio: p.breite + ' / ' + p.hoehe,
+      width: (100 * p.breite) / size + '%',
+      left: 50 - (100 * x) / size + '%',
+      top: 50 - (100 * y) / size + '%',
+      transformOrigin: (100 * x) / p.breite + '% ' + (100 * y) / p.hoehe + '%',
+      transform: 'rotate(' + a + 'deg)',
+    });
+    host.replaceChildren(img);
+  };
+  const load = (jpeg?: string) => {
+    const key = side === 'vorn' ? c.miniVorn : c.miniHinten;
+    if (large || (!jpeg && key !== true)) return loadSheet();
+    const img = node('img', { alt: c.id + ' · ' + side, decoding: 'async' });
+    Object.assign(img.style, {
+      inset: '0',
+      width: '100%',
+      height: '100%',
+      transformOrigin: 'center',
+      transform: 'rotate(' + a + 'deg)',
+    });
+    img.addEventListener('error', jpeg ? () => load() : loadSheet, { once: true });
+    img.src = jpeg ? 'data:image/jpeg;base64,' + jpeg : '/api/v1/miniaturen/' + encodeURIComponent(c.id) + '-' + side;
+    host.replaceChildren(img);
+  };
+  if (firstImages) {
+    const version = c.version;
+    void firstImages.then(data => {
+      if (!host.isConnected) return;
+      const current = data?.versionen[c.id] === version && c.version === version;
+      load(current ? data.bilder[c.id + '-' + side] : undefined);
+    });
+  } else if (large || typeof IntersectionObserver === 'undefined') load();
+  else {
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        observer.disconnect();
+        load();
+      }
+    }, { rootMargin: '160px 0px' });
+    observer.observe(host);
+  }
+  return host;
 }
 
 function coinLink(c: Coin, cls: string, attrs: Attributes, ...parts: Content[]) {
@@ -255,6 +296,10 @@ const finder = katalog({
   pin,
   schreiben: () => canEdit,
   add: addToList,
+  mitBestand(aktion) {
+    if (single && current) void withCatalog(current, aktion);
+    else aktion();
+  },
   open: (c, gruppe) => {
     // Ein bereits geöffnetes Münzdetail liegt unter der Standortübersicht.
     if ($('detail').open) topDialog()?.close();
@@ -268,7 +313,7 @@ const lists = checklisten($('lists'), {
     pageTitle = name + ' · Münzarchiv';
     if (!$('detail').open) document.title = pageTitle;
   },
-  aktualisieren: () => loadCollection(true),
+  aktualisieren: (aktuell) => loadCollection(true, aktuell),
   zeile(id) {
     const coin = book.get(id);
     if (!coin) return span('note', id + ' · Bestand bitte neu laden');
@@ -313,6 +358,7 @@ function picker(c: Coin) {
     node('input', {
       type: 'checkbox',
       checked: c.ausgewaehlt,
+      disabled: !!firstPage,
       'data-pick': c.id,
       'aria-label': c.id + ' zur Begutachtung',
     }),
@@ -320,12 +366,12 @@ function picker(c: Coin) {
   );
 }
 
-function pictureButton(c: Coin, cls = 'pair') {
+function pictureButton(c: Coin, cls = 'pair', firstImages?: FirstImages) {
   return coinLink(
     c,
     cls,
     { 'aria-label': 'Fotos und Details für ' + c.id },
-    imageSides.map((s) => crop(c, s)),
+    imageSides.map((s) => crop(c, s, false, firstImages)),
   );
 }
 
@@ -334,12 +380,12 @@ function valueHint(c: Coin) {
   return hint ? span('hint', hint) : null;
 }
 
-function row(c: Coin) {
+function row(c: Coin, firstImages?: FirstImages) {
   return node(
     'article',
     { class: 'line' },
     picker(c),
-    pictureButton(c),
+    pictureButton(c, 'pair', firstImages),
     node(
       'div',
       { class: 'entry' },
@@ -408,7 +454,7 @@ function updateHeader() {
           ? albums.values().next().value
           : null;
   const pockets = new Set(
-    all.filter((c) => c.fach != null).map((c) => JSON.stringify([c.bereich, c.reihe, c.fach])),
+    all.filter((c) => c.fach != null).map((c) => JSON.stringify([c.album, c.bereich, c.reihe, c.fach])),
   ).size;
   const pages = new Set(all.map((c) => c.bereich).filter(Boolean)).size;
   const cover = album?.einband && photos.get(album.einband);
@@ -444,7 +490,7 @@ function updateHeader() {
 function highlight(target: View) {
   if (target !== highlighted?.view) {
     highlighted = { view: target, label: mountNavigation(role, paths[target]) };
-    reviewCount(selected().length);
+    if (!firstPage) reviewCount(selected().length);
   }
   return highlighted.label;
 }
@@ -482,32 +528,31 @@ function fillPages() {
   $('pageNext').disabled = page + 1 >= n;
 }
 
-function renderPage() {
+function comparisonRows(slice: Coin[], images?: FirstImages) {
+  const titles = [
+    'Wahl',
+    'Beide Seiten',
+    'Münze und Fundort',
+    view === 'check' ? 'Offene Prüfung' : 'Fotoeindruck und Besonderheiten',
+    'Sammlerwert',
+  ];
+  $('comparison').replaceChildren(
+    node('div', { class: 'line labels' }, titles.map((t) => span('', t))),
+    ...slice.map((c, i) => row(c, i < 4 ? images : undefined)),
+  );
+}
+
+function renderPage(previous?: readonly Coin[]) {
   fillPages();
   const slice = results.slice(page * pageSize, (page + 1) * pageSize);
   if (view === 'expert') {
     renderList(slice);
   } else {
-    $('comparison').replaceChildren();
     $('grid').replaceChildren();
+    if (view === 'all' || !slice.length) $('comparison').replaceChildren();
+    else if (previous?.length !== slice.length || !slice.every((c, i) => c === previous[i]))
+      comparisonRows(slice);
     if (view === 'all') $('grid').append(...slice.map(card));
-    else if (slice.length) {
-      const titles = [
-        'Wahl',
-        'Beide Seiten',
-        'Münze und Fundort',
-        view === 'check' ? 'Offene Prüfung' : 'Fotoeindruck und Besonderheiten',
-        'Sammlerwert',
-      ];
-      $('comparison').append(
-        node(
-          'div',
-          { class: 'line labels' },
-          titles.map((t) => span('', t)),
-        ),
-        ...slice.map(row),
-      );
-    }
     $('empty').hidden = !!results.length || !!possible.length;
     $('locations').disabled = $('addMatches').disabled = !results.length && !possible.length;
     $('export').disabled = !results.length;
@@ -515,13 +560,15 @@ function renderPage() {
       'hits',
       (results.length ? count(results.length) : 'Kein bestätigtes Stück') +
         (possible.length ? ' · ' + possible.length + ' zu prüfen' : '') +
-        (results.length ? ' · ' + results.filter((c) => valueText(c)).length + ' mit Sammlerwert' : ''),
+        (results.length
+          ? ' · ' + results.filter((c) => c.wertMin != null || guidePrice(c) != null).length + ' mit Sammlerwert'
+          : ''),
     );
   }
   refreshPicks();
 }
 
-function filter(reset = true) {
+function filter(reset = true, previous?: readonly Coin[]) {
   if (reset) page = 0;
   if (view === 'expert') results = selected().sort(seat);
   else if (!$('catalog').hidden) {
@@ -553,7 +600,7 @@ function filter(reset = true) {
       $('breakdown').append(review);
     }
   } else return;
-  renderPage();
+  renderPage(previous);
 }
 
 function parameters(): Record<string, string> {
@@ -697,6 +744,7 @@ function missing(message: string) {
 }
 
 async function route(target: NonNullable<ReturnType<typeof destination>>) {
+  if (firstPage) return;
   if (view === 'lists') lists.schliessen();
   view = target.view;
   const { params } = target;
@@ -719,7 +767,9 @@ async function route(target: NonNullable<ReturnType<typeof destination>>) {
   $('intro').hidden = view !== 'compare';
   $('checktext').hidden = view !== 'check';
   for (const id of ['comparison', 'grid', 'list', 'album']) $(id).replaceChildren();
+  if (view === 'values') renderValues();
   if (view === 'pages') {
+    if (!sheetGroups.length) groupPhotos();
     const serie = params.get('serie');
     renderSheet(serie ? sheetGroups.findIndex((g) => g.id === serie) : 0, false);
   } else if (view === 'series') {
@@ -757,6 +807,11 @@ function openDetail(id: string, side?: Side, items?: Coin[]) {
   show(id, side, items);
 }
 
+function sourceView() {
+  const source = history.state?.from;
+  return source ? destination(new URL(source, location.origin)) : null;
+}
+
 async function restore() {
   const target = destination(new URL(location.href));
   if (!target) return missing('Seite nicht gefunden');
@@ -765,22 +820,20 @@ async function restore() {
     // Nach abgelehntem Verwerfen muss das noch offene Formular erhalten bleiben.
     if (editing && current?.id === id && $('detail').open) return;
     const url = location.href;
-    const response = await fetch('/api/v1' + coinPath(id), { cache: 'no-store' });
+    let response;
+    try {
+      response = await readCoin(id);
+    } catch (error) {
+      if (url !== location.href) return;
+      if (missingCoin(error)) return missing('Münze nicht gefunden');
+      throw error;
+    }
     if (url !== location.href) return;
-    if (response.status === 404 || response.status === 400) return missing('Münze nicht gefunden');
-    if (!response.ok) throw requestError(response);
-    const { muenze, ausgabe }: { muenze: Coin; ausgabe: CoinType } = await response.json();
-    if (url !== location.href) return;
+    const { muenze, ausgabe } = response;
     const c = book.get(id);
     if (muenze.id !== id || !c) return missing('Münze nicht gefunden');
-    if (muenze.version >= c.version) {
-      types.set(muenze.typ, ausgabe);
-      collection.ausgaben[muenze.typ] = ausgabe;
-      Object.assign(c, muenze);
-      search.remember(c);
-    }
-    const source = history.state?.from;
-    const previous = source && destination(new URL(source, location.origin));
+    applyCoin(c, muenze, ausgabe);
+    const previous = sourceView();
     if (previous && $('hero').hidden) await route(previous);
     if (url !== location.href) return;
     if (location.search || location.hash) history.replaceState(history.state, '', coinPath(id));
@@ -788,6 +841,10 @@ async function restore() {
     return;
   }
   if ($('detail').open) {
+    if ($('body').querySelector('#editor[inert]')) {
+      history.forward();
+      return;
+    }
     if (editing && !confirm('Bearbeitung abbrechen und ungespeicherte Eingaben verwerfen?')) {
       history.forward();
       return;
@@ -837,42 +894,39 @@ function report(error: unknown) {
   } else $('error').scrollIntoView();
 }
 
-function changedFields<T extends object>(current: T, patch: Partial<T>): Partial<T> {
-  const changed: Partial<T> = {};
-  for (const key in patch) {
-    if (Object.hasOwn(patch, key) && patch[key] !== current[key]) changed[key] = patch[key];
+function applyCoin(c: Coin, update: Coin, issue?: CoinType) {
+  if (update.id !== c.id) throw new Error('Die Antwort gehört zu einem anderen Stück.');
+  if (update.version < c.version) return;
+  if (issue) {
+    types.set(update.typ, issue);
+    collection.ausgaben[update.typ] = issue;
   }
-  return changed;
+  if (update.version > c.version) detailChanged = true;
+  Object.assign(c, update);
+  search.remember(c);
 }
 
-// Serialize changes per object to use the newest version for follow-up edits.
+// Fragen und Auswahl nacheinander speichern. Das Formular bleibt an seine gelesene Version gebunden.
 const saves = new Map<string, Promise<void>>(),
   drafts = new Map<string, string>(),
   timers = new Map<string, number>();
-function save(id: string, fields: Partial<Editable>) {
+function save(id: string, fields: Partial<Editable>, version?: number) {
   const previous = saves.get(id) || Promise.resolve();
   const task = previous
     .catch(() => {})
     .then(async () => {
       const c = book.get(id);
       if (!c) throw new Error('Das Stück fehlt im Katalog.');
-      const changed = changedFields<Editable>(c, fields);
-      if (!Object.keys(changed).length) return;
-      const response = await fetch('/api/v1/muenzen/' + encodeURIComponent(id), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', 'X-Numismatik': '1' },
-        body: JSON.stringify({ ...changed, version: c.version }),
-      });
-      const data: { muenze?: Coin; error?: string } = await response.json();
-      if (!response.ok || !data.muenze)
-        throw new Error(
-          response.status === 409
-            ? 'Das Stück wurde zwischenzeitlich geändert. Sichere deinen Text und lade die Seite neu.'
-            : data.error || 'Speichern fehlgeschlagen.',
-        );
-      Object.assign(c, data.muenze);
-      search.remember(c);
-      if ($('detail').open) detailChanged = true;
+      const patch = korrektur(c, fields, version);
+      if (!patch) return;
+      try {
+        const { muenze } = await api(coinPath(id), (v): v is { muenze: Coin } =>
+          record(v) && isCoin(v.muenze) && v.muenze.id === id, 'PATCH', patch);
+        applyCoin(c, muenze);
+      } catch (error) {
+        if (error instanceof RequestError && error.status === 409) throw new RequestError(conflict, 409);
+        throw error;
+      }
     });
   saves.set(id, task);
   return task.finally(() => {
@@ -894,14 +948,26 @@ async function changeSelection(coins: Coin[], chosen: boolean) {
     .forEach((el) => {
       el.disabled = true;
     });
+  let confirmed = 0;
   try {
-    for (let i = 0; i < coins.length; i++) {
-      if (coins.length > 5) tell(i + 1 + ' von ' + coins.length + ' werden gespeichert …');
-      await save(coins[i].id, { ausgewaehlt: chosen });
+    for (const coin of coins) {
+      if (coins.length > 5) tell(confirmed + ' von ' + coins.length + ' bestätigt …');
+      await save(coin.id, { ausgewaehlt: chosen });
+      confirmed++;
     }
     tell(chosen ? 'Zur Begutachtung vorgemerkt' : 'Auswahl aktualisiert');
   } catch (e) {
-    report(e);
+    if (coins.length === 1) report(e);
+    else {
+      tell('');
+      const reason = e instanceof Error ? e.message : 'Speichern fehlgeschlagen.';
+      report(
+        new Error(
+          confirmed + ' von ' + coins.length + ' bestätigt. Abbruch bei ' + coins[confirmed].id +
+            '. Bitte lade die Auswahl zur Kontrolle neu. ' + reason,
+        ),
+      );
+    }
   } finally {
     writing = false;
     refreshPicks();
@@ -1100,10 +1166,10 @@ function details(c: Coin) {
         'div',
         { class: 'actions' },
         picker(c),
-        button('link', { id: 'addCoin' }, 'Zur Liste hinzufügen'),
+        button('link', { id: 'addCoin', disabled: !!firstPage }, 'Zur Liste hinzufügen'),
         button('solid', { id: 'edit' }, 'Bearbeiten'),
       ),
-    finder.details(c),
+    single ? button('link', { id: 'compareCoin' }, 'Im gesamten Bestand vergleichen') : finder.details(c),
     valuePanel(c),
     c.beobachtung && node('p', { class: 'observation' }, c.beobachtung),
     c.pruefen && node('div', { class: 'check' }, node('strong', {}, 'Nachprüfen'), node('br', {}), c.pruefen),
@@ -1113,7 +1179,13 @@ function details(c: Coin) {
       node('p', { class: 'note' }, node('strong', {}, 'Frage zur Begutachtung'), node('br', {}), c.frage),
     c.fach != null && button('link', { id: 'pocket' }, 'Ganzes Fach zeigen'),
     node('h3', {}, 'Aufnahmen'),
-    c.aufnahmen.map((a) =>
+    captureLinks(c),
+  );
+}
+
+function captureLinks(c: Coin) {
+  const links = node('div', {});
+  const render = () => links.replaceChildren(...c.aufnahmen.map((a) =>
       node(
         'p',
         { class: 'note' },
@@ -1128,8 +1200,60 @@ function details(c: Coin) {
           return p ? [' · ', photoLink(p, s)] : [];
         }),
       ),
-    ),
+  ));
+  if (c.aufnahmen.length) render();
+  else {
+    links.textContent = 'Aufnahmen werden geladen …';
+    readCoin(c.id).then(({ muenze }) => {
+      if (muenze.version !== c.version) throw new Error(conflict);
+      c.aufnahmen = muenze.aufnahmen;
+      render();
+    }).catch((e) => {
+      links.textContent = e instanceof Error ? e.message : 'Aufnahmen konnten nicht geladen werden.';
+    });
+  }
+  return links;
+}
+
+function missingCoin(error: unknown) {
+  return error instanceof RequestError && (error.status === 400 || error.status === 404);
+}
+
+function readCoin(id: string) {
+  return api(coinPath(id), (v): v is { muenze: Coin; ausgabe: CoinType } =>
+    record(v) && isCoin(v.muenze) && v.muenze.id === id && isIssue(v.ausgabe),
   );
+}
+
+// Bei mehreren Klicks während des Ladens nur die letzte Aktion ausführen.
+let catalogLoad: Promise<void> | undefined;
+let catalogAction = 0;
+async function withCatalog(c: Coin, action: (coin: Coin) => void) {
+  const intent = ++catalogAction;
+  try {
+    if (single) {
+      catalogLoad ??= loadCollection().finally(() => { catalogLoad = undefined; });
+      await catalogLoad;
+      if (intent !== catalogAction || single || !$('detail').open || current !== c || editing) return;
+      const refreshed = book.get(c.id);
+      if (!refreshed) throw new Error('Münze nicht gefunden.');
+      show(c.id);
+      if (refreshed.version !== c.version) throw new Error(conflict);
+      c = refreshed;
+    }
+    action(c);
+  } catch (error) {
+    if (intent === catalogAction) report(error);
+  }
+}
+
+function detailPager(c: Coin, items?: Coin[]) {
+  detailItems = items ?? (history.state?.from && results.includes(c) ? results : [c]);
+  const i = detailItems.indexOf(c);
+  $('counter').parentElement!.hidden = detailItems.length < 2;
+  text('counter', i + 1 + ' von ' + detailItems.length);
+  $('prev').disabled = i <= 0;
+  $('next').disabled = i < 0 || i === detailItems.length - 1;
 }
 
 function show(id: string, side: Side = 'vorn', items?: Coin[]) {
@@ -1142,14 +1266,9 @@ function show(id: string, side: Side = 'vorn', items?: Coin[]) {
   $('back').href = returnTo || '/muenzen';
   text('back', returnTo ? 'Zurück' : 'Zum Bestand');
   editing = false;
-  detailItems = items ?? (history.state?.from && results.includes(c) ? results : [c]);
-  const i = detailItems.indexOf(c);
+  detailPager(c, items);
   $('detailError').hidden = true;
   text('did', c.id);
-  $('counter').parentElement!.hidden = detailItems.length < 2;
-  text('counter', i + 1 + ' von ' + detailItems.length);
-  $('prev').disabled = i <= 0;
-  $('next').disabled = i < 0 || i === detailItems.length - 1;
   const figures = imageSides.map((s) => {
     const photo = photoFor(c, s);
     const caption = 'Aufnahme ' + s;
@@ -1171,15 +1290,18 @@ function show(id: string, side: Side = 'vorn', items?: Coin[]) {
   showMap(c, photoFor(c, side) ? side : 'vorn');
   if (canEdit) {
     $('addCoin').onclick = () => addToList({ sicher: [c], moeglich: [] });
-    $('edit').onclick = () => edit(c);
+    $('edit').onclick = () => void withCatalog(c, edit);
   }
+  if (single) $('compareCoin').onclick = () => void withCatalog(c, () => {
+    $('body').querySelector('.verwandt')?.scrollIntoView({block: 'nearest'});
+  });
   if (c.fach != null)
-    $('pocket').onclick = () => {
+    $('pocket').onclick = () => void withCatalog(c, (c) => {
       const fach = getAll().filter(
         (x) => x.album === c.album && x.blatt === c.blatt && x.reihe === c.reihe && x.fach === c.fach,
       );
       finder.orte('Ganzes Fach', { sicher: fach, moeglich: [] });
-    };
+    });
   if (!$('detail').open) {
     document.body.append($('detail'));
     $('detail').showModal();
@@ -1188,6 +1310,7 @@ function show(id: string, side: Side = 'vorn', items?: Coin[]) {
 }
 
 function edit(c: Coin) {
+  const original = { ...c };
   editing = true;
   $('prev').disabled = $('next').disabled = true;
   const form = node('form', { id: 'editor' }, node('h2', { id: 'name' }, 'Eintrag bearbeiten'));
@@ -1219,7 +1342,7 @@ function edit(c: Coin) {
           ? node('textarea', { name: key, rows: 3, maxlength: 2000 })
           : node('input', { type: kind, name: key, maxlength: 2000, ...extra });
     inputs.set(key, input);
-    input.value = String(c[key] ?? '');
+    input.value = String(original[key] ?? '');
     form.append(
       node('label', { class: kind === 'textarea' || key === 'wertQuelle' ? 'wide' : '' }, title, input),
     );
@@ -1271,6 +1394,7 @@ function edit(c: Coin) {
   cancel.onclick = () => show(c.id, 'vorn', detailItems);
   form.onsubmit = async (e) => {
     e.preventDefault();
+    if (form.inert) return;
     if (Boolean(y.value) === (status.value === 'offen')) {
       err.textContent =
         'Ein offener Jahrgang bleibt leer. Für abgelesene oder vermutete Jahrgänge ist die Zahl erforderlich.';
@@ -1286,7 +1410,7 @@ function edit(c: Coin) {
     }
     const patch: Partial<Editable> = {};
     function update<K extends Field>(key: K, value: Editable[K]) {
-      if (value !== c[key]) patch[key] = value;
+      if (value !== original[key]) patch[key] = value;
     }
     for (const [key, input] of inputs) {
       const value = input.value.trim();
@@ -1301,17 +1425,20 @@ function edit(c: Coin) {
         if (priority) update(key, priority);
       } else update(key, value);
     }
-    submit.disabled = true;
+    if (patch.typ) patch.typSicher = certainty.value === 'true';
+    form.inert = true;
+    submit.textContent = 'Wird gespeichert …';
     try {
-      await save(c.id, patch);
+      await save(c.id, patch, original.version);
       if (Object.hasOwn(patch, 'frage')) drafts.delete(c.id);
-      if ($('detail').open && current === c) show(c.id, 'vorn', detailItems);
+      if ($('detail').open && current === c && form.isConnected) show(c.id, 'vorn', detailItems);
       updateHeader();
       tell('Änderungen gespeichert');
     } catch (error) {
       report(error);
     } finally {
-      submit.disabled = false;
+      form.inert = false;
+      submit.textContent = 'Änderungen speichern';
     }
   };
   $('body').querySelector('.details')?.replaceChildren(form);
@@ -1326,6 +1453,7 @@ function step(direction: number) {
 }
 
 function closeDialog() {
+  if ($('body').querySelector('#editor[inert]')) return;
   if (editing && !confirm('Bearbeitung abbrechen und ungespeicherte Eingaben verwerfen?')) return;
   editing = false;
   if (returnTo) history.back();
@@ -1507,6 +1635,17 @@ async function printList() {
 async function download(expert: boolean) {
   await finishWrites();
   const items = expert ? selected().sort(seat) : results;
+  // Das reguläre CSV enthält die gesamte Aufnahmehistorie. Niemals einen
+  // älteren sichtbaren Stand mit einer neueren Historie mischen.
+  if (!expert && items.some((c) => !c.aufnahmen.length)) {
+    const full = await readCollection('/bestand');
+    const all = new Map(full.muenzen.map((c) => [c.id, c]));
+    for (const c of items) {
+      const row = all.get(c.id);
+      if (!row || row.version !== c.version) throw new Error(conflict);
+      c.aufnahmen = row.aufnahmen;
+    }
+  }
   const data = csv(collection, items, expert, $('includePlace').checked);
   const url = URL.createObjectURL(new Blob([data], { type: 'text/csv;charset=utf-8' }));
   const link = node('a', {
@@ -1565,6 +1704,7 @@ function events() {
   });
   for (const id of [...fieldIds, 'priced']) {
     $(id).oninput = () => {
+      if (firstPage) return pendingSearch();
       if (id === 'box') {
         fillSheets();
         updateHeader();
@@ -1637,7 +1777,8 @@ function events() {
     if (e.key === 'ArrowLeft') step(-1);
   };
   $('back').onclick = (event) => {
-    if (!history.state?.from || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
+    if ((!editing && !history.state?.from) || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey)
+      return;
     event.preventDefault();
     closeDialog();
   };
@@ -1649,12 +1790,100 @@ function events() {
   });
 }
 
+function pendingSearch() {
+  const query = !!$('q').value.trim();
+  $('comparison').hidden = query;
+  text('hits', query ? 'Die Suche startet, sobald der Katalog geladen ist …' : 'Suche wird vorbereitet …');
+}
+
+// Die erste Seite ist eine geordnete Auswahl, kein vollständiger Suchbestand.
+// Nur einzelne Stücke öffnen, bis alle Treffer für Filter und Sammelaktionen feststehen.
+function showStart(data: StartPage) {
+  pageTitle = document.title = highlight('coins') + ' · Münzarchiv';
+  text('albumName', 'Bestandsübersicht');
+  text('heading', 'Münzbestand');
+  text('meta', count(data.gesamt));
+  $('hero').hidden = $('catalog').hidden = false;
+  $('intro').hidden = $('checktext').hidden = true;
+  const controls = $('catalog').querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>(
+    'button, select, input:not(#q)',
+  );
+  controls.forEach(control => { control.disabled = true; });
+  pendingSearch();
+  if (data.muenzen.length) {
+    const images = readStartImages().catch(() => null);
+    const rows = $('comparison').querySelectorAll('article');
+    // Die Links bleiben im Dokument, auch wenn gerade jemand Tab oder die Maustaste drückt.
+    if (rows.length === data.muenzen.length) {
+      data.muenzen.forEach((c, i) => {
+        const item = rows[i];
+        item.querySelector('.picker')!.replaceWith(picker(c));
+        item.querySelector('.pair')!.replaceChildren(...imageSides.map(s => crop(c, s, false, i < 4 ? images : undefined)));
+        item.querySelector('.entry')!.append(coinSeries(c));
+        const tag = rating(c);
+        item.querySelector('.tag')!.replaceWith(tag);
+        const hint = valueHint(c);
+        if (hint) tag.after(hint);
+        item.querySelector('.money')!.prepend(priceInfo(c));
+      });
+    } else comparisonRows(data.muenzen, images);
+  }
+  $('loading').hidden = true;
+  if (!performance.getEntriesByName('start-bereit').length) performance.mark('start-bereit');
+
+  async function complete() {
+    const full = await readCollection('/katalog');
+    firstPage = undefined;
+    single = false;
+    applyCollection(full, false);
+    controls.forEach(control => { control.disabled = false; });
+    $('comparison').hidden = false;
+    $('welcome').hidden = !!book.size;
+    filter(false, data.muenzen);
+    updateHeader();
+    if ($('q').value && !$('detail').open) updateUrl(true);
+    if ($('detail').open && current) {
+      if (book.get(current.id) !== current) {
+        show(current.id);
+        report(new Error(conflict));
+      } else {
+        // Dialog und Fokus erhalten, nur die bisher fehlenden Vergleiche ergänzen.
+        detailPager(current);
+        if (canEdit) $('addCoin').removeAttribute('disabled');
+        const compare = $('compareCoin');
+        const focused = document.activeElement === compare;
+        const details = finder.details(current);
+        compare.replaceWith(details);
+        if (focused) details.querySelector('summary')?.focus({ preventScroll: true });
+      }
+    }
+    performance.mark('katalog-bereit');
+  }
+  return complete();
+}
+
 async function initialize() {
   $('reload').onclick = () => location.reload();
   for (const value of priorities) $('rating').add(new Option(value, value));
-  const response = await fetch('/api/v1/sitzung', { cache: 'no-store' });
-  if (!response.ok) throw requestError(response);
-  const { rolle }: { rolle: Role } = await response.json();
+  const target = destination(new URL(location.href));
+  const source = target?.view === 'coins' && target.id ? sourceView() : null;
+  const direct = target?.view === 'coins' && !source ? target.id : '';
+  const start = target?.view === 'coins' && !target.id && !location.search;
+  // Auch nach einem Neuladen im Dialog braucht das Blatt alle bisherigen Bildlagen.
+  const sheets = target?.view === 'pages' || source?.view === 'pages';
+  const early = window.archivStart;
+  delete window.archivStart;
+  const [{ rolle }, initial] = early ? await early : await Promise.all([
+    session(),
+    start
+      ? readStart(pageSize).catch(() => readCollection('/katalog'))
+      : readCollection(direct ? coinPath(direct) + '/ansicht' : sheets ? '/bestand' : '/katalog'),
+  ]);
+  const data = initial ?? await readCollection('/katalog');
+  if (start && 'gesamt' in data && typeof data.gesamt === 'number')
+    firstPage = { ...data, gesamt: data.gesamt };
+  if (document.body.dataset.navigation === rolle)
+    highlighted = { view: 'coins', label: 'Münzen' };
   role = rolle;
   canEdit = rolle === 'bearbeiten' || rolle === 'verwalten';
   highlight(destination(new URL(location.href))?.view ?? 'coins');
@@ -1664,26 +1893,49 @@ async function initialize() {
   if (!canEdit) {
     text('privacy', 'PDF und CSV enthalten keine Wertfelder. Prüfe eigene Texte auf private Angaben.');
   }
-  await loadCollection();
-  refreshPicks();
+  single = !!direct || !!firstPage;
+  applyCollection(data, false);
   events();
-  await restore();
+  if (firstPage) {
+    catalogLoad = showStart(firstPage);
+    await catalogLoad;
+    catalogLoad = undefined;
+    return;
+  }
+  refreshPicks();
+  if (direct) {
+    if (location.search || location.hash) history.replaceState(history.state, '', coinPath(direct));
+    if (book.has(direct)) show(direct);
+    else missing('Münze nicht gefunden');
+  } else {
+    await restore();
+    performance.mark('katalog-bereit');
+  }
   $('loading').hidden = true;
 }
 
-function requestError(response: Response) {
-  if (response.status === 401) return new Error('Anmeldung erforderlich. Bitte erneut anmelden.');
-  if (response.status === 403) return new Error('Keine Berechtigung für diese Ansicht.');
-  return new Error('Die Sammlung konnte nicht geladen werden.');
+let single = false;
+let generation = 0;
+
+async function readCollection(path: string): Promise<Collection> {
+  try {
+    return await readCatalog(path);
+  } catch (error) {
+    if (path.endsWith('/ansicht') && missingCoin(error))
+      return { alben: {}, bereiche: {}, ausgaben: {}, fotos: {}, muenzen: [] };
+    throw error;
+  }
 }
 
-let generation = 0;
-async function loadCollection(refresh = false) {
+async function loadCollection(refresh = false, aktuell?: () => boolean) {
   const request = ++generation;
-  const response = await fetch('/api/v1/bestand', { cache: 'no-store' });
-  if (!response.ok) throw requestError(response);
-  const data: Collection = await response.json();
-  if (request !== generation || (refresh && view !== 'lists')) return;
+  const data = await readCollection('/katalog');
+  if (request !== generation || (refresh && (view !== 'lists' || !aktuell?.()))) return;
+  single = false;
+  applyCollection(data, refresh);
+}
+
+function applyCollection(data: Collection, refresh: boolean) {
   const box = $('box').value,
     typ = $('typ').value,
     blatt = $('blatt').value;
@@ -1711,14 +1963,30 @@ async function loadCollection(refresh = false) {
   }
   for (const coin of data.muenzen) {
     const older = book.get(coin.id);
-    book.set(coin.id, older && (saves.has(coin.id) || older.version > coin.version) ? older : coin);
+    if (older?.version === coin.version) {
+      older.miniVorn = coin.miniVorn;
+      older.miniHinten = coin.miniHinten;
+    }
+    book.set(coin.id, older && (saves.has(coin.id) || older.version >= coin.version) ? older : coin);
   }
   collection = { ...data, muenzen: getAll() };
   search = suchindex(collection);
+  if (firstPage) return;
   $('box').length = $('typ').length = 1;
   $('box').add(new Option('Lose', 'lose'));
   for (const key of albums.keys()) $('box').add(new Option(albumText(key), ortFilter(key)));
   for (const [id, t] of types) $('typ').add(new Option(t.name, id));
+  $('box').value = box;
+  $('typ').value = typ;
+  fillSheets();
+  $('blatt').value = blatt;
+  if (refresh) {
+    updateHeader();
+    refreshPicks();
+  }
+}
+
+function renderValues() {
   $('links').replaceChildren(
     ...[...types]
       .sort(([, a], [, b]) => byName(a.name, b.name))
@@ -1739,17 +2007,14 @@ async function loadCollection(refresh = false) {
     source(fxUrl, 'EZB-Kurs vom 23.12.2026'),
     ' (11,2235 SEK je Euro). Eigene Katalogdaten haben Vorrang.',
   );
-  groupPhotos();
-  $('box').value = box;
-  $('typ').value = typ;
-  fillSheets();
-  $('blatt').value = blatt;
-  if (refresh) {
-    updateHeader();
-    refreshPicks();
-  }
 }
 initialize().catch((e) => {
+  if (firstPage) {
+    $('q').oninput = null;
+    $('q').disabled = true;
+    $('comparison').hidden = false;
+    text('hits', 'Suchindex nicht verfügbar. Bitte neu laden.');
+  }
   $('loading').hidden = true;
   report(e);
 });

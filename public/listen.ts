@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { api, identified, identifier, record, RequestError, versioned, type WriteMethod } from './api.js';
 import { button, node } from './dom.js';
 import { address } from './navigation.js';
 
@@ -8,7 +9,7 @@ type Liste = { id: string; name: string; version: number; eintraege: Eintrag[] }
 type Hooks = {
   schreiben: () => boolean;
   angezeigt: (name: string, ids: string[]) => void;
-  aktualisieren: () => Promise<void>;
+  aktualisieren: (aktuell: () => boolean) => Promise<void>;
   zeile: (id: string) => HTMLElement;
   sortieren: (a: string, b: string) => number;
   melden: (message: string) => void;
@@ -42,27 +43,21 @@ function optionen(listen: Liste[]) {
   );
 }
 
-class Konflikt extends Error {}
+function konflikt(error: unknown) {
+  return error instanceof RequestError && (error.status === 409 || error.status === 404);
+}
 
-async function api<T>(pfad = '', method = 'GET', daten?: object): Promise<T> {
-  const antwort = await fetch('/api/v1/checklisten' + pfad, {
-    method,
-    cache: 'no-store',
-    headers: { 'Content-Type': 'application/json', 'X-Numismatik': '1' },
-    body: JSON.stringify(daten),
-  });
-  if (antwort.status === 409 || antwort.status === 404)
-    throw new Konflikt(
-      'Die Liste oder ein Eintrag hat sich inzwischen geändert. Bitte neu laden und prüfen.',
-    );
-  if (!antwort.ok) {
-    const fehler = await antwort.json().catch(() => null);
-    throw new Error(fehler?.error || 'Die Anfrage ist fehlgeschlagen.');
-  }
-  return antwort.json();
+function lesen() {
+  return api('/checklisten', (v): v is { listen: Liste[] } =>
+    record(v) && Array.isArray(v.listen) && v.listen.every(l =>
+      versioned(l) && typeof l.name === 'string' && Array.isArray(l.eintraege) &&
+      l.eintraege.every(e => versioned(e) && identifier(e.muenze) && typeof e.gefunden === 'boolean'),
+    ),
+  );
 }
 
 function meldung(fehler: unknown) {
+  if (konflikt(fehler)) return 'Die Liste oder ein Eintrag hat sich inzwischen geändert. Bitte neu laden und prüfen.';
   return fehler instanceof Error && !(fehler instanceof TypeError)
     ? fehler.message
     : 'Keine Verbindung zum Archiv. Bitte versuche es erneut.';
@@ -236,13 +231,18 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
     }
     nachladen = false;
     const start = ++stand;
+    const aktuell = () => {
+      if (stand !== start) return false;
+      if (!document.querySelector('dialog[open]')) return true;
+      nachladen = true;
+      return false;
+    };
     try {
-      const [daten] = await Promise.all([api<{ listen: Liste[] }>(), bestand && hooks.aktualisieren()]);
-      if (stand !== start) return;
-      if (document.querySelector('dialog[open]')) {
-        nachladen = true;
-        return;
-      }
+      const [daten] = await Promise.all([
+        lesen(),
+        bestand && hooks.aktualisieren(aktuell),
+      ]);
+      if (!aktuell()) return;
       listen = daten.listen;
       geladen = true;
       if (bestand) fehler.hidden = true;
@@ -258,12 +258,12 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
     return '/' + encodeURIComponent(id) + (e ? '/' + encodeURIComponent(e.id) : '');
   }
 
-  async function speichern(ziel: string, methode: string, daten: object, text?: string) {
+  async function speichern(ziel: string, methode: WriteMethod, daten: object, text?: string) {
     schreibt++;
     ++stand;
     root.setAttribute('aria-busy', 'true');
     try {
-      const { id } = await api<{ id: string }>(ziel, methode, daten);
+      const { id } = await api('/checklisten' + ziel, identified, methode, daten);
       if (text) hooks.melden(text);
       if (aktiv && !document.getElementById('detail')?.hasAttribute('open')) {
         if (methode === 'POST') wechseln(id);
@@ -311,7 +311,7 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
         } catch (error) {
           warnung.textContent = meldung(error);
           warnung.hidden = false;
-          if (error instanceof Konflikt) {
+          if (konflikt(error)) {
             abbrechen.textContent = 'Schließen und neu laden';
             nachladen = true;
           } else {
@@ -381,7 +381,7 @@ export function checklisten(root: HTMLElement, hooks: Hooks) {
       d.inhalt.textContent = 'Listen werden geladen …';
       d.senden.disabled = true;
       try {
-        vorhanden = (await api<{ listen: Liste[] }>()).listen;
+        vorhanden = (await lesen()).listen;
         if (!d.fenster.open) return;
         ziel.replaceChildren(new Option('Neue Liste', ''), ...optionen(vorhanden));
         if (vorhanden.some((liste) => liste.id === auswahl)) ziel.value = auswahl;

@@ -48,7 +48,7 @@ function nominal(wert: number | null | undefined, wort: string) {
 type Stueck = Pick<Merkmale, 'typ' | 'typSicher' | 'jahr' | 'jahrStatus'> & { land: string };
 type Ausgabe = Issue & { wert?: number | null; material?: string };
 
-function nennwertVon(c: Stueck, t?: Ausgabe) {
+export function nennwertVon(c: Stueck, t?: Ausgabe) {
   // Nur ein Nominal am Anfang des Typnamens auswerten. „wert“ allein hat keine Währung.
   const name = t?.name?.trim() ?? '';
   const match = /^(?:([1-9]\d*)\s*)?(\p{L}+|€)(?=$|[\s(·,?–-])/u.exec(name);
@@ -60,12 +60,12 @@ function nennwertVon(c: Stueck, t?: Ausgabe) {
   const nennwert = titel || (fremd || /^\d/.test(name) ? '' : katalog);
   const zahl = Number.parseInt(nennwert, 10);
   const passt = wert == null || wert === zahl || (nennwert.endsWith(' Groschen') && wert === zahl / 100);
-  const widerspruch = !passt || (!!katalog && (nennwert !== katalog || fremd));
+  const widerspruch = (!!nennwert && !passt) || (!!katalog && (nennwert !== katalog || fremd));
   return { nennwert, widerspruch };
 }
 
-export function merkmale(c: Stueck, t: Ausgabe | undefined): Merkmale {
-  const { nennwert, widerspruch } = nennwertVon(c, t);
+export function merkmale(c: Stueck, t: Ausgabe | undefined, nominal = nennwertVon(c, t)): Merkmale {
+  const { nennwert, widerspruch } = nominal;
   const serie = seriesName(t);
   const typ = seriesFor(t?.katalog);
   const jahrKonflikt =
@@ -78,8 +78,8 @@ export function merkmale(c: Stueck, t: Ausgabe | undefined): Merkmale {
     serie,
     typ: c.typ,
     nennwertSicher: !!nennwert && !widerspruch && (c.typSicher || legierungOffen),
-    serieSicher: !!serie && c.typSicher,
-    typSicher: c.typSicher,
+    serieSicher: !!serie && c.typSicher && !widerspruch,
+    typSicher: c.typSicher && !widerspruch,
     jahr: c.jahr,
     jahrStatus: c.jahrStatus,
     jahrKonflikt,

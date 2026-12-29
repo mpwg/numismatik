@@ -68,3 +68,11 @@
 !tests/container.py
 !src/openapi.rs
 !.github/release.json
+!src/thumbnails.rs
+!tests/browser.py
+!src/retention.rs
+!public/api.ts
+!tests/contract.py
+!src/snapshots.rs
+!public/start.ts
+!public/labels.ts

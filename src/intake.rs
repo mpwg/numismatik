@@ -104,6 +104,49 @@ struct Change {
     back: Option<String>,
 }
 
+// Der Vorschauwert bindet auch den damaligen Bestand. Bei einer Wiederholung
+// lässt sich nur der Auftrag selbst erneut berechnen, denn die Buchung hat den
+// Bestand verändert. Diesen Abgleich deshalb vor der Versionsprüfung ausführen.
+#[derive(Clone)]
+pub(crate) struct Approval {
+    preview: String,
+    digest: String,
+}
+
+impl Approval {
+    pub(crate) fn new(preview: &str, request: &impl serde::Serialize) -> Result<Self> {
+        Ok(Self {
+            preview: preview.to_owned(),
+            digest: hex::encode(Sha256::digest(serde_json::to_vec(request)?)),
+        })
+    }
+
+    pub(crate) fn receipt(&self, db: &rusqlite::Connection) -> Result<Option<Value>> {
+        let Some((digest, result)) = db
+            .query_row(
+                "SELECT digest,result FROM operation_receipts WHERE preview=?",
+                [&self.preview],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        if digest != self.digest {
+            return Err(Error::new(409, "Die Vorschau passt nicht zum Auftrag."));
+        }
+        Ok(Some(serde_json::from_str(&result)?))
+    }
+
+    pub(crate) fn save(&self, db: &rusqlite::Connection, result: &Value) -> Result<()> {
+        db.execute(
+            "INSERT INTO operation_receipts(preview,digest,result) VALUES(?,?,?)",
+            params![self.preview, self.digest, serde_json::to_string(result)?],
+        )?;
+        Ok(())
+    }
+}
+
 /// Aufruf innerhalb einer IMMEDIATE-Transaktion. Auch die Vorschau prüft die
 /// echten Schreiboperationen, einschließlich Bildduplikaten und Typkonflikten.
 pub(crate) fn reorder(
@@ -112,10 +155,26 @@ pub(crate) fn reorder(
     photos: &[(String, photo::Picture)],
 ) -> Result<Value> {
     let mut request = args.clone();
-    let approval = request
+    let preview = request
         .as_object_mut()
         .ok_or_else(|| Error::bad("Auftrag fehlt."))?
         .remove("vorschau");
+    let approval = if let Some(key) = preview {
+        let token = key
+            .as_str()
+            .ok_or_else(|| Error::new(409, "Die Vorschau passt nicht zum Auftrag."))?;
+        let digests: Vec<_> = photos
+            .iter()
+            .map(|(side, pic)| (side, &pic.digest))
+            .collect();
+        let approval = Approval::new(token, &("umsortieren", &request, digests))?;
+        if let Some(result) = approval.receipt(db)? {
+            return Ok(result);
+        }
+        Some(approval)
+    } else {
+        None
+    };
     let plan: Order = serde_json::from_value(request.clone())
         .map_err(|_| Error::bad("Ungültige Fachzuordnung."))?;
     let mut batch = match (&plan.serie, &plan.bereich, &plan.album) {
@@ -237,6 +296,9 @@ pub(crate) fn reorder(
                     details[field] = val.clone();
                 }
             }
+            if new_type != previous["typ"] && !p.felder.contains_key("typSicher") {
+                details["typSicher"] = Value::Bool(false);
+            }
             store::validate_details(&mut details)?;
             let a = &photos[2 * i].1;
             let b = &photos[2 * i + 1].1;
@@ -279,31 +341,33 @@ pub(crate) fn reorder(
         plan.ausgaben.keys().all(|k| used.contains(k)),
         "Unbenutzter Münztyp.",
     )?;
+    // Eine zwischenzeitlich abgeschlossene oder wieder geöffnete Serie darf
+    // die Zielserie der bestätigten Nahaufnahmen nicht unbemerkt ändern.
+    let mut series = batch["id"].as_str().map(str::to_owned);
+    if with_images && series.is_none() {
+        series=db.query_row("SELECT id FROM batches WHERE box=? AND sheet IS ? AND area IS ? AND finished IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+            params![album,batch["blatt"].as_i64(),batch["bereich"].as_str()],|r|r.get(0)).optional()?;
+    }
     // Zufällige Bildkennungen entstehen bei jedem Einlesen neu. Die Freigabe
     // bindet stattdessen die Eingabedateien in der geprüften Reihenfolge.
-    let token = hex::encode(Sha256::digest(serde_json::to_vec(&(&request, &moves))?));
-    let mut result =
-        json!({"serie":plan.serie,"reihe":plan.reihe,"plaetze":moves,"vorschau":token});
+    let token = hex::encode(Sha256::digest(serde_json::to_vec(&(
+        &request, &moves, &series,
+    ))?));
+    let mut result = json!({"serie":series,"reihe":plan.reihe,"plaetze":moves,"vorschau":token});
     if let Some(ref key) = approval {
-        if key != &token {
+        if key.preview != token {
             return Err(Error::new(409, "Die Vorschau passt nicht zum Auftrag."));
         }
         result["sicherung"] = json!(crate::draft::backup(db)?);
     }
     db.execute_batch("SAVEPOINT tausch")?;
     store::add_types(db, &Value::Object(plan.ausgaben))?;
-    let mut series = batch["id"].as_str().map(str::to_owned);
-    let mut created = false;
-    if with_images && series.is_none() {
-        series=db.query_row("SELECT id FROM batches WHERE box=? AND sheet IS ? AND area IS ? AND finished IS NOT NULL ORDER BY rowid DESC LIMIT 1",
-            params![album,batch["blatt"].as_i64(),batch["bereich"].as_str()],|r|r.get(0)).optional()?;
-        if series.is_none() {
-            let id = uuid::Uuid::new_v4().simple().to_string();
-            db.execute("INSERT INTO batches(id,box,sheet,area,mode,notes,finished) VALUES(?,?,?,?,'wenden','Nahaufnahmen',CURRENT_TIMESTAMP)",
-                params![id,album,batch["blatt"].as_i64(),batch["bereich"].as_str()])?;
-            series = Some(id);
-            created = true;
-        }
+    let created = with_images && series.is_none();
+    if created {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        db.execute("INSERT INTO batches(id,box,sheet,area,mode,notes,finished) VALUES(?,?,?,?,'wenden','Nahaufnahmen',CURRENT_TIMESTAMP)",
+            params![id,album,batch["blatt"].as_i64(),batch["bereich"].as_str()])?;
+        series = Some(id);
     }
     for (i, (side, pic)) in photos.iter().enumerate() {
         let side = if created && i < 2 {
@@ -337,7 +401,9 @@ pub(crate) fn reorder(
         "UPDATE containers SET updated=date('now') WHERE id=?",
         [album],
     )?;
-    if approval.is_none() {
+    if let Some(approval) = approval {
+        approval.save(db, &result)?;
+    } else {
         db.execute_batch("ROLLBACK TO tausch")?;
     }
     db.execute_batch("RELEASE tausch")?;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Dieselben Regeln für Browser und REST-API. Kein DOM oder gebietsschemaabhängiger Vergleich.
-import { merkmale, treffer, zerlegen, type Merkmale } from './suche.js';
+import { standort, titel, year } from './labels.js';
+export { standort, titel, year };
+import { merkmale, nennwertVon, treffer, zerlegen, type Merkmale } from './suche.js';
 import { asOf, assess, seriesInfo, type Issue } from './werte.js';
 
 export const priorities = ['Potenziell wertvoll', 'Interessant', 'Offen', 'Keine Besonderheit'] as const;
@@ -46,6 +48,8 @@ export interface Coin extends Editable, Aufnahme {
   id: string;
   version: number;
   bereich: string | null;
+  miniVorn?: boolean;
+  miniHinten?: boolean;
   aufnahmen: (Aufnahme & { serie: string })[];
 }
 
@@ -101,23 +105,41 @@ export interface Collection {
 
 type CsvCell = string | number | null | undefined;
 
-export const titel = (c: Coin, t?: CoinType) => (t?.name || 'Unbestimmt') + (c.typSicher ? '' : ' ?');
-export const year = (c: Coin) => (c.jahr ? c.jahr + (c.jahrStatus === 'vermutet' ? ' ?' : '') : 'Jahr offen');
-
 // Ein Behälter darf selbst „lose“ heißen. Der Doppelpunkt kommt in Kennungen nicht vor.
 export const ortFilter = (id: string | null) => (id === 'lose' ? ':lose' : (id ?? 'lose'));
 
-export function standort(c: Pick<Aufnahme, 'album' | 'blatt' | 'reihe' | 'fach' | 'lage'>) {
-  if (!c.album) return 'Lose';
-  return [
-    c.album,
-    c.blatt != null && 'Blatt ' + c.blatt,
-    c.reihe != null && 'Reihe ' + c.reihe,
-    c.fach != null && 'Fach ' + c.fach,
-    c.lage === 'einzeln' ? '' : c.lage,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+export const ortswahl = (c: Coin) => (c.bereich ? 'bereich:' + c.bereich : c.album ? 'album:' + c.album : 'lose');
+
+// undefined steht für unverändert, null löst die Zuordnung ausdrücklich.
+export function zielort(c: Coin, auswahl: string, reihe: number | null, fach: number | null, lage: string) {
+  const bisher = ortswahl(c);
+  if (auswahl === 'lose') return bisher === auswahl ? undefined : null;
+  const [art, id] = auswahl.split(':');
+  if (!id || (art !== 'album' && art !== 'bereich')) throw new Error('Ziel fehlt.');
+  const ort = art === 'album' ? { album: id } : { bereich: id };
+  if (reihe == null && fach == null) return auswahl === bisher && c.fach == null ? undefined : ort;
+  if (reihe == null || fach == null) throw new Error('Bitte Reihe und Fach gemeinsam angeben.');
+  const position = lage.trim() || 'einzeln';
+  if (auswahl === bisher && reihe === c.reihe && fach === c.fach && position === c.lage) return;
+  return { ...ort, reihe, fach, lage: position };
+}
+
+export const conflict = 'Das Stück wurde zwischenzeitlich geändert. Sichere deinen Text und lade die Seite neu.';
+
+function geaendert<T extends object>(original: T, fields: Partial<T>) {
+  const changed: Partial<T> = {};
+  for (const key in fields) {
+    if (Object.hasOwn(fields, key) && fields[key] !== original[key]) changed[key] = fields[key];
+  }
+  return changed;
+}
+
+export function korrektur(c: Coin, fields: Partial<Editable>, version = c.version) {
+  if (c.version !== version) throw new Error(conflict);
+  const changed = geaendert<Editable>(c, fields);
+  // Bei geänderter Typkennung gilt die alte Bestätigung nicht für den neuen Typ.
+  if (changed.typ && fields.typSicher != null) changed.typSicher = fields.typSicher;
+  return Object.keys(changed).length ? { ...changed, version } : null;
 }
 
 function kennung(a: string, b: string) {
@@ -136,14 +158,19 @@ export const seat = (a: Coin, b: Coin) =>
   (a.fach ?? 0) - (b.fach ?? 0) ||
   kennung(a.id, b.id);
 
-export function katalogpreis(c: Coin, t?: CoinType) {
-  if (!c.typSicher || c.jahrStatus !== 'abgelesen' || !c.jahr) return null;
-  const info = assess(c, t?.katalog);
-  if (info?.conflict) return null;
-  const raw = t?.vergleich?.[c.jahr] ?? info?.ss;
-  if (raw === null || raw === undefined || raw === '') return null;
-  const value = Number(String(raw).replace(',', '.'));
-  return Number.isFinite(value) ? value : null;
+// Suche, Wertanzeige und Export müssen widersprüchliche Bestimmungen gleich behandeln.
+export function bewertung(c: Coin, t?: CoinType) {
+  const nominal = nennwertVon(c, t);
+  const info = assess(c, t?.katalog, nominal.widerspruch);
+  let preis = null;
+  if (c.typSicher && c.jahrStatus === 'abgelesen' && c.jahr && !nominal.widerspruch && !info?.conflict) {
+    const raw = t?.vergleich?.[c.jahr] ?? info?.ss;
+    if (raw != null && raw !== '') {
+      const value = Number(String(raw).replace(',', '.'));
+      if (Number.isFinite(value)) preis = value;
+    }
+  }
+  return { nominal, info, preis };
 }
 
 export function frage(c: Coin) {
@@ -177,19 +204,38 @@ export const pruefen = (c: Coin, priority: number) =>
 // reicht es, den Index des betroffenen Exemplars zu erneuern.
 export function suchindex(daten: Collection) {
   const index = new Map<string, Merkmale>();
-  const serienNamen = new Map<string, string>();
+  const serienNamen = new Map<string, Map<string, number>>();
   const searchText = new Map<string, string>();
   const prioritiesById = new Map<string, number>();
   const priority = (c: Coin) => prioritiesById.get(c.id)!;
-  const guidePrice = (c: Coin) => katalogpreis(c, daten.ausgaben[c.typ]);
+  const prices = new Map<string, number | null>();
+  const guidePrice = (c: Coin) => prices.get(c.id) ?? null;
+
+  // Mehrere Schreibweisen können für die Suche denselben Schlüssel haben.
+  function serieZaehlen(name: string, delta: 1 | -1) {
+    if (!name) return;
+    const key = normalize(name);
+    const names = serienNamen.get(key) ?? new Map<string, number>();
+    const count = (names.get(name) ?? 0) + delta;
+    if (count > 0) names.set(name, count);
+    else names.delete(name);
+    if (names.size) serienNamen.set(key, names);
+    else serienNamen.delete(key);
+  }
 
   function remember(c: Coin) {
     const t = daten.ausgaben[c.typ];
     const issue = seriesInfo(t, c.typSicher);
-    prioritiesById.set(c.id, assess(c, t?.katalog)?.priority ?? 0);
-    const merkmaleDerMuenze = merkmale(c, t);
-    index.set(c.id, merkmaleDerMuenze);
-    if (merkmaleDerMuenze.serie) serienNamen.set(normalize(merkmaleDerMuenze.serie), merkmaleDerMuenze.serie);
+    const { info, preis, nominal } = bewertung(c, t);
+    prioritiesById.set(c.id, info?.priority ?? (nominal.widerspruch ? 2 : 0));
+    prices.set(c.id, preis);
+    const previous = index.get(c.id)?.serie ?? '';
+    const features = merkmale(c, t, nominal);
+    index.set(c.id, features);
+    if (previous !== features.serie) {
+      serieZaehlen(previous, -1);
+      serieZaehlen(features.serie, 1);
+    }
     searchText.set(
       c.id,
       normalize(
@@ -221,7 +267,8 @@ export function suchindex(daten: Collection) {
 
   function suchanfrage(text: string) {
     // Ein Serienname kann selbst einen Jahrgang enthalten, etwa „Olympia 1964“.
-    const serie = serienNamen.get(normalize(text));
+    const names = serienNamen.get(normalize(text));
+    const serie = names?.has(text.trim()) ? text.trim() : names?.keys().next().value;
     return serie ? { filter: { serie }, rest: '' } : zerlegen(text);
   }
 
@@ -249,7 +296,15 @@ export function suchindex(daten: Collection) {
 
   function filtern(p: Record<string, string>) {
     const { filter, rest } = suchanfrage(p.q || '');
-    const terms = normalize(rest).split(/\s+/).filter(Boolean);
+    if (p.typ) filter.typ = p.typ;
+    const position: ['blatt' | 'reihe' | 'fach', number][] = [];
+    const terms = normalize(rest).split(/\s+/).filter((word) => {
+      const match = /^(blatt|reihe|fach)#(\d+)$/.exec(word);
+      if (!match) return !!word;
+      const key = match[1];
+      if (key === 'blatt' || key === 'reihe' || key === 'fach') position.push([key, Number(match[2])]);
+      return false;
+    });
     const sicher: Coin[] = [],
       moeglich: Coin[] = [];
     for (const c of daten.muenzen) {
@@ -262,7 +317,7 @@ export function suchindex(daten: Collection) {
         (p.aufbewahrung && ortFilter(c.album) !== p.aufbewahrung) ||
         (p.bereich && c.bereich !== p.bereich) ||
         (p.blatt && String(c.blatt ?? '') !== p.blatt) ||
-        (p.typ && c.typ !== p.typ) ||
+        position.some(([field, value]) => c[field] !== value) ||
         (p.einschaetzung && c.einschaetzung !== p.einschaetzung) ||
         (p.jahrstatus && c.jahrStatus !== p.jahrstatus) ||
         (p.wert === '1' && c.wertMin == null && guidePrice(c) == null)
@@ -306,7 +361,7 @@ export function suchindex(daten: Collection) {
   }
 
   for (const c of daten.muenzen) remember(c);
-  return { filtern, index, remember, suchanfrage, serien };
+  return { filtern, index, remember, suchanfrage, serien, guidePrice, priority };
 }
 
 export function suchen(daten: Collection, parameter: Record<string, string>) {
@@ -383,7 +438,7 @@ export function csv(daten: Collection, items: Coin[], expert: boolean, places: b
       ];
   for (const c of items) {
     const t = daten.ausgaben[c.typ];
-    const info = assess(c, t?.katalog);
+    const { info, preis } = bewertung(c, t);
     const issue = seriesInfo(t, c.typSicher);
     const references = [issue.text, issue.links[0].url, issue.links[1]?.url];
     rows.push(
@@ -431,7 +486,7 @@ export function csv(daten: Collection, items: Coin[], expert: boolean, places: b
             info?.type.quote?.url,
             info && asOf,
             ...references,
-            katalogpreis(c, t)?.toFixed(2).replace('.', ','),
+            preis?.toFixed(2).replace('.', ','),
             c.wertMin?.toFixed(2).replace('.', ','),
             c.wertMax?.toFixed(2).replace('.', ','),
             c.wertQuelle,

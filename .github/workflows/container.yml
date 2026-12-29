@@ -63,8 +63,49 @@ jobs:
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
-  build:
+  checks:
     needs: plan
+    runs-on: ubuntu-latest
+    container: rust:trixie
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          persist-credentials: false
+      - name: Prüfwerkzeuge und Bildverarbeitung installieren
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libavif-bin libheif-examples \
+            libheif-plugin-libde265 util-linux coreutils python3 python3-venv unzip
+          rustup component add clippy rustfmt
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - name: TypeScript, Bun und Rust prüfen
+        run: |
+          bun --version
+          rustc --version
+          cargo --version
+          bun install --frozen-lockfile --ignore-scripts
+          bun run check
+          bun test
+          bun run build
+          cargo fmt --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked --all-features
+          cargo build --locked --release
+      - name: Chromium und WebKit mit synthetischem Archiv prüfen
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser"
+          . "$RUNNER_TEMP/browser/bin/activate"
+          python -m pip install playwright==1.66.1 jsonschema==4.26.0
+          python -B tests/contract.py
+          python -m playwright install --with-deps chromium webkit
+          python tests/browser.py
+
+  build:
+    needs: [plan, checks]
     permissions:
       contents: read
       packages: write
@@ -94,7 +135,7 @@ jobs:
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "candidate=$image:sha-$REVISION-${{ matrix.arch }}" >> "$GITHUB_ENV"
-      - name: Image bauen und Aufnahmen nach Containerwechsel prüfen
+      - name: Image, Volume-Wiederverwendung und Wiederherstellung prüfen
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
@@ -106,23 +147,29 @@ jobs:
           test "$(docker image inspect -f '{{.Architecture}}' "$candidate")" = "${{ matrix.arch }}"
           docker compose config --quiet
           docker volume create archive-test
-          trap 'docker rm -f test-archive; docker volume rm archive-test' EXIT
+          docker volume create archive-restore
+          trap 'docker rm -f test-archive; docker volume rm archive-test archive-restore' EXIT
           start_archive() {
             docker run -d --name test-archive --read-only --network none \
-              -v archive-test:/data --tmpfs /tmp "$candidate"
+              -v "$1:/data" --tmpfs /tmp "$candidate"
+            docker exec test-archive curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8080/health
+            docker exec test-archive numismatik status --bilder
           }
-          start_archive
-          docker exec test-archive curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8080/health
+          start_archive archive-test
           docker exec test-archive curl -fsS http://127.0.0.1:8080/ | grep -F "Version $VERSION"
-          docker exec test-archive numismatik status
           python3 tests/container.py create > "$RUNNER_TEMP/receipt.json"
+          docker exec test-archive numismatik miniaturen
           docker exec test-archive numismatik backup /data/check.sqlite3
           docker rm -f test-archive
-          start_archive
-          docker exec test-archive curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8080/health
-          docker exec test-archive test -s /data/check.sqlite3
+          start_archive archive-test
           python3 tests/container.py verify < "$RUNNER_TEMP/receipt.json"
-          docker exec test-archive numismatik status
+          docker rm -f test-archive
+          # Nur die geprüfte Einzeldatei in ein leeres Volume kopieren.
+          docker run --rm --read-only --network none --entrypoint cp \
+            -v archive-test:/source:ro -v archive-restore:/data "$candidate" \
+            /source/check.sqlite3 /data/archiv.sqlite3
+          start_archive archive-restore
+          python3 tests/container.py restore < "$RUNNER_TEMP/receipt.json"
       - if: needs.plan.outputs.publish == 'true'
         uses: docker/login-action@v4
         with:

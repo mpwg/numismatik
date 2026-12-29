@@ -31,7 +31,7 @@ pub fn read(db: &Connection, id: &str) -> Result<Value> {
             },
         )
         .optional()?;
-    let mut out = json!({"serie":series,"version":0,"ergebnis":{"serie":id,"muenzen":[],"ausgaben":{}},"notiz":""});
+    let mut out = json!({"serie":series,"version":0,"ergebnis":{"serie":id,"fotosatz":series["fotosatz"],"muenzen":[],"ausgaben":{}},"notiz":""});
     if let Some((version, body, preview)) = row {
         let mut data: Value = serde_json::from_str(&body)?;
         out["version"] = version.into();
@@ -44,21 +44,39 @@ pub fn read(db: &Connection, id: &str) -> Result<Value> {
     {
         out["beleg"] = last.clone();
     }
-    if series["bestand"] != 0 {
+    if series["nachtrag"] == true {
         out["vorhanden"] = json!(store::occupied(db, id)?);
+        out["bildbelegung"] = json!(store::photo_occupants(db, id)?);
+        out["abgleich"] = json!(store::matching_coins(db, id)?);
     }
     Ok(out)
 }
 
 pub fn backup(db: &Connection) -> Result<String> {
+    backup_file(db, false)
+}
+
+pub fn migration_backup(db: &Connection) -> Result<String> {
+    backup_file(db, true)
+}
+
+fn backup_file(db: &Connection, migration: bool) -> Result<String> {
     // Die IMMEDIATE-Transaktion hält andere Schreiber fern. Über eine zweite
     // Verbindung wird nur der zuletzt bestätigte Stand aus dem WAL gesichert.
     let path = Path::new(
         db.path()
             .ok_or_else(|| Error::bad("Datenbankpfad fehlt."))?,
     );
-    let name = format!("sicherung-{}.sqlite3", Uuid::new_v4().simple());
+    let prefix = if migration {
+        "sicherung-migration"
+    } else {
+        "sicherung"
+    };
+    let name = format!("{prefix}-{}.sqlite3", Uuid::new_v4().simple());
     cli::backup(&connect(path)?, &path.with_file_name(&name))?;
+    if !migration {
+        crate::retention::register(path, &name)?;
+    }
     Ok(name)
 }
 
@@ -71,7 +89,7 @@ fn conflict() -> Error {
 
 /// Behält die gebuchten Exemplare samt Bildbezügen und beginnt einen reinen Nachtrag.
 pub fn reopen(db: &Connection, id: &str, version: &Value, count: &Value) -> Result<Value> {
-    reopen_batch(db, id, version, count, false)
+    reopen_batch(db, id, version, count, None)
 }
 
 pub fn reopen_batch(
@@ -79,7 +97,7 @@ pub fn reopen_batch(
     id: &str,
     version: &Value,
     count: &Value,
-    new_photos: bool,
+    new_photos: Option<Value>,
 ) -> Result<Value> {
     let current = read(db, id)?;
     if current["serie"]["status"] != "erfasst" || current["version"] != *version {
@@ -87,14 +105,15 @@ pub fn reopen_batch(
     }
     let expected = store::expected_count(count)?;
     check(
-        new_photos
+        new_photos.is_some()
             || expected
                 .is_none_or(|n| n >= current["serie"]["bestand"].as_i64().unwrap_or_default()),
         "Die Gesamtzahl unterschreitet den vorhandenen Bestand.",
     )?;
     let backup_name = backup(db)?;
     let next = current["version"].as_i64().ok_or_else(conflict)? + 1;
-    let body = json!({"notiz":current["notiz"],"ergebnis":{"serie":id,"ausgaben":{},"muenzen":[]}});
+    let photos = new_photos.as_ref().unwrap_or(&current["serie"]["fotosatz"]);
+    let body = json!({"notiz":current["notiz"],"ergebnis":{"serie":id,"fotosatz":photos,"ausgaben":{},"muenzen":[]}});
     db.execute(
         "UPDATE batches SET finished=NULL,receipt=NULL,expected=? WHERE id=?",
         params![expected, id],
@@ -102,7 +121,9 @@ pub fn reopen_batch(
     db.execute("INSERT INTO drafts(batch,version,body) VALUES(?,?,?)
         ON CONFLICT(batch) DO UPDATE SET version=excluded.version,body=excluded.body,preview=NULL,result=NULL",
         params![id,next,body.to_string()])?;
-    Ok(json!({"serie":id,"version":next,"sicherung":backup_name,"vorhanden":current["vorhanden"]}))
+    Ok(
+        json!({"serie":id,"version":next,"sicherung":backup_name,"vorhanden":current["vorhanden"],"fotosatz":photos}),
+    )
 }
 
 pub fn save_receipt(
@@ -124,12 +145,29 @@ pub fn save_receipt(
 /// Bereichszuordnungen. Änderungen an anderen Blättern stören sie nicht.
 fn snapshot(db: &Connection, current: &Value) -> Result<String> {
     let mut hash = Sha256::new();
-    hash.update(serde_json::to_vec(&current["vorhanden"])?);
+    for data in [
+        &current["serie"]["fotosatz"],
+        &current["bildbelegung"],
+        &current["abgleich"],
+        &current["vorhanden"],
+    ] {
+        hash.update(serde_json::to_vec(data)?);
+    }
     let mut targets = std::collections::BTreeSet::new();
     for item in current["ergebnis"]["muenzen"]
         .as_array()
         .ok_or_else(|| Error::bad("Münzen fehlen."))?
     {
+        if let Some(id) = item["bestand"].as_str() {
+            let version: i64 = db.query_one(
+                "SELECT version FROM coins WHERE num=?",
+                [store::coin_number(id)?],
+                |row| row.get(0),
+            )?;
+            if item["version"] != version {
+                return Err(conflict());
+            }
+        }
         let target = item.get("ort").unwrap_or(&current["serie"]);
         if let Some(id) = target["bereich"].as_str() {
             targets.insert((None, Some(id)));
@@ -154,6 +192,23 @@ fn snapshot(db: &Connection, current: &Value) -> Result<String> {
         hash.update(serde_json::to_vec(&(album, area, version, places))?);
     }
     Ok(hex::encode(hash.finalize()))
+}
+
+// Ungebundene Altdateien sind nur vor der allerersten Buchung zulässig.
+// Eine neue Versionsnummer allein belegt nicht, welche Fotos ausgewertet wurden.
+fn check_photos(series: &Value, data: &Value) -> Result<()> {
+    if !series["fotosatz"]["vorn"].is_string()
+        || match data.get("fotosatz") {
+            Some(photos) => *photos != series["fotosatz"],
+            None => series["nachtrag"] == true,
+        }
+    {
+        return Err(Error::new(
+            409,
+            "Fotosatz fehlt oder hat sich geändert. Aktuelle Fotos laden und die Zuordnungen neu prüfen.",
+        ));
+    }
+    Ok(())
 }
 
 pub fn run(db: &Connection, id: &str, action: &str, args: &Value) -> Result<Value> {
@@ -198,17 +253,19 @@ pub fn run(db: &Connection, id: &str, action: &str, args: &Value) -> Result<Valu
         return Err(conflict());
     }
     if action == "speichern" {
-        let data = &args["ergebnis"];
+        let mut data = args["ergebnis"].clone();
         let note = args
             .get("notiz")
-            .map_or(Some(""), Value::as_str)
+            .unwrap_or(&current["notiz"])
+            .as_str()
             .filter(|s| s.chars().count() <= 8000)
             .ok_or_else(|| Error::bad("Ungültige Entwurfsnotiz."))?;
         check(
             data["serie"] == id
                 && data.as_object().is_some_and(|o| {
-                    o.keys()
-                        .all(|k| matches!(k.as_str(), "serie" | "muenzen" | "ausgaben"))
+                    o.keys().all(|k| {
+                        matches!(k.as_str(), "serie" | "fotosatz" | "muenzen" | "ausgaben")
+                    })
                 })
                 && data["muenzen"]
                     .as_array()
@@ -216,6 +273,8 @@ pub fn run(db: &Connection, id: &str, action: &str, args: &Value) -> Result<Valu
                 && data.get("ausgaben").is_none_or(Value::is_object),
             "Ergebnis passt nicht zur Serie.",
         )?;
+        check_photos(&current["serie"], &data)?;
+        data["fotosatz"] = current["serie"]["fotosatz"].clone();
         let body = json!({"ergebnis":data,"notiz":note}).to_string();
         check(body.len() <= 4_000_000, "Entwurf zu groß.")?;
         db.execute("INSERT INTO drafts(batch,version,body) VALUES(?,?,?)
@@ -223,6 +282,7 @@ pub fn run(db: &Connection, id: &str, action: &str, args: &Value) -> Result<Valu
         return Ok(json!({"serie":id,"version":version+1}));
     }
     check(version > 0, "Zuerst den Entwurf speichern.")?;
+    check_photos(&current["serie"], &current["ergebnis"])?;
     if action == "pruefen" {
         db.execute_batch("SAVEPOINT simulation")?;
         let simulation = store::apply_batch(db, id, &current["ergebnis"]);
