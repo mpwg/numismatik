@@ -213,6 +213,14 @@ pub fn run(archive: &Path, apply: bool) -> Result<Value> {
     let lock = File::open(dir)?;
     lock.try_lock()
         .map_err(|_| Error::bad("Sicherungsrotation belegt oder nicht unterstützt."))?;
+    let result = rotate(archive, dir, apply);
+    // Explizit freigeben, auch wenn ein parallel gestarteter Bilddecoder die
+    // Dateibeschreibung bis zum exec noch mit dem Elternprozess teilt.
+    lock.unlock()?;
+    result
+}
+
+fn rotate(archive: &Path, dir: &Path, apply: bool) -> Result<Value> {
     let source = inspect(archive)?.identity;
     let new = if apply {
         let mut db = crate::connect(archive)?;
