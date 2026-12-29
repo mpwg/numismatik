@@ -219,35 +219,75 @@ async fn first_import(State(app): State<App>, mut form: Multipart) -> Output {
         Ok((manifest, files, preview))
     })
     .await?;
-    let permit = slot(&app.processing).await?;
     let index = manifest.ok_or_else(|| Error::bad("Bestandsindex fehlt."))?;
-    app.transaction(false, cli::require_empty).await?;
-    let apply = preview.is_some();
-    let (migration, token, permit) = blocking(move || {
-        let (migration, token) = prepare_upload(index, files, preview.as_deref())?;
-        Ok((migration, token, permit))
+    import_upload(&app, index, files, preview).await.map(Json)
+}
+
+type Files = BTreeMap<String, axum::body::Bytes>;
+
+async fn import_upload(
+    app: &App,
+    index: Value,
+    files: Files,
+    preview: Option<String>,
+) -> Result<Value> {
+    let permit = slot(&app.processing).await?;
+    let (index, files, token, approval, permit) = blocking(move || {
+        let token = hex::encode(Sha256::digest(serde_json::to_vec(&index)?));
+        let approval = if let Some(preview) = preview {
+            if preview != token {
+                return Err(Error::new(409, "Geänderten Index erneut prüfen."));
+            }
+            // Auch bei Wiederholung die tatsächlichen Uploads vergleichen.
+            // Die Reihenfolge der Multipart-Felder ist bei benannten Dateien egal.
+            let digests: Vec<_> = files
+                .iter()
+                .map(|(name, raw)| (name, hex::encode(Sha256::digest(raw))))
+                .collect();
+            Some(intake::Approval::new(
+                &token,
+                &("erstimport", &token, digests),
+            )?)
+        } else {
+            None
+        };
+        Ok((index, files, token, approval, permit))
+    })
+    .await?;
+    let prior = approval.clone();
+    if let Some(result) = app
+        .transaction(false, move |db| check_import(db, prior.as_ref()))
+        .await?
+    {
+        return Ok(result);
+    }
+    let (migration, permit) = blocking(move || {
+        let migration = prepare_upload(index, files)?;
+        Ok((migration, permit))
     })
     .await?;
     app.transaction(true, move |db| {
         let _permit = permit;
-        import_index(db, migration, token, apply)
+        import_index(db, migration, token, approval)
     })
     .await
-    .map(Json)
+}
+
+// Nach der Konvertierung kann ein paralleler Auftrag bereits gebucht sein.
+fn check_import(db: &Connection, approval: Option<&intake::Approval>) -> Result<Option<Value>> {
+    if let Some(approval) = approval
+        && let Some(result) = approval.receipt(db)?
+    {
+        return Ok(Some(result));
+    }
+    cli::require_empty(db)?;
+    Ok(None)
 }
 
 // Anwendungsdaten enthalten niemals verwendbare Serverpfade. Aus den Namen
 // werden nur die zugehörigen Uploads ausgewählt. Die SHA-256-Werte im
-// freigegebenen Index werden bei jeder Übertragung erneut geprüft.
-fn prepare_upload(
-    index: Value,
-    mut files: BTreeMap<String, axum::body::Bytes>,
-    preview: Option<&str>,
-) -> Result<(cli::Migration, String)> {
-    let token = hex::encode(Sha256::digest(serde_json::to_vec(&index)?));
-    if preview.is_some_and(|approval| approval != token) {
-        return Err(Error::new(409, "Geänderten Index erneut prüfen."));
-    }
+// freigegebenen Index werden vor der Buchung von prepare_migration geprüft.
+fn prepare_upload(index: Value, mut files: Files) -> Result<cli::Migration> {
     let migration = cli::prepare_migration(index, |name| {
         let key = name.rsplit(['/', '\\']).next().unwrap_or("");
         files
@@ -256,20 +296,24 @@ fn prepare_upload(
             .ok_or_else(|| Error::bad("Foto aus dem Index fehlt."))
     })?;
     check(files.is_empty(), "Nicht zugeordnete Bilder.")?;
-    Ok((migration, token))
+    Ok(migration)
 }
 
 fn import_index(
     db: &Connection,
     migration: cli::Migration,
     token: String,
-    apply: bool,
+    approval: Option<intake::Approval>,
 ) -> Result<Value> {
-    if apply {
-        cli::require_empty(db)?;
+    if let Some(approval) = approval {
+        if let Some(result) = check_import(db, Some(&approval))? {
+            return Ok(result);
+        }
         let backup = draft::backup(db)?;
         let result = cli::migrate(db, migration)?;
-        Ok(json!({"ergebnis":result,"sicherung":backup}))
+        let receipt = json!({"ergebnis":result,"sicherung":backup});
+        approval.save(db, &receipt)?;
+        Ok(receipt)
     } else {
         db.execute_batch("SAVEPOINT erstimport")?;
         let result = cli::migrate(db, migration)?;
@@ -278,10 +322,18 @@ fn import_index(
     }
 }
 
-#[test]
-fn first_import_binds_uploads_to_preview_and_rechecks_empty_archive() -> Result<()> {
+#[tokio::test]
+async fn first_import_binds_uploads_to_preview_and_rechecks_empty_archive() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let mut db = crate::init(&dir.path().join("test.sqlite3"))?;
+    let app = App {
+        db: dir.path().join("test.sqlite3"),
+        origin: None,
+        proxy: None,
+        uploads: tokio::sync::Semaphore::new(2).into(),
+        processing: tokio::sync::Semaphore::new(2).into(),
+        reports: tokio::sync::Semaphore::new(2).into(),
+    };
+    let db = crate::init(&app.db)?;
     let mut index = json!({
         "album":{"id":"TEST","name":"Muster","land":"Testland","stand":"2024-01-01"},
         "ausgaben":{"TEST":{"name":"Mustermünze"}},
@@ -302,41 +354,59 @@ fn first_import_binds_uploads_to_preview_and_rechecks_empty_archive() -> Result<
         });
         files.insert(format!("{key}.png"), axum::body::Bytes::from(image));
     }
-    let (migration, token) = prepare_upload(index.clone(), files.clone(), None)?;
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let preview = import_index(&tx, migration, token.clone(), false)?;
-    tx.commit()?;
-    assert_eq!(preview["vorschau"], token);
+    let preview = import_upload(&app, index.clone(), files.clone(), None).await?;
+    let token = preview["vorschau"].as_str().unwrap().to_string();
     assert_eq!(preview["ergebnis"]["anzahl"], 1);
     cli::require_empty(&db)?;
+    assert!(!db.prepare("SELECT 1 FROM operation_receipts")?.exists([])?);
 
     let mut changed = index.clone();
     changed["album"]["name"] = "Anderes Album".into();
     assert!(matches!(
-        prepare_upload(changed, files.clone(), Some(&token)),
+        import_upload(&app, changed.clone(), files.clone(), Some(token.clone())).await,
         Err(Error { status: 409, .. })
     ));
     let mut switched = files.clone();
     switched.insert("2v.png".into(), files["2r.png"].clone());
-    assert!(prepare_upload(index.clone(), switched, Some(&token)).is_err());
+    assert!(
+        import_upload(&app, index.clone(), switched.clone(), Some(token.clone()))
+            .await
+            .is_err()
+    );
 
-    let (migration, approval) = prepare_upload(index.clone(), files.clone(), Some(&token))?;
-    let (stale, _) = prepare_upload(index, files, Some(&token))?;
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let saved = import_index(&tx, migration, approval, true)?;
-    tx.commit()?;
+    let confirm = || import_upload(&app, index.clone(), files.clone(), Some(token.clone()));
+    let (one, two) = tokio::join!(confirm(), confirm());
+    let saved = one?;
+    assert_eq!(two?, saved);
+    assert_eq!(confirm().await?, saved);
     assert_eq!(preview["ergebnis"], saved["ergebnis"]);
     assert!(
         dir.path()
             .join(saved["sicherung"].as_str().unwrap())
             .is_file()
     );
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for (manifest, photos) in [
+        (changed, files.clone()),
+        (index.clone(), switched),
+        (index.clone(), Files::new()),
+    ] {
+        let err = import_upload(&app, manifest, photos, Some(token.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, 409);
+    }
     assert_eq!(
-        import_index(&tx, stale, token, true).unwrap_err().status,
+        import_upload(&app, index, files, None)
+            .await
+            .unwrap_err()
+            .status,
         409
     );
-    tx.rollback()?;
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM operation_receipts", [], |row| row
+            .get::<_, i64>(0))?,
+        1
+    );
     assert_eq!(
         std::fs::read_dir(dir.path())?
             .flatten()

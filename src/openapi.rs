@@ -1191,7 +1191,7 @@ fn reorder_schemas(s: &mut Value) {
     s["Auftrag"]["oneOf"] =
         json!([{"required":["serie"]},{"required":["album"]},{"required":["bereich"]}]);
     s["Auftrag"]["description"] = json!(
-        "Eine abgeschlossene Serie, einen Behälter oder einen Bereich wählen. Die Zielfächer müssen genau den bisherigen Fächern der Einzelstücke entsprechen. Ohne Fotos nur 2 bis 1000 geänderte Plätze ohne Korrekturen und Ausgaben senden. Mit Fotos für jedes der 1 bis 12 Stücke beide Bildlagen angeben. Zuerst ohne vorschau prüfen, dann mit der zurückgegebenen vorschau unverändert erneut senden."
+        "Eine abgeschlossene Serie, einen Behälter oder einen Bereich wählen. Die Zielfächer müssen genau den bisherigen Fächern der Einzelstücke entsprechen. Ohne Fotos nur 2 bis 1000 geänderte Plätze ohne Korrekturen und Ausgaben senden. Mit Fotos für jedes der 1 bis 12 Stücke beide Bildlagen angeben. Zuerst ohne vorschau prüfen, dann mit der zurückgegebenen vorschau unverändert erneut senden. Eine identische Wiederholung der Freigabe liefert den gespeicherten Beleg."
     );
     let pictures = json!({"type":"array","minItems":1,"maxItems":12,"items":schema("Bilddatei")});
     s["Umsortierung"] = object(
@@ -1282,7 +1282,7 @@ fn admin_schemas(s: &mut Value) {
         &["index", "fotos"],
     );
     s["Importformular"]["description"] = json!(
-        "index als JSON bis 4 MiB und alle Bilder mit eindeutigen Dateinamen senden. Zunächst ohne vorschau prüfen, danach dieselben Daten mit der zurückgegebenen vorschau übermitteln."
+        "index als JSON bis 4 MiB und alle Bilder mit eindeutigen Dateinamen senden. Zunächst ohne vorschau prüfen, danach dieselben Daten mit der zurückgegebenen vorschau übermitteln. Eine identische Wiederholung der Freigabe liefert das gespeicherte Ergebnis."
     );
     let result = complete(json!({"anzahl":count()}));
     s["Importergebnis"] = json!({"oneOf":[

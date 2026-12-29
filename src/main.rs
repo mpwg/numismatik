@@ -184,13 +184,19 @@ fn needs_marker(path: &Path, id: &str, initialize: bool) -> Result<bool> {
         path.is_file() && path.metadata()?.len() > 0,
         "Datenbank fehlt.",
     )?;
-    let db = open_archive(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    check_archive(&open_archive(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?)?;
+    Ok(false)
+}
+
+fn check_archive(db: &Connection) -> Result<()> {
     check(
         db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='coins'")?
             .exists([])?,
         "Archivschema fehlt.",
-    )?;
-    Ok(false)
+    )
 }
 
 fn write_marker(path: &Path, id: &str) -> Result<()> {
@@ -205,7 +211,7 @@ fn write_marker(path: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 fn schema_version(db: &Connection) -> Result<i64> {
     let version = db.query_one("PRAGMA user_version", [], |r| r.get(0))?;
@@ -237,22 +243,32 @@ fn migrate_schema(db: &mut Connection) -> Result<()> {
         if version < 5 {
             tx.execute_batch(listen::SCHEMA)?;
         }
-        if version == 6 {
+        if version < 7 {
+            if version == 6 {
+                tx.execute_batch(
+                    "ALTER TABLE containers ADD COLUMN cover TEXT REFERENCES pictures(id);",
+                )?;
+            } else if tx
+                .prepare("SELECT 1 FROM sqlite_schema WHERE name='coins'")?
+                .exists([])?
+            {
+                orte::migrate(&tx)?;
+            } else {
+                check(version == 0, "Ungültiges Datenbankschema.")?;
+                tx.execute_batch(include_str!("schema.sql"))?;
+            }
             tx.execute_batch(
-                "ALTER TABLE containers ADD COLUMN cover TEXT REFERENCES pictures(id);",
+                "UPDATE containers SET cover=p.id FROM pictures p
+                 WHERE containers.id=p.box AND p.side='einband';",
             )?;
-        } else if tx
-            .prepare("SELECT 1 FROM sqlite_schema WHERE name='coins'")?
-            .exists([])?
-        {
-            orte::migrate(&tx)?;
-        } else {
-            check(version == 0, "Ungültiges Datenbankschema.")?;
-            tx.execute_batch(include_str!("schema.sql"))?;
         }
+        // Version 8 ergänzt ausschließlich die Belege. Ein von Hand gewählter
+        // oder entfernter Einband aus Version 7 bleibt unverändert.
         tx.execute_batch(
-            "UPDATE containers SET cover=p.id FROM pictures p
-             WHERE containers.id=p.box AND p.side='einband';",
+            "CREATE TABLE operation_receipts (
+            preview TEXT PRIMARY KEY, digest TEXT NOT NULL,
+            result TEXT NOT NULL CHECK(json_valid(result))
+        ) STRICT;",
         )?;
         check(
             !tx.prepare("PRAGMA foreign_key_check")?.exists([])?
@@ -268,7 +284,7 @@ fn migrate_schema(db: &mut Connection) -> Result<()> {
 }
 
 fn init(path: &Path) -> Result<Connection> {
-    if !path.exists() {
+    if !path.try_exists()? {
         let mut f = fs::OpenOptions::new();
         #[cfg(unix)]
         {
@@ -277,7 +293,18 @@ fn init(path: &Path) -> Result<Connection> {
         }
         f.write(true).create_new(true).open(path)?;
     }
-    let mut db = connect(path)?;
+    prepare_archive(connect(path)?)
+}
+
+fn open_existing(path: &Path) -> Result<Connection> {
+    // Nach den Vorprüfungen kann der Pfad bereits fehlen oder auf eine leere
+    // Datei zeigen. Ohne CREATE öffnen und diese Verbindung weiterverwenden.
+    let db = connect(path)?;
+    check_archive(&db)?;
+    prepare_archive(db)
+}
+
+fn prepare_archive(mut db: Connection) -> Result<Connection> {
     let current = schema_version(&db)?;
     db.execute_batch("PRAGMA journal_mode=WAL;")?;
     if current != SCHEMA_VERSION {
@@ -384,8 +411,8 @@ async fn run() -> Result<()> {
         matches!(action, "migrate" | "init") || (action == "serve" && identity.is_none());
     let path = data_path(allow_create)?;
     check(allow_create || path.is_file(), "Datenbank fehlt.")?;
-    let assign = match identity {
-        Some(id) if needs_marker(&path, &id, action == "init")? => Some(id),
+    let assign = match identity.as_deref() {
+        Some(id) if needs_marker(&path, id, action == "init")? => Some(id),
         _ => None,
     };
     if action == "upgrade" {
@@ -403,8 +430,10 @@ async fn run() -> Result<()> {
     }
     let mut db = if read_only {
         read_current(&path)?
-    } else {
+    } else if allow_create && (identity.is_none() || assign.is_some()) {
         init(&path)?
+    } else {
+        open_existing(&path)?
     };
     if action == "mcp" || action == "import" {
         drop(db);
@@ -420,7 +449,7 @@ async fn run() -> Result<()> {
     } else {
         cli::run(&mut db, &args)?;
         if let Some(id) = assign {
-            write_marker(&path, &id)?;
+            write_marker(&path, id)?;
         }
         Ok(())
     }
@@ -429,6 +458,24 @@ async fn run() -> Result<()> {
 #[cfg(test)]
 mod volume_tests {
     use super::*;
+
+    #[test]
+    fn existing_archive_disappearing_after_marker_check_is_not_recreated() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("archiv.sqlite3");
+        drop(init(&path)?);
+        write_marker(&path, "test")?;
+        assert!(!needs_marker(&path, "test", false)?);
+        let original = dir.path().join("original.sqlite3");
+        fs::rename(&path, &original)?;
+        assert!(open_existing(&path).is_err());
+        assert!(!path.exists());
+        fs::write(&path, [])?;
+        assert!(open_existing(&path).is_err());
+        assert_eq!(fs::metadata(&path)?.len(), 0);
+        assert_eq!(schema_version(&open_existing(&original)?)?, SCHEMA_VERSION);
+        Ok(())
+    }
 
     #[test]
     fn only_explicit_init_can_identify_a_volume() -> Result<()> {

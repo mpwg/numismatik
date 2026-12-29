@@ -938,7 +938,11 @@ fn reorder_checks_the_whole_row_and_binds_the_preview_to_photos() -> crate::Resu
     let result = run(&plan)?;
     let backup = crate::connect(&dir.path().join(result["sicherung"].as_str().unwrap()))?;
     assert_eq!(store::coins(&backup, None)?, original);
-    assert_eq!(run(&plan).unwrap_err().status, 409);
+    drop(backup);
+    assert_eq!(run(&plan)?, result);
+    let mut changed_plan = plan.clone();
+    changed_plan["plaetze"][0]["version"] = json!(2);
+    assert_eq!(run(&changed_plan).unwrap_err().status, 409);
     let mut expected = original.clone();
     for (coin, target) in expected.iter_mut().zip([3, 5, 1]) {
         coin["fach"] = json!(target);
@@ -974,7 +978,13 @@ fn reorder_checks_the_whole_row_and_binds_the_preview_to_photos() -> crate::Resu
     update["vorschau"] = preview["vorschau"].clone();
     assert_eq!(send_pair(&update, 68).unwrap_err().status, 409);
     assert_eq!(store::collection(&db)?, before);
-    send_pair(&update, 67)?;
+    let receipt = send_pair(&update, 67)?;
+    assert_eq!(send_pair(&update, 67)?, receipt);
+    assert_eq!(send_pair(&update, 68).unwrap_err().status, 409);
+    assert_eq!(run(&update).unwrap_err().status, 409);
+    let mut changed_update = update.clone();
+    changed_update["plaetze"][0]["felder"]["jahr"] = json!(2002);
+    assert_eq!(send_pair(&changed_update, 67).unwrap_err().status, 409);
     let after = store::collection(&db)?;
     let coin = &after["muenzen"][0];
     assert_eq!(coin["id"], original[0]["id"]);
@@ -1045,6 +1055,25 @@ fn reorder_checks_the_whole_row_and_binds_the_preview_to_photos() -> crate::Resu
     assert_eq!(intake::reorder(&tx, &again, &pair)?["serie"], next);
     tx.commit()?;
     assert_eq!(store::coins(&db, None)?[0]["typSicher"], false);
+    // Ein Beleg bleibt nach weiteren Änderungen als ursprüngliche Antwort abrufbar.
+    assert_eq!(run(&plan)?, result);
+    assert_eq!(send_pair(&update, 67)?, receipt);
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM operation_receipts", [], |row| row
+            .get::<_, i64>(0))?,
+        3
+    );
+    assert_eq!(
+        std::fs::read_dir(dir.path())?
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("sicherung-") && name.ends_with(".sqlite3")
+            })
+            .count(),
+        3
+    );
     Ok(())
 }
 
@@ -1130,11 +1159,12 @@ fn checklist_migration_aborts_on_invalid_backup_or_schema() -> crate::Result<()>
     assert_eq!(crate::schema_version(&db)?, 3);
     assert!(db.prepare("SELECT * FROM drafts").is_err());
     assert!(db.prepare("SELECT * FROM checklists").is_err());
-    db.execute_batch("PRAGMA user_version=8")?;
+    let future = crate::SCHEMA_VERSION + 1;
+    db.pragma_update(None, "user_version", future)?;
     assert!(crate::init(&path).is_err());
     assert_eq!(
         db.query_one("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        8
+        future
     );
     Ok(())
 }
@@ -1471,6 +1501,45 @@ fn schema_five_keeps_drafts_pictures_lists_and_historical_receipts() -> crate::R
 }
 
 #[test]
+fn schema_seven_upgrade_preserves_cover_choice_and_protects_the_old_copy() -> crate::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.sqlite3");
+    let db = crate::init(&path)?;
+    db.execute_batch(
+        "DROP TABLE operation_receipts;
+        PRAGMA user_version=7;
+        INSERT INTO containers(id,name,kind) VALUES('TEST','Test','Album');
+        INSERT INTO pictures VALUES('pic','TEST',NULL,'einband',64,64,'dummy','png','');
+        INSERT INTO files VALUES('pic',X'01');
+        INSERT INTO previews VALUES('pic',X'01');",
+    )?;
+    drop(db);
+    for _ in 0..2 {
+        let db = crate::init(&path)?;
+        assert_eq!(crate::schema_version(&db)?, 8);
+        assert!(crate::orte::box_info(&db, "TEST")?["einband"].is_null());
+        assert!(!db.prepare("SELECT 1 FROM operation_receipts")?.exists([])?);
+    }
+    let backups = std::fs::read_dir(dir.path())?
+        .filter_map(Result::ok)
+        .filter(|f| {
+            f.file_name()
+                .to_string_lossy()
+                .starts_with("sicherung-migration-")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(backups.len(), 1);
+    let restored = crate::connect(&backups[0].path())?;
+    assert_eq!(crate::schema_version(&restored)?, 7);
+    assert!(
+        restored
+            .prepare("SELECT 1 FROM operation_receipts")
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn schema_five_fails_atomically_on_ambiguous_locations() -> crate::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("original.sqlite3");
@@ -1678,7 +1747,8 @@ fn schema_six_preserves_the_original_cover_and_container_version() -> crate::Res
     let path = dir.path().join("test.sqlite3");
     let db = crate::init(&path)?;
     db.execute_batch(
-        "ALTER TABLE containers DROP COLUMN cover;
+        "DROP TABLE operation_receipts;
+         ALTER TABLE containers DROP COLUMN cover;
          INSERT INTO containers(id,name,kind,version) VALUES('A','Test','Album',3);
          INSERT INTO pictures VALUES('pic','A',NULL,'einband',64,64,'1','png','');
          INSERT INTO files VALUES('pic',X'01');

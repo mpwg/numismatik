@@ -390,12 +390,37 @@ pub fn backup(db: &Connection, file: &Path) -> Result<()> {
         .ok_or_else(|| Error::bad("Zielordner fehlt."))?;
     let temp = tempfile::NamedTempFile::new_in(dir)?;
     {
+        use rusqlite::backup::{Backup, StepResult};
+
         let mut target = Connection::open(temp.path())?;
-        rusqlite::backup::Backup::new(db, &mut target)?.run_to_completion(
-            128,
-            Duration::from_millis(5),
-            None,
-        )?;
+        // Auf der tatsächlichen Quelle genau einen Lesestand festhalten.
+        // Im WAL dürfen andere Verbindungen während der Kopie weiter schreiben.
+        let snapshot = db
+            .is_autocommit()
+            .then(|| rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Deferred))
+            .transpose()?;
+        db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?
+            .exists([])?;
+        {
+            let copy = Backup::new(db, &mut target)?;
+            let mut retries = 0;
+            loop {
+                match copy.step(128)? {
+                    StepResult::Done => break,
+                    StepResult::More => continue,
+                    StepResult::Busy if retries < 3 => {
+                        retries += 1;
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    // Locked bedeutet, dass die Quelle selbst schreibt.
+                    // Dann kann nur der Aufrufer die Sperre auflösen.
+                    _ => return Err(Error::new(503, "Datenbank für Sicherung belegt.")),
+                }
+            }
+        }
+        if let Some(snapshot) = snapshot {
+            snapshot.commit()?;
+        }
         let (result, references) = integrity(&target)?;
         check(result == "ok" && references == 0, "Backup ungültig.")?;
     }
@@ -710,6 +735,43 @@ mod tests {
         db.execute_batch("INSERT INTO files VALUES('pic',X'01');")?;
         backup(&db, &path)?;
         assert_eq!(status(&crate::connect(&path)?)?["integritaet"], "ok");
+        Ok(())
+    }
+
+    #[test]
+    fn backup_preserves_read_snapshot_and_refuses_its_own_write_transaction() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.sqlite3");
+        let destination = dir.path().join("kopie.sqlite3");
+        let mut reader = crate::init(&path)?;
+        let writer = crate::connect(&path)?;
+        writer.execute(
+            "INSERT INTO containers(id,name,kind) VALUES('A','Alt','Album')",
+            [],
+        )?;
+        writer.execute_batch(
+            "CREATE TABLE fixture(data BLOB); INSERT INTO fixture VALUES(zeroblob(1048576));",
+        )?;
+        let snapshot = reader.transaction()?;
+        assert_eq!(store::boxes(&snapshot)?["A"]["name"], "Alt");
+        writer.execute("UPDATE containers SET name='Neu'", [])?;
+        backup(&snapshot, &destination)?;
+        assert!(!snapshot.is_autocommit());
+        snapshot.commit()?;
+        assert_eq!(
+            store::boxes(&crate::connect(&destination)?)?["A"]["name"],
+            "Alt"
+        );
+        assert_eq!(store::boxes(&reader)?["A"]["name"], "Neu");
+
+        let other = dir.path().join("andere.sqlite3");
+        let tx = reader.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        assert_eq!(backup(&tx, &other).unwrap_err().status, 503);
+        assert!(!other.exists());
+        tx.rollback()?;
+        backup(&reader, &other)?;
+        assert!(reader.is_autocommit());
+        assert_eq!(store::boxes(&crate::connect(&other)?)?["A"]["name"], "Neu");
         Ok(())
     }
 

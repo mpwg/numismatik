@@ -104,6 +104,49 @@ struct Change {
     back: Option<String>,
 }
 
+// Der Vorschauwert bindet auch den damaligen Bestand. Bei einer Wiederholung
+// lässt sich nur der Auftrag selbst erneut berechnen, denn die Buchung hat den
+// Bestand verändert. Diesen Abgleich deshalb vor der Versionsprüfung ausführen.
+#[derive(Clone)]
+pub(crate) struct Approval {
+    preview: String,
+    digest: String,
+}
+
+impl Approval {
+    pub(crate) fn new(preview: &str, request: &impl serde::Serialize) -> Result<Self> {
+        Ok(Self {
+            preview: preview.to_owned(),
+            digest: hex::encode(Sha256::digest(serde_json::to_vec(request)?)),
+        })
+    }
+
+    pub(crate) fn receipt(&self, db: &rusqlite::Connection) -> Result<Option<Value>> {
+        let Some((digest, result)) = db
+            .query_row(
+                "SELECT digest,result FROM operation_receipts WHERE preview=?",
+                [&self.preview],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        if digest != self.digest {
+            return Err(Error::new(409, "Die Vorschau passt nicht zum Auftrag."));
+        }
+        Ok(Some(serde_json::from_str(&result)?))
+    }
+
+    pub(crate) fn save(&self, db: &rusqlite::Connection, result: &Value) -> Result<()> {
+        db.execute(
+            "INSERT INTO operation_receipts(preview,digest,result) VALUES(?,?,?)",
+            params![self.preview, self.digest, serde_json::to_string(result)?],
+        )?;
+        Ok(())
+    }
+}
+
 /// Aufruf innerhalb einer IMMEDIATE-Transaktion. Auch die Vorschau prüft die
 /// echten Schreiboperationen, einschließlich Bildduplikaten und Typkonflikten.
 pub(crate) fn reorder(
@@ -112,10 +155,26 @@ pub(crate) fn reorder(
     photos: &[(String, photo::Picture)],
 ) -> Result<Value> {
     let mut request = args.clone();
-    let approval = request
+    let preview = request
         .as_object_mut()
         .ok_or_else(|| Error::bad("Auftrag fehlt."))?
         .remove("vorschau");
+    let approval = if let Some(key) = preview {
+        let token = key
+            .as_str()
+            .ok_or_else(|| Error::new(409, "Die Vorschau passt nicht zum Auftrag."))?;
+        let digests: Vec<_> = photos
+            .iter()
+            .map(|(side, pic)| (side, &pic.digest))
+            .collect();
+        let approval = Approval::new(token, &("umsortieren", &request, digests))?;
+        if let Some(result) = approval.receipt(db)? {
+            return Ok(result);
+        }
+        Some(approval)
+    } else {
+        None
+    };
     let plan: Order = serde_json::from_value(request.clone())
         .map_err(|_| Error::bad("Ungültige Fachzuordnung."))?;
     let mut batch = match (&plan.serie, &plan.bereich, &plan.album) {
@@ -296,7 +355,7 @@ pub(crate) fn reorder(
     ))?));
     let mut result = json!({"serie":series,"reihe":plan.reihe,"plaetze":moves,"vorschau":token});
     if let Some(ref key) = approval {
-        if key != &token {
+        if key.preview != token {
             return Err(Error::new(409, "Die Vorschau passt nicht zum Auftrag."));
         }
         result["sicherung"] = json!(crate::draft::backup(db)?);
@@ -342,7 +401,9 @@ pub(crate) fn reorder(
         "UPDATE containers SET updated=date('now') WHERE id=?",
         [album],
     )?;
-    if approval.is_none() {
+    if let Some(approval) = approval {
+        approval.save(db, &result)?;
+    } else {
         db.execute_batch("ROLLBACK TO tausch")?;
     }
     db.execute_batch("RELEASE tausch")?;
