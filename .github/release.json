@@ -1,10 +1,9 @@
 {
-  "version": "0.9.0",
-  "revision": "de5a7473706dadbdf891dd86d3359cc772586e59",
+  "version": "0.10.0",
+  "revision": "cc57cd0036bc27661fe4ef7dda2d987e5dbcb0bb",
   "notes": [
-    "Die Münzsammlung startet mit Suche, zuletzt erfassten Stücken und offenen Prüfungen. Albumminiaturen und digitale Blätter verbinden Münzen, Fächer und Prägeserien. Breite Blätter lassen sich auf dem Smartphone reihenweise öffnen.",
-    "Fünf Auswertungen zeigen Bestand, Mehrfachstücke, Serien und Jahrgänge, belegte Werte und Erfassungsqualität. Jede Kennzahl führt zu den zugehörigen Stücken.",
-    "Neue Fotos lassen sich direkt an vorhandenen Münzen speichern und später manuell oder im Chat prüfen. Für Änderungen im Chat gibt es eine Vorschau, eine Freigabe mit Versionsprüfung und eine Sicherung. Hauptbilder lassen sich nur als vollständiges Paar derselben Aufnahme auswählen.",
-    "Beim ersten Start stellt die Anwendung das Archiv auf SQLite-Schema 9 um. Die bisherige Fotohistorie bleibt erhalten. Vor der Migration erstellt der Dienst eine geprüfte Vollkopie. Dafür freien Platz in Größe des Archivs vorsehen."
+    "Preisvergleich mit getrennten Spannen für OeNB, Sammlerwert und Materialwert. Quellen und Bewertungsdatum lassen sich je Münze speichern.",
+    "Auswertungen gruppieren und filtern die Beträge nach Prägeserie, Jahrgang, Erfassungsserie oder Einzelstück. Der CSV-Export enthält die getrennten Spalten.",
+    "Die Beträge im Preisvergleich stehen mit Eurozeichen und vier Nachkommastellen am Dezimalkomma ausgerichtet."
   ]
 }
