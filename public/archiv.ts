@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { vergleichBetrag } from './vergleich.js';
 import {
   api, isCoin, isIssue, readCatalog, readStart, readStartImages, record, RequestError, session,
   pageSize, type StartPage, type StartImages,
@@ -1082,12 +1083,24 @@ function calculator(grams: number) {
   );
 }
 
+const vergleichFelder = [
+  ['oenbMin','oenbMax','OeNB'], ['sammlerMin','sammlerMax','Sammler'], ['materialMin','materialMax','Material'],
+] as const;
+
 function valuePanel(c: Coin) {
   const info = valuation(c);
   const t = types.get(c.typ);
   const dl = node('dl', {});
   const add = (name: string, ...content: Content[]) =>
     dl.append(node('dt', {}, name), node('dd', {}, ...content));
+  if (c.vergleichStand) {
+    add('Preisvergleich', c.vergleichSerie || 'Je Stück', ' · ', outputDate(c.vergleichStand));
+    for (const [von,bis,label] of vergleichFelder) {
+      const a = c[von], b = c[bis];
+      if (a != null && b != null) add(label, vergleichBetrag(a,b));
+    }
+    add('Grundlage',c.vergleichQuelle);
+  }
   add('OeNB', info?.bank ?? 'offen', info?.bank && ' · ', info?.bank && source(bankUrl, 'Umtausch'));
   const quote = info?.type.quote;
   add(
@@ -1447,6 +1460,15 @@ function edit(c: Coin) {
   field('beobachtung', 'Beobachtung', 'textarea');
   field('pruefen', 'Prüfauftrag', 'textarea');
   field('frage', 'Frage zur Begutachtung', 'textarea').value = drafts.get(c.id) ?? c.frage ?? '';
+
+  form.append(node('h3', {class:'wide'}, 'Preisvergleich je Stück in Euro'));
+  for (const [von,bis,label] of vergleichFelder) {
+    field(von, label+' von', 'number', { min:0, step:'any' });
+    field(bis, label+' bis', 'number', { min:0, step:'any' });
+  }
+  field('vergleichSerie','Prägeserie im Vergleich');
+  field('vergleichStand','Vergleichsstand','date');
+  field('vergleichQuelle','Vergleichsquelle','textarea');
   form.append(node('h3', { class: 'wide' }, 'Eigene Wertspanne'));
   const lo = field('wertMin', 'Von (EUR)', 'number', { min: 0, step: '0.01' });
   const hi = field('wertMax', 'Bis (EUR)', 'number', { min: 0, step: '0.01' });
@@ -1480,7 +1502,7 @@ function edit(c: Coin) {
     for (const [key, input] of inputs) {
       const value = input.value.trim();
       if (key === 'typSicher') update(key, value === 'true');
-      else if (key === 'jahr' || key === 'wertMin' || key === 'wertMax') {
+      else if (key === 'jahr' || key === 'wertMin' || key === 'wertMax' || key === 'oenbMin' || key === 'oenbMax' || key === 'sammlerMin' || key === 'sammlerMax' || key === 'materialMin' || key === 'materialMax') {
         if (input instanceof HTMLInputElement) update(key, value ? input.valueAsNumber : null);
       } else if (key === 'jahrStatus') {
         const state = yearStates.find((option) => option === value);

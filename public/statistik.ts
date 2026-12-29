@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { vergleich, vergleichBetrag, eurobetrag } from './vergleich.js';
 import { node, span } from './dom.js';
 import { bewertung, standort, titel, year, type Coin, type Collection } from './export.js';
 import { address, coinPath, paths } from './navigation.js';
@@ -8,7 +9,7 @@ const berichte = {
   bestand: ['Bestand', 'Länder, Nennwerte, Jahrzehnte und Alben'],
   mehrfach: ['Mehrfachstücke', 'Gleichen Typ und Jahrgang vergleichen'],
   jahrgaenge: ['Serien & Jahrgänge', 'Bestätigte Jahrgänge je Prägeserie'],
-  wert: ['Wert & Quellen', 'Belegte Einzelspannen und ihre Abdeckung'],
+  wert: ['Wert & Quellen', 'OeNB, Sammler, Material und Einzelwerte'],
   qualitaet: ['Erfassungsqualität', 'Fotos, Typen und Jahrgänge'],
 } as const;
 type Bereich = keyof typeof berichte;
@@ -19,7 +20,6 @@ interface Gruppe {
 }
 
 const sortieren = new Intl.Collator('de', { numeric: true }).compare;
-const euro = new Intl.NumberFormat('de-AT', { style: 'currency', currency: 'EUR' });
 const anzahl = (n: number) => n + (n === 1 ? ' Münze' : ' Münzen');
 const jahrOffen = 'Jahrgang unsicher';
 const gruppe = (key: string, name: string, coins: Coin[]): Gruppe => ({ key, name, coins });
@@ -103,7 +103,7 @@ export function statistik(daten: Collection) {
 }
 
 function spanne(min: number, max: number) {
-  return min === max ? euro.format(min) : euro.formatRange(min, max);
+  return vergleichBetrag(min, max);
 }
 
 const link = (href: string, text: string) => node('a', { class: 'stats-link', href }, text);
@@ -162,7 +162,7 @@ export function renderStatistik(
       bestand: anzahl(total),
       mehrfach: s.mehrfach.length === 1 ? '1 Gruppe' : s.mehrfach.length + ' Gruppen',
       jahrgaenge: s.serien.length === 1 ? '1 Serie' : s.serien.length + ' Serien',
-      wert: s.bewertet.coins.length + ' bewertet',
+      wert: daten.muenzen.filter(c => c.vergleichStand).length + ' mit Preisvergleich',
       qualitaet: '',
     };
     kopf('Auswertungen', 'Gesamter Bestand · ' + anzahl(total));
@@ -201,7 +201,7 @@ export function renderStatistik(
     }
     if (bereich === 'wert') {
       if (filter === s.katalog.key && m.preis != null) {
-        betrag = euro.format(m.preis);
+        betrag = eurobetrag(m.preis);
         angaben.push('Katalog · sehr schön');
       } else if (belegt(c)) {
         betrag = spanne(c.wertMin!, c.wertMax!);
@@ -284,6 +284,7 @@ export function renderStatistik(
       abschnitt('Zu prüfen', [kennzahl(s.ohneSerie)]);
       break;
     case 'wert':
+      container.append(vergleich(daten, open));
       container.append(node('a', { class: 'stats-sum', href: ziel(s.bewertet.key) },
         'Summe der belegten Einzelwerte',
         node('strong', {}, s.summe ? spanne(s.summe[0], s.summe[1]) : 'Noch keine Belege'),

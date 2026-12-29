@@ -61,8 +61,21 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         "pruefen",
         "wertQuelle",
         "wertStand",
+        "vergleichStand",
+        "vergleichQuelle",
+        "vergleichSerie",
     ] {
         edit[field] = json!({"type":"string","maxLength":2000});
+    }
+    for key in [
+        "oenbMin",
+        "oenbMax",
+        "sammlerMin",
+        "sammlerMax",
+        "materialMin",
+        "materialMax",
+    ] {
+        edit[key] = json!({"type":["number","null"],"minimum":0});
     }
     let mut correction = edit.clone();
     correction

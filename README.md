@@ -359,3 +359,9 @@ Der Server ist in Rust geschrieben. Cargo kompiliert über `build.rs` die TypeSc
 Immer die neueste stabile TypeScript-Version einsetzen. Vor Änderungen `bun info typescript version` prüfen, gegebenenfalls mit `bun add --dev --exact typescript@latest` aktualisieren und die Lockdatei mitführen. Als Ausgabeziel dient `ESNext`. Nach Updates in WebKit und Chromium testen.
 
 Lizenz [AGPL-3.0-or-later](LICENSE). Die Fußzeile im Katalog und in der Fotoaufnahme zeigt die laufende Programmversion und verlinkt das öffentliche GitHub-Repository. Beide Angaben stammen aus `Cargo.toml`. Der Quellcode ist auf GitHub verfügbar. Der Archivserver bietet keinen direkten Quellcode-Download an.
+
+### Preisvergleich
+
+Unter **Auswertungen → Wert & Quellen** nach Prägeserie, Jahrgang, erster Erfassungsserie oder Einzelstück gruppieren. Die Suche und die Auswahl der Wertart begrenzen auch die Summen. Die Sortierung nach Betrag verwendet die Obergrenze. Jedes Stück zählt je Wertart höchstens einmal. Die drei Beträge sind Alternativen. Leere Spannen zählen nicht, ein belegter Nullwert zählt.
+
+Unter **Bearbeiten → Preisvergleich** oder per Münzkorrektur jeweils beide Grenzen in Euro setzen oder mit zwei leeren Feldern löschen. Die Felder heißen `oenbMin/Max`, `sammlerMin/Max` und `materialMin/Max`. Für einen festen Umtauschbetrag beide Grenzen gleich setzen. `vergleichQuelle` und `vergleichStand` (JJJJ-MM-TT) gelten für die gesamte Zeile, `vergleichSerie` präzisiert die Ausgabe. Die Zahlen sind Momentaufnahmen. Bei einer Neubestimmung die Werte mitprüfen. Der normale CSV-Export enthält separate Spalten. Eigene belegte Einzelwerte bleiben unabhängig.
