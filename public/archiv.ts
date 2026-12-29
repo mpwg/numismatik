@@ -1810,12 +1810,23 @@ function showStart(data: StartPage) {
   );
   controls.forEach(control => { control.disabled = true; });
   pendingSearch();
-  const focused = document.activeElement?.closest<HTMLAnchorElement>('#comparison a[data-id]');
-  if (data.muenzen.length) comparisonRows(data.muenzen, readStartImages().catch(() => null));
-  if (focused) {
-    Array.from($('comparison').querySelectorAll<HTMLAnchorElement>('a[data-id]'))
-      .find(link => link.dataset.id === focused.dataset.id && link.className === focused.className)
-      ?.focus({ preventScroll: true });
+  if (data.muenzen.length) {
+    const images = readStartImages().catch(() => null);
+    const rows = $('comparison').querySelectorAll('article');
+    // Die Links bleiben im Dokument, auch wenn gerade jemand Tab oder die Maustaste drückt.
+    if (rows.length === data.muenzen.length) {
+      data.muenzen.forEach((c, i) => {
+        const item = rows[i];
+        item.querySelector('.picker')!.replaceWith(picker(c));
+        item.querySelector('.pair')!.replaceChildren(...imageSides.map(s => crop(c, s, false, i < 4 ? images : undefined)));
+        item.querySelector('.entry')!.append(coinSeries(c));
+        const tag = rating(c);
+        item.querySelector('.tag')!.replaceWith(tag);
+        const hint = valueHint(c);
+        if (hint) tag.after(hint);
+        item.querySelector('.money')!.prepend(priceInfo(c));
+      });
+    } else comparisonRows(data.muenzen, images);
   }
   $('loading').hidden = true;
   if (!performance.getEntriesByName('start-bereit').length) performance.mark('start-bereit');

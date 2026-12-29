@@ -397,6 +397,25 @@ def links_before_main(context):
     page.close()
 
 
+def details_focus_survives_startup(context):
+    page = context.new_page()
+    page.set_default_timeout(10000)
+    delayed = []
+    page.route("**/archiv.js", delayed.append, times=1)
+    page.goto("/", wait_until="commit")
+    details = page.locator("#comparison .money a[data-id=M0001]")
+    expect(details).to_be_visible()
+    details.focus()
+    expect(details).to_be_focused()
+    delayed.pop().continue_()
+    expect(page.locator("#export")).to_be_enabled()
+    page.wait_for_function("() => performance.getEntriesByName('katalog-bereit').length === 1")
+    expect(details).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator("#detail")).to_be_visible()
+    page.close()
+
+
 def run(browser, width, height):
     with archive() as origin, browser.new_context(
         base_url=origin, viewport={"width": width, "height": height}, is_mobile=width == 390,
@@ -415,6 +434,7 @@ def run(browser, width, height):
         invalid_responses(page, paths)
         first_page(page, paths)
         links_before_main(context)
+        details_focus_survives_startup(context)
         assert not errors, errors
 
 

@@ -38,8 +38,8 @@ function present(data: StartPage, role: Role) {
           span('id', c.id), node('strong', {}, titel(c, data.ausgaben[c.typ]) + ' · ' + year(c)),
           span('place', [c.land, standort(c)].filter(Boolean).join(' · ')))),
         node('a', { ...link, class: 'observ' }, span('tag', c.einschaetzung),
-          span('quality', c.erhaltung), span('comment', c.beobachtung)),
-        node('div', { class: 'money' }, node('a', link, 'Details ↗')));
+          c.erhaltung && span('quality', c.erhaltung), span('comment', c.beobachtung)),
+        node('div', { class: 'money' }, node('a', { ...link, 'aria-label': 'Details zu ' + c.id }, 'Details ↗')));
     }),
   );
   element('loading').hidden = true;
