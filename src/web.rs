@@ -9,7 +9,14 @@ mod operations;
 mod reports;
 #[path = "snapshots.rs"]
 mod snapshots;
-use crate::{Error, Result, check, cli, connect, listen, photo, store};
+use crate::{
+    Error, Result, check, cli,
+    db::{
+        self,
+        repository::{self, ImageKind},
+    },
+    listen, photo, store,
+};
 use access::Role;
 use axum::{
     Json, Router,
@@ -20,7 +27,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -205,35 +212,28 @@ impl App {
         });
     }
 
-    async fn transaction<T: Send + 'static>(
+    async fn read<T: Send + 'static>(
         &self,
-        write: bool,
         op: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let path = self.db.clone();
-        let reply = blocking(move || {
-            let mut db = connect(&path)?;
-            let behavior = if write {
-                TransactionBehavior::Immediate
-            } else {
-                TransactionBehavior::Deferred
-            };
-            let tx = db.transaction_with_behavior(behavior)?;
-            let result = op(&tx)?;
-            tx.commit()?;
-            Ok(result)
-        })
-        .await?;
-        if write {
-            self.prepare_views();
-        }
+        blocking(move || db::read(&path, op)).await
+    }
+
+    async fn write<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let path = self.db.clone();
+        let reply = blocking(move || db::write(&path, op)).await?;
+        self.prepare_views();
         Ok(reply)
     }
 }
 
 async fn health(State(app): State<App>) -> Result<Json<Value>> {
-    app.transaction(false, |db| {
-        db.query_one("SELECT EXISTS(SELECT 1 FROM batches)", [], |_| Ok(()))?;
+    app.read(|db| {
+        repository::health(db)?;
         Ok(Json(json!({"ok":true})))
     })
     .await
@@ -287,47 +287,35 @@ async fn index(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
 }
 
 async fn scoped(app: App, id: String, scope: store::Scope) -> Result<Json<Value>> {
-    app.transaction(false, move |db| store::scoped_view(db, &id, scope))
+    app.read(move |db| store::scoped_view(db, &id, scope))
         .await
         .map(Json)
 }
 
 async fn coin_view(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
-    app.transaction(false, move |db| store::coin_view(db, &id))
+    app.read(move |db| store::coin_view(db, &id))
         .await
         .map(Json)
 }
 
-async fn specimen(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
-    app.transaction(false, move |db| {
-        let number = store::coin_number(&id)?;
-        let coin = store::coins(db, Some(number))?
-            .pop()
-            .filter(|c| c["id"] == id)
-            .ok_or_else(|| Error::new(404, "Münze fehlt."))?;
-        let issue: String = db.query_one(
-            "SELECT details FROM types WHERE id=?",
-            [coin["typ"].as_str()],
-            |r| r.get(0),
-        )?;
-        Ok(Json(
-            json!({"muenze":coin,"ausgabe":serde_json::from_str::<Value>(&issue)?}),
-        ))
-    })
-    .await
+async fn specimen(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<repository::Specimen>> {
+    app.read(move |db| repository::specimen(db, &id))
+        .await
+        .map(Json)
 }
 
 async fn one_list(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
-    app.transaction(false, move |db| listen::one(db, &id))
-        .await
-        .map(Json)
+    app.read(move |db| listen::one(db, &id)).await.map(Json)
 }
 
 async fn lists(State(app): State<App>) -> Result<Json<Value>> {
-    app.transaction(false, listen::all).await.map(Json)
+    app.read(listen::all).await.map(Json)
 }
 async fn create_list(State(app): State<App>, Json(data): Json<Value>) -> Result<Json<Value>> {
-    app.transaction(true, move |db| listen::create(db, &data))
+    app.write(move |db| listen::create(db, &data))
         .await
         .map(Json)
 }
@@ -337,7 +325,7 @@ async fn edit_list(
     method: Method,
     Json(data): Json<Value>,
 ) -> Result<Json<Value>> {
-    app.transaction(true, move |db| {
+    app.write(move |db| {
         if method == Method::DELETE {
             listen::remove(db, &id, &data)
         } else {
@@ -353,14 +341,12 @@ async fn edit_entry(
     method: Method,
     Json(data): Json<Value>,
 ) -> Result<Json<Value>> {
-    app.transaction(true, move |db| {
-        listen::entry(db, &id, &item, &data, method == Method::DELETE)
-    })
-    .await
-    .map(Json)
+    app.write(move |db| listen::entry(db, &id, &item, &data, method == Method::DELETE))
+        .await
+        .map(Json)
 }
 async fn series(State(app): State<App>) -> Result<Json<Value>> {
-    app.transaction(false, |db| {
+    app.read(|db| {
         let series = store::batches(db, None)?;
         let boxes = store::box_rows(db, None)?;
         Ok(Json(json!({"serien": series, "alben": boxes})))
@@ -372,24 +358,22 @@ async fn edit(
     Path(id): Path<String>,
     Json(data): Json<Value>,
 ) -> Result<Json<Value>> {
-    app.transaction(true, move |db| {
-        Ok(Json(json!({"muenze":store::change(db,&id,&data)?})))
-    })
-    .await
+    app.write(move |db| Ok(Json(json!({"muenze":store::change(db,&id,&data)?}))))
+        .await
 }
 async fn edit_count(
     State(app): State<App>,
     Path(id): Path<String>,
     Json(data): Json<Value>,
 ) -> Result<Json<Value>> {
-    app.transaction(true, move |db| {
+    app.write(move |db| {
         let series = store::change_count(db, &id, &data)?;
         Ok(Json(json!({"serie": series})))
     })
     .await
 }
 async fn read_draft(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
-    app.transaction(false, move |db| {
+    app.read(move |db| {
         let mut data = crate::draft::read(db, &id)?;
         if data["serie"]["status"] == "offen" {
             data["ausgaben"] = store::issues(db)?;
@@ -404,18 +388,16 @@ async fn save_draft(
     Path(id): Path<String>,
     Json(data): Json<Value>,
 ) -> Result<Json<Value>> {
-    app.transaction(true, move |db| {
-        crate::draft::run(db, &id, "speichern", &data)
-    })
-    .await
-    .map(Json)
+    app.write(move |db| crate::draft::run(db, &id, "speichern", &data))
+        .await
+        .map(Json)
 }
 async fn apply(
     State(app): State<App>,
     Path((id, action)): Path<(String, String)>,
     Json(data): Json<Value>,
 ) -> Result<Json<Value>> {
-    app.transaction(true, move |db| crate::draft::run(db, &id, &action, &data))
+    app.write(move |db| crate::draft::run(db, &id, &action, &data))
         .await
         .map(Json)
 }
@@ -506,7 +488,7 @@ async fn upload(State(app): State<App>, mut form: Multipart) -> Result<(StatusCo
             .collect::<Result<Vec<_>>>()
     })
     .await?;
-    app.transaction(true, move |db| {
+    app.write(move |db| {
         let uid = store::new_batch(db, &fields, &images)?;
         Ok((
             StatusCode::CREATED,
@@ -516,27 +498,13 @@ async fn upload(State(app): State<App>, mut form: Multipart) -> Result<(StatusCo
     .await
 }
 async fn thumbnail(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
-    let raw = app
-        .transaction(false, move |db| crate::thumbnails::read(db, &id))
-        .await?;
+    let raw = app.read(move |db| crate::thumbnails::read(db, &id)).await?;
     Ok(([(header::CONTENT_TYPE, "image/jpeg")], raw).into_response())
 }
 
-async fn image(app: App, id: String, small: bool) -> Result<Response> {
-    let sql = if small {
-        "SELECT avif FROM previews WHERE id=?"
-    } else {
-        "SELECT avif FROM files WHERE id=?"
-    };
-    let raw: Vec<u8> = app
-        .transaction(false, move |db| {
-            use rusqlite::OptionalExtension;
-            db.query_one(sql, [id], |row| row.get(0))
-                .optional()?
-                .ok_or_else(|| Error::new(404, "Bild fehlt."))
-        })
-        .await?;
-    Ok(([(header::CONTENT_TYPE, "image/avif")], raw).into_response())
+async fn image(app: App, id: String, kind: ImageKind) -> Result<Response> {
+    let image = app.read(move |db| repository::image(db, &id, kind)).await?;
+    Ok(([(header::CONTENT_TYPE, "image/avif")], image.avif).into_response())
 }
 async fn export(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
     check(
@@ -545,7 +513,7 @@ async fn export(State(app): State<App>, Path(id): Path<String>) -> Result<Respon
     )?;
     let filename = format!("attachment; filename=serie-{id}.tar.gz");
     let file = app
-        .transaction(false, move |db| {
+        .read(move |db| {
             let mut f = tempfile::tempfile()?;
             cli::bundle(db, &id, &mut f)?;
             f.flush()?;
@@ -591,6 +559,12 @@ const ASSETS: &[(&str, &[u8])] = &[
     ),
     ("/orte.css", include_bytes!("../public/orte.css")),
     ("/archiv.css", include_bytes!("../public/archiv.css")),
+    (
+        "/stueckfotos.css",
+        include_bytes!("../public/stueckfotos.css"),
+    ),
+    ("/statistik.css", include_bytes!("../public/statistik.css")),
+    ("/alben.css", include_bytes!("../public/alben.css")),
     ("/listen.css", include_bytes!("../public/listen.css")),
     (
         "/aufnahme/aufnahme.css",
@@ -666,16 +640,16 @@ fn page(template: &str) -> axum::routing::MethodRouter<App> {
     );
     let html = Bytes::from(html);
     get(move |uri: axum::http::Uri| {
-        let response =
-            if matches!(uri.path(), "/" | "/muenzen" | "/index.html") && uri.query().is_none() {
-                (
-                    [(header::CONTENT_SECURITY_POLICY, policy.clone())],
-                    axum::response::Html(start.clone()),
-                )
-                    .into_response()
-            } else {
-                axum::response::Html(html.clone()).into_response()
-            };
+        let response = if matches!(uri.path(), "/muenzen" | "/index.html") && uri.query().is_none()
+        {
+            (
+                [(header::CONTENT_SECURITY_POLICY, policy.clone())],
+                axum::response::Html(start.clone()),
+            )
+                .into_response()
+        } else {
+            axum::response::Html(html.clone()).into_response()
+        };
         async move { response }
     })
 }
@@ -700,14 +674,12 @@ async fn session(axum::Extension(role): axum::Extension<Role>) -> Json<Value> {
 }
 
 async fn status(State(app): State<App>) -> Result<Json<Value>> {
-    app.transaction(false, cli::status).await.map(Json)
+    app.read(cli::status).await.map(Json)
 }
 
 async fn backup(State(app): State<App>) -> Result<Json<Value>> {
-    app.transaction(false, |db| {
-        Ok(Json(json!({"sicherung":crate::draft::backup(db)?})))
-    })
-    .await
+    app.read(|db| Ok(Json(json!({"sicherung":crate::draft::backup(db)?}))))
+        .await
 }
 
 fn step(action: &'static str) -> axum::routing::MethodRouter<App> {
@@ -738,11 +710,11 @@ pub(crate) fn router(state: App) -> Router {
         .route("/api/muenzen/{id}", patch(edit))
         .route(
             "/api/fotos/{id}",
-            get(|State(a), Path(id)| image(a, id, false)),
+            get(|State(a), Path(id)| image(a, id, ImageKind::Full)),
         )
         .route(
             "/api/vorschau/{id}",
-            get(|State(a), Path(id)| image(a, id, true)),
+            get(|State(a), Path(id)| image(a, id, ImageKind::Preview)),
         )
         .route(
             "/api/serien",
@@ -756,6 +728,8 @@ pub(crate) fn router(state: App) -> Router {
         .route("/api/serien/{id}/{action}", post(apply));
     for path in [
         "/vergleich",
+        "/alben",
+        "/auswertungen",
         "/muenzen",
         "/muenzen/{id}",
         "/serien",
@@ -817,11 +791,11 @@ pub(crate) fn router(state: App) -> Router {
         .route("/api/v1/muenzen/{id}", get(specimen).patch(edit))
         .route(
             "/api/v1/fotos/{id}",
-            get(|State(a), Path(id)| image(a, id, false)),
+            get(|State(a), Path(id)| image(a, id, ImageKind::Full)),
         )
         .route(
             "/api/v1/vorschau/{id}",
-            get(|State(a), Path(id)| image(a, id, true)),
+            get(|State(a), Path(id)| image(a, id, ImageKind::Preview)),
         )
         .route(
             "/api/v1/aufnahmen",

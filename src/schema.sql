@@ -67,3 +67,16 @@ CREATE TABLE IF NOT EXISTS receipts (
  UNIQUE(batch,version,preview)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS receipts_batch ON receipts(batch);
+-- Ein Zusatzfoto oder ein gemeinsam aufgenommenes Paar gehört immer genau
+-- einem vorhandenen Stück. Es hat weder einen Aufnahmeort noch eine Blattserie.
+CREATE TABLE IF NOT EXISTS supplements (
+ id TEXT PRIMARY KEY REFERENCES pictures(id),
+ num INTEGER NOT NULL REFERENCES coins(num),
+ kind TEXT NOT NULL CHECK(kind IN ('vorn','hinten','detail','rand','paar')),
+ back TEXT UNIQUE REFERENCES pictures(id),
+ created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ pending INTEGER NOT NULL DEFAULT 1 CHECK(pending IN (0,1)),
+ topics TEXT NOT NULL CHECK(json_valid(topics) AND json_type(topics)='array'),
+ CHECK((kind='paar')=(back IS NOT NULL) AND id IS NOT back)
+) STRICT;
+CREATE INDEX IF NOT EXISTS supplements_coin ON supplements(num,pending);

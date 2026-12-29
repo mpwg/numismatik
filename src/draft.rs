@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Sämtliche Schreibaufrufe laufen in einer IMMEDIATE-Transaktion.
-use crate::{Error, Result, check, cli, connect, orte, store};
+use crate::{Error, Result, check, cli, db, orte, store};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -73,7 +73,7 @@ fn backup_file(db: &Connection, migration: bool) -> Result<String> {
         "sicherung"
     };
     let name = format!("{prefix}-{}.sqlite3", Uuid::new_v4().simple());
-    cli::backup(&connect(path)?, &path.with_file_name(&name))?;
+    cli::backup(&db::inspect(path)?, &path.with_file_name(&name))?;
     if !migration {
         crate::retention::register(path, &name)?;
     }
@@ -284,10 +284,8 @@ pub fn run(db: &Connection, id: &str, action: &str, args: &Value) -> Result<Valu
     check(version > 0, "Zuerst den Entwurf speichern.")?;
     check_photos(&current["serie"], &current["ergebnis"])?;
     if action == "pruefen" {
-        db.execute_batch("SAVEPOINT simulation")?;
-        let simulation = store::apply_batch(db, id, &current["ergebnis"]);
-        db.execute_batch("ROLLBACK TO simulation; RELEASE simulation")?;
-        let mut result = simulation?;
+        let mut result =
+            crate::db::simulate(db, |db| store::apply_batch(db, id, &current["ergebnis"]))?;
         if let Some(items) = result["zuordnungen"].as_array_mut() {
             for item in items {
                 if item["neu"] == true {

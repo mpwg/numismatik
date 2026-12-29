@@ -97,6 +97,8 @@ export const isIssue = (v: unknown): v is CoinType =>
 
 export function isCoin(v: unknown): v is Coin {
   return versioned(v) && identifier(v.typ) && typeof v.typSicher === 'boolean' &&
+    (v.fotoAuftraege === undefined || (Array.isArray(v.fotoAuftraege) && v.fotoAuftraege.every(identifier))) &&
+    (v.neueFotos === undefined || (Number.isSafeInteger(v.neueFotos) && Number(v.neueFotos) >= 0)) &&
     (v.jahr === null || Number.isSafeInteger(v.jahr)) && typeof v.jahrStatus === 'string' &&
     typeof v.land === 'string' && typeof v.ausgewaehlt === 'boolean' && capture(v) &&
     Array.isArray(v.aufnahmen) && v.aufnahmen.every(a => record(a) && identifier(a.serie) && capture(a, true));

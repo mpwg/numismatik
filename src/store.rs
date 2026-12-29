@@ -460,11 +460,16 @@ fn selected_coins(
     };
     json_rows(
         db,
-        &format!("SELECT json_set(m.details, '$.id',printf('M%04d',m.num),
+        &format!("SELECT json_patch(json_set(m.details, '$.id',printf('M%04d',m.num),
             '$.album',coalesce(m.box,a.box), '$.blatt',a.sheet, '$.bereich',m.area, '$.reihe',m.row_no, '$.fach',m.pocket,
             {captures}
             '$.lage',m.position, '$.typ',m.type_id, '$.fotoVorn',m.front,
-            '$.fotoHinten',m.back, '$.version',m.version)
+            '$.fotoHinten',m.back, '$.version',m.version),
+            json_object('neueFotos',nullif((SELECT count(*) FROM supplements s
+                WHERE s.num=m.num AND s.pending=1),0),
+              'fotoAuftraege',json(nullif((SELECT json_group_array(DISTINCT j.value)
+                FROM supplements s, json_each(s.topics) j
+                WHERE s.num=m.num AND s.pending=1),'[]'))))
          FROM coins m LEFT JOIN areas a ON m.area=a.id
          WHERE {condition} ORDER BY m.num"),
         args,
@@ -521,7 +526,8 @@ pub fn scoped_view(db: &Connection, id: &str, scope: Scope) -> Result<Value> {
             out["fotos"] = by_id(photos)?;
             selected_coins(
                 db,
-                "m.num IN (SELECT num FROM captures WHERE front=?1 OR back=?1)",
+                "m.num IN (SELECT num FROM captures WHERE front=?1 OR back=?1
+                    UNION SELECT num FROM supplements WHERE id=?1 OR back=?1)",
                 [id],
                 true,
             )?
@@ -548,14 +554,12 @@ pub fn scoped_view(db: &Connection, id: &str, scope: Scope) -> Result<Value> {
             }
         }
     };
-    let mut query = db.prepare("SELECT details FROM types WHERE id=?")?;
     for coin in &coins {
         let kind = coin["typ"]
             .as_str()
             .ok_or_else(|| Error::bad("Typ fehlt."))?;
         if out["ausgaben"].get(kind).is_none() {
-            let raw: String = query.query_one([kind], |r| r.get(0))?;
-            out["ausgaben"][kind] = serde_json::from_str(&raw)?;
+            out["ausgaben"][kind] = issue(db, kind)?;
         }
     }
     out["muenzen"] = Value::Array(coins);
@@ -578,14 +582,20 @@ pub fn coin_view(db: &Connection, id: &str) -> Result<Value> {
     let kind = coin["typ"]
         .as_str()
         .ok_or_else(|| Error::bad("Typ fehlt."))?;
-    let details: String =
-        db.query_one("SELECT details FROM types WHERE id=?", [kind], |r| r.get(0))?;
-    out["ausgaben"][kind] = serde_json::from_str(&details)?;
+    out["ausgaben"][kind] = issue(db, kind)?;
     out["fotos"] = by_id(json_rows(db, &format!("{PHOTO_SELECT}
         WHERE p.id IN (SELECT front FROM captures WHERE num=?1 UNION SELECT back FROM captures WHERE num=?1
-        UNION SELECT front FROM coins WHERE num=?1 UNION SELECT back FROM coins WHERE num=?1)"), [num])?)?;
+        UNION SELECT front FROM coins WHERE num=?1 UNION SELECT back FROM coins WHERE num=?1
+        UNION SELECT id FROM supplements WHERE num=?1 UNION SELECT back FROM supplements WHERE num=?1)"), [num])?)?;
     out["muenzen"] = Value::Array(vec![coin]);
     Ok(out)
+}
+
+pub(crate) fn issue(db: &Connection, id: &str) -> Result<Value> {
+    let details: String = db
+        .prepare_cached("SELECT details FROM types WHERE id=?")?
+        .query_one([id], |r| r.get(0))?;
+    Ok(serde_json::from_str(&details)?)
 }
 
 pub fn issues(db: &Connection) -> Result<Value> {
@@ -670,11 +680,22 @@ pub fn coin_number(ident: &str) -> Result<i64> {
 }
 
 pub fn change(db: &Connection, ident: &str, patch: &Value) -> Result<Value> {
+    apply_change(db, ident, patch, None)
+}
+
+/// Eine Fotoprüfung kann zusätzlich offene Fragen erledigen. Sie erhält
+/// mit den freigegebenen Korrekturen zusammen genau eine Stückversion.
+pub(crate) fn apply_change(
+    db: &Connection,
+    ident: &str,
+    patch: &Value,
+    previous_photos: Option<&Value>,
+) -> Result<Value> {
     let n = coin_number(ident)?;
     let fields = patch
         .as_object()
         .filter(|m| {
-            m.len() > 1
+            (m.len() > 1 || previous_photos.is_some())
                 && m.contains_key("version")
                 && m.keys()
                     .all(|k| k == "version" || k == "typ" || EDITABLE.contains(&k.as_str()))
@@ -719,8 +740,11 @@ pub fn change(db: &Connection, ident: &str, patch: &Value) -> Result<Value> {
     }
     validate_details(&mut details)?;
     // Bestehende Datensätze können mit einer anderen JSON-Sortierung gespeichert sein.
-    if details != previous || new_type != original_type {
+    if details != previous || new_type != original_type || previous_photos.is_some() {
         previous["typ"] = json!(original_type);
+        if let Some(photos) = previous_photos {
+            previous["zusatzfotos"] = photos.clone();
+        }
         db.execute(
             "INSERT INTO changes(num,version,previous) VALUES(?,?,?)",
             params![n, version, serde_json::to_string(&previous)?],

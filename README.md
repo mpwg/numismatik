@@ -1,7 +1,38 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Numismatik
 
-Privates Münzarchiv zum Selbsthosten. Das responsive Web-Frontend dient der Suche nach Exemplaren, dem Vergleich von Wertspannen und der Auswahl für eine Begutachtung. Eine SQLite-Datei hält den gemeinsamen Bestand einschließlich AVIF-Fotos, vorberechneten Vorschauen, Fotozuordnungen und früheren Bearbeitungsständen. Das Projekt enthält keine Sammlung.
+Privates Münzarchiv zum Selbsthosten. Du kannst deine Sammlung nach Alben und Prägeserien durchsuchen, Münzen vergleichen und offene Bestimmungen prüfen. Am Smartphone lassen sich direkt am Stück neue Fotos ergänzen. Eine SQLite-Datei hält den gemeinsamen Bestand einschließlich AVIF-Fotos, Vorschauen, Zuordnungen und früheren Bearbeitungsständen. Das Projekt enthält keine Sammlung.
+
+[Mit Docker starten](#lokal-mit-docker) · [Eine Münze neu fotografieren](#eine-münze-neu-fotografieren-und-prüfen) · [Eine Serie erfassen](#eine-aufnahmeserie-erfassen) · [Codex einrichten](#aus-codex-steuern) · [Archiv sichern](#administration-und-sicherung)
+
+## Münzsammlung
+
+Das Logo öffnet die **Übersicht**. Am Desktop findest du die Hauptbereiche und Werkzeuge in der Seitenleiste, am Smartphone unter **Menü**.
+
+| Unterseite | Hier findest du |
+| --- | --- |
+| **Übersicht** `/` | Suche, zuletzt erfasste Münzen und offene Aufgaben. Die Suche öffnet die Münzliste unter `/muenzen`. |
+| **Alben** `/alben` | Alben, Blattminiaturen und die Münzen in jedem Fach. |
+| **Serien** `/serien` | Die Prägeserien der Sammlung und die zugehörigen Stücke. |
+| **Zu prüfen** `/pruefliste` | Offene Bestimmungen und vorgemerkte Fotos. Jede betroffene Münze zählt einmal, auch bei mehreren Prüfgründen. |
+
+**Vom Stück zum Album.** Öffne eine Münze, etwa `/muenzen/M0042`. Je nach Zuordnung gelangst du zu ihrer Serie, zum ganzen Album mit Blattminiaturen (`/alben?album=A1`) oder direkt auf ihr Blatt (`/alben?bereich=B7&muenze=M0042`). Dort ist das Stück markiert. Du kannst jede Münze einzeln öffnen, auch bei mehreren Stücken im selben Fach, und zur Serie oder zum Album wechseln. Fehlt bei einem losen Stück der Albumbezug, bleibt die Münze über die Suche erreichbar.
+
+**Vom Blatt zur Münze.** Das digitale Blatt ergibt sich aus der aktuellen Belegung. Auf kleinen Bildschirmen zeigt eine Fachübersicht die Reihen breiter Blätter. Wähle eine Reihe, um die Münzen darin zu sehen. Lücken zwischen bekannten Fächern bedeuten „Nicht erfasst“. Ob das Fach leer ist, bleibt offen. Stücke ohne Fachangabe stehen separat. Die Originalfotos dokumentieren die Anordnung zum Aufnahmezeitpunkt, auch wenn eine Münze inzwischen umgezogen ist.
+
+Unter **Werkzeuge** liegen Aufnahmen, Checklisten, Begutachtung und Aufbewahrung. Die Begutachtung enthält deine eigene Auswahl samt Fragen und bleibt unabhängig von **Zu prüfen**. **Neue Aufnahme** beginnt eine Aufnahmeserie. **Foto aufnehmen** ergänzt eine bestehende Münze. Für beides brauchst du mindestens die Rolle **Bearbeiten**. Die **Verwaltung** mit Sicherungen, Integritätsprüfung und Erstimport ist der Rolle **Verwalten** vorbehalten.
+
+## Auswertungen
+
+Unter `/auswertungen` stehen fünf Berichte für den gesamten erfassten Bestand. Wähle eine Kennzahl, um die zugehörigen Münzen zu öffnen. Die Spalte rechts zeigt den Parameter für einen Direktlink wie `/auswertungen?bereich=bestand`.
+
+| Bericht | Was wird gezählt oder verglichen? | `bereich` |
+| --- | --- | --- |
+| **Bestand** | Münzen nach Land, Nennwert, Jahrzehnt und Aufbewahrung, einschließlich loser Stücke und unklarer Angaben. | `bestand` |
+| **Mehrfachstücke** | Mehrere Exemplare mit gesichertem Typ und gleichem abgelesenem Jahrgang. Unsichere Zuordnungen stehen separat. Unterschiede in der Prägung lassen sich am Stück prüfen. | `mehrfach` |
+| **Serien & Jahrgänge** | Bestätigte Jahrgänge je Prägeserie. Ein Jahr zählt je Serie einmal. Aus dem Bestand allein lässt sich keine vollständige Liste fehlender Jahrgänge ableiten. | `jahrgaenge` |
+| **Wert & Quellen** | Die Summe belegter Einzelspannen mit Quelle und Datum. Stücke ohne belegten Wert und Katalogrichtwerte werden gesondert ausgewiesen. | `wert` |
+| **Erfassungsqualität** | Vollständige Hauptbildpaare, bestätigte Typen, abgelesene Jahrgänge sowie fehlende Angaben und neue Fotos zur Auswertung. | `qualitaet` |
 
 ## Lokal mit Docker
 
@@ -21,6 +52,12 @@ docker compose up --build -d
 ```
 
 Öffne [localhost](http://127.0.0.1:8080). Der lokale Compose-Dienst bindet ausschließlich an die Loopback-Adresse und speichert die Daten in einem separaten Docker-Volume. Die Sammlung ist beim ersten Start leer. Zum Anhalten dient `docker compose down`. Die Option `-v` würde auch die Daten löschen.
+
+### Private Daten getrennt halten
+
+Im Container liegt das Archiv unter `/data`. Bei einem lokalen Aufruf ist `~/Numismatik-Privat` voreingestellt. Mit `ARCHIVE_DIR` kannst du ein anderes externes Verzeichnis wählen. Quellcode und private Daten gehören in getrennte Verzeichnisbäume. Der Dienst weist überlappende Archiv- und Quellordner zurück.
+
+Bewahre Originalfotos, Datenbanken, Sicherungen, Exporte, Auswertungen und lokale Betriebsdateien auch vorübergehend nur außerhalb des Checkouts auf. Die Ausschlusslisten [für Git](.gitignore) und [für den Docker-Build](.dockerignore) erfassen typische private Dateien und Verzeichnisse. Prüfe vor dem Veröffentlichen trotzdem die vollständige Dateiliste und die Änderungen. Ein unbekannter Dateiname oder eine bereits versionierte Datei kann eine Ausschlussregel umgehen.
 
 **Betrieb im Netzwerk** benötigt einen authentifizierenden Reverse-Proxy. Die Anwendung hat keine eigene Anmeldung. Im Container wird ein gemeinsamer Bestand bearbeitet. Für einen privaten Server den Portabschnitt vollständig entfernen, nur den authentifizierenden Proxy über ein internes Netzwerk anbinden und die Umgebungsvariablen `TRUSTED_PROXY` auf dessen feste Quell-IP und `PUBLIC_ORIGIN` auf die exakte externe HTTPS-Adresse setzen. Alle Routen einschließlich der API und der Bilder schützen. Den Host-Header erhalten. Der Dienst vergleicht die TCP-Quelle mit dem konfigurierten Proxy. Eine private Verbindung zum Server und restriktive Gruppenfreigabe einrichten. Keine öffentliche Portfreigabe. Daten auf einem lokalen Dateisystem mit SQLite-Sperren und separater Sicherung ablegen.
 
@@ -43,9 +80,13 @@ Der Link **REST-API** im Katalog öffnet `/api/v1/openapi.json`. Die OpenAPI-3.1
 
 | Bedienweg und Seite | API | Mindestrolle | Prüfung |
 | --- | --- | --- | --- |
-| Vergleich, Münzen, Fotos, Blätter und Prüfliste unter `/vergleich`, `/muenzen`, `/fotos`, `/blaetter`, `/pruefliste` | `GET /start`, `/startbilder`, `/katalog`, `/bestand`, `/muenzen`, `/export.csv` | Lesen | Navigation, Suche, CSV |
+| Übersicht `/`, digitale Alben `/alben`, Auswertungen `/auswertungen`, Zu prüfen `/pruefliste` | `GET /katalog` | Lesen | Belegung, Filter, Kennzahlen |
+| Vergleich, Münzen, Fotos und Blätter unter `/vergleich`, `/muenzen`, `/fotos`, `/blaetter` | `GET /start`, `/startbilder`, `/katalog`, `/bestand`, `/muenzen`, `/export.csv` | Lesen | Navigation, Suche, CSV |
 | Prägeserien `/serien`, Wert und Quellen `/werte`, Händlerangebot im Münzdetail | `GET /serien?q=…`, `/werte`, `/muenzen/{id}/bewertung?kilopreis=…` | Lesen | Auswertung, Werte |
 | Exemplar `/muenzen/M0042`, Aufnahmen und Bildlagen | `GET /muenzen/{id}`, `/muenzen/{id}/ansicht` | Lesen | Direktlink, Containerwechsel |
+| Fotohistorie und Prüfaufträge am Stück | `GET /muenzen/{id}/zusatzfotos` | Lesen | Bildzuordnung, offene Prüfungen |
+| Zusatzaufnahme speichern, Prüfung vormerken oder abschließen | `POST /muenzen/{id}/zusatzfotos`, `PATCH /muenzen/{id}/zusatzfotos/{eintrag}` | Bearbeiten | Vorschau, Stückversion |
+| Vorder- und Rückseite gemeinsam als Hauptbilder wählen | `POST /muenzen/{id}/hauptbilder` | Bearbeiten | Vollständiges Paar, Stückversion |
 | Exemplar bearbeiten, Frage und Begutachtungsauswahl ändern | `PATCH /muenzen/{id}` | Bearbeiten | Korrektur, Versionskonflikt |
 | Begutachtung `/begutachtung`, Drucken und CSV | `GET /begutachtung`, `/export.csv?begutachtung=1` | Lesen | Auswertung, CSV |
 | Checklisten `/checklisten` und `/checklisten/{id}` | `GET /checklisten` und `/checklisten/{id}` | Lesen | Checklisten, Navigation |
@@ -77,19 +118,7 @@ X-Numismatik: 1
 
 Die bisherigen Einstiege `/`, `/index.html` und `/aufnahme/` bleiben erreichbar. Für bestehende Clients bleiben die unversionierten Pfade unter `/api/bestand`, `/api/listen`, `/api/muenzen`, `/api/fotos`, `/api/vorschau` und `/api/serien` mit derselben Rollenprüfung erhalten. Alte `/api/serien` sind Fotoaufnahmen und heißen jetzt `/api/v1/aufnahmen`. Das neue `/api/v1/serien` enthält Prägeserien. Die Weboberfläche verwendet ausschließlich v1. Der lokale Befehl für das einmalige Upgrade sehr alter Datenbanken und die Offline-Wiederherstellung bleiben Betriebsaufgaben.
 
-## Navigation
-
-Die Startseite, das Logo und **Sammlung** öffnen die Münzübersicht. Am Desktop zeigt die zweite Zeile die Unterseiten des aktiven Bereichs. Auf dem Smartphone wählst du links den Hauptbereich und rechts die Unterseite.
-
-| Bereich | Einstieg | Weitere Ziele |
-| --- | --- | --- |
-| Sammlung | Münzen | Vergleich, Prägeserien, Fotos, Blätter, Checklisten |
-| Prüfen | Prüfliste | Begutachtung, Wert & Quellen |
-| Aufbewahrung | Behälter | Blätter und Einlagen im gewählten Behälter |
-| Aufnahmen | Eingang | Neue Aufnahme, Serien, Entwürfe und Belege |
-| Verwaltung | Übersicht | Sicherungen, Integrität und Erstimport |
-
-**Neue Aufnahme** ist ab der Rolle Bearbeiten verfügbar. Nur die Rolle Verwalten sieht die Verwaltung. Beim Verlassen einer neuen Aufnahme oder eines Entwurfs warnt das Archiv vor ungespeicherten Änderungen. Wenn du den Wechsel abbrichst, bleiben Eingaben und ausgewählte Fotos erhalten.
+Für Zusatzfotos enthält das Formular (`multipart/form-data`) die Stückversion `version` und ein Bild in `vorn`, `hinten`, `rand` oder `detail`. Für ein Paar beide Felder `vorn` und `hinten` zusammen senden. Optional enthält `auftraege` eine JSON-Liste der Prüffragen. Die Antwort liefert die aktuelle Stückversion und die Fotohistorie. Eine Änderung der Vormerkung verwendet die Eintragskennung und die JSON-Felder `version`, `offen` und `auftraege`. Die Hauptbildwahl benötigt `version`, `fotoVorn` und `fotoHinten`. Im Katalog gibt `neueFotos` die Zahl offener Fotoeinträge des Stücks an.
 
 ## HTTP/3 am HTTPS-Einstieg
 
@@ -109,23 +138,42 @@ Beim Öffnen des Münzbestands lädt die Seite die Sitzung und bis zu 32 Treffer
 
 Der Dienst hält die zuletzt berechneten Antworten für `/api/v1/start`, `/api/v1/startbilder`, `/api/v1/katalog` und `/api/v1/bestand` im Arbeitsspeicher. Für jede Ansicht sind höchstens 32 MiB einschließlich komprimierter Fassung vorgesehen. Der Server prüft pro Abruf die Datenbankdatei und die SQLite-Änderungskennung auf derselben lesenden Verbindung. Nach einem Neustart oder einer Änderung wird die Ansicht neu berechnet. Ändert sich der Stand während einer Berechnung, wird das Ergebnis für den nächsten Abruf verworfen. Die ersten vier Stücke können kleine Bilder mit Versionsabgleich aus der Blattvorschau oder den vorberechneten Miniaturen beziehen.
 
-Die Bildhistorie folgt beim Öffnen eines Stücks. Direktlinks laden nur die Angaben für die jeweilige Ansicht. Der vollständige Bestand mit Aufnahmehistorie bleibt unter `/api/v1/bestand` verfügbar. Die Such- und Sortierregeln im Browser und in der API verwenden dieselben TypeScript-Module. Bei der Seitensuche ergänzt der Dienst die Bildhistorie im selben Lesestand nur für die angezeigten Treffer.
+Die Bildhistorie folgt beim Öffnen eines Stücks. Der vollständige Bestand mit Aufnahmeserien bleibt unter `/api/v1/bestand` verfügbar. Zusatzaufnahmen liefert `/api/v1/muenzen/{id}/zusatzfotos`. Die Such- und Sortierregeln im Browser und in der API verwenden dieselben TypeScript-Module. Bei der Seitensuche ergänzt der Dienst die Bildhistorie im selben Lesestand nur für die angezeigten Treffer.
 
 Textantworten ab 512 Byte können mit gzip übertragen werden. Nur Programmdateien unter einer vom Inhalt abhängigen URL dürfen im privaten Browsercache bleiben. HTML, Archivdaten und Fotos werden mit `private, no-store` ausgeliefert. Im Netzwerkfenster des Browsers zeigt `Server-Timing` die Zeit bis zur API-Antwort. Upload, Bildverarbeitung und Auswertung sind getrennt begrenzt. Für den Empfang von Uploads gelten drei Minuten und insgesamt 120 MiB.
 
 Die Liste lädt Bilder erst in der Nähe des sichtbaren Bereichs. Mit `numismatik miniaturen` lassen sich quadratische JPEG-Ausschnitte von 256 Pixeln im privaten Datenordner vorberechnen. Der Befehl erzeugt `miniaturen.cache` und übernimmt beim nächsten Aufruf die noch passenden Ausschnitte. Nach neuen Bildern oder geänderten Bildlagen erneut ausführen. Bis dahin verwendet das Archiv automatisch die Blattvorschau. Die Kennzeichen `miniVorn` und `miniHinten` im Katalog zeigen die Verfügbarkeit an, beispielsweise für `/api/v1/miniaturen/M0042-vorn`. Der Server prüft die aktuelle Bildzuordnung bei jedem Abruf. In der Fotoansicht bleibt die volle Auflösung verfügbar. Den Cache wie private Fotos behandeln. Er ist unabhängig von der Sicherung und kann bei gestopptem Dienst entfernt und neu erzeugt werden.
 
-## Bilder erfassen und auswerten
+## Eine Münze neu fotografieren und prüfen
+
+1. Öffne die Münze und wähle in der **Fotohistorie** die Aktion **Foto aufnehmen**. Wähle Detail, Vorderseite, Rückseite, Rand oder Bildpaar. Nutze **Kamera** oder **Datei wählen**. Bei Paaren fotografiere die Münze mittig und formatfüllend, da das Archiv für die Hauptbilder den mittigen Ausschnitt verwendet.
+2. Prüfe die Vorschau. Optional kannst du Jahrgang, Prägestätte, Erhaltung, Besonderheiten oder eine vollständige Neubestimmung vormerken. **Speichern und später prüfen** legt die Bilder im privaten Archiv ab. Die Inventarnummer, der Standort, die Stückzahl und die bisherigen Hauptbilder bleiben erhalten. Es startet keine Übertragung an einen KI-Dienst.
+3. Öffne in der Übersicht **Neue Fotos zur Auswertung** (`/pruefliste?grund=fotos`). Mit **Prüfauftrag ändern** kannst du die Fragen anpassen. **Manuell prüfen** öffnet die bisherigen Angaben zum Bearbeiten. Speichere die Korrekturen und wähle **Als geprüft markieren**, wenn die Fragen zu dieser Aufnahme geklärt sind. Andere offene Prüfgründe bleiben erhalten. Über **Erneut prüfen** kannst du eine Aufnahme wieder vormerken.
+
+**Als Hauptbilder verwenden** steht nur bei vollständigen Bildpaaren derselben Aufnahme dieses Stücks zur Verfügung. Auch ein früheres vollständiges Paar kann wieder ausgewählt werden. Einzelbilder bleiben zur Prüfung erhalten. Durch die Wahl der Hauptbilder ändert sich die Vormerkung nicht.
+
+### Prüfung im Chat
+
+Öffne **Im Chat prüfen** bei der vorgemerkten Aufnahme. Du kannst einen Auftrag kopieren oder später selbst eine Frage stellen.
+
+- **Codex mit Archivzugang** kann die ausgewählten Bilder aus dem Archiv lesen. Auch ein Sammelauftrag ist möglich, etwa „Prüfe bei allen vorgemerkten Fotos die Jahreszahl und kennzeichne unsichere Lesungen.“
+- **ChatGPT ohne Archivzugang** benötigt die ausgewählten Bilder und deine Frage. Die Downloadlinks im Auftrag liefern die einzelnen Bilder. Ein ganzes Aufnahmepaket kann weitere Stücke und Standorte enthalten. Kopiere anschließend die Einschätzung zusammen mit der Inventarnummer in den Codex-Chat.
+
+Codex zeigt dir die Inventarnummer, die verwendeten Bilder und die bisherigen und vorgeschlagenen Angaben samt Begründung. Gib im Chat nur die gewünschten Änderungen frei, etwa „Übernimm nur den Jahrgang 1966 als abgelesen.“ Codex schreibt die freigegebenen Angaben direkt ins Archiv und meldet, was offen bleibt. Eine zweite Freigabe in der Web-App entfällt. Bei einer zwischenzeitlichen Änderung ist ein neuer Vergleich mit erneuter Freigabe nötig.
+
+## Eine Aufnahmeserie erfassen
+
+Für eine neue Serie oder ein ganzes Blatt gilt der folgende Ablauf. Beim Verlassen einer neuen Aufnahme oder eines Entwurfs warnt das Archiv vor ungespeicherten Änderungen. Wenn du den Wechsel abbrichst, bleiben Eingaben und ausgewählte Fotos erhalten.
 
 1. **Aufnahmen → Neue Aufnahme** öffnen. Wendeart und bei Bedarf Behälter und Blatt eintragen. Für lose Stücke kann beides entfallen. Im Album bestimmen die leeren und belegten Fächer der Vorderansicht die Nummerierung. Auf einem Tablett jede Münze einzeln am selben Platz wenden. Geschlossene Verpackungen geschlossen lassen.
 2. Fotos in guter Auflösung hinzufügen. Einzelbilder in JPEG, PNG, WebP, HEIC und AVIF sind möglich. Eine Serie umfasst eine oder zwei Ansichten und bis zu vier Detailbildern. Grenzen sind 30 MiB je Bild, 55 Megapixel, 16 384 Pixel je Kante und 120 MiB je Anfrage einschließlich Formular. Optional die Stückzahl zur Gegenkontrolle notieren. Bei offenen Serien lässt sich die Kontrollzahl ändern oder entfernen. Fotos werden aufrecht ausgerichtet und verlustbehaftet als AVIF gespeichert, in voller Auflösung mit Qualität 82 und als Vorschau mit Qualität 62. Das gilt auch für AVIF-Eingaben. Mehrere Münzen auf demselben Foto teilen sich das Bild. Der Katalog speichert den SHA-256-Wert der Eingabedatei zur Dublettenprüfung. Originale für spätere Detailprüfungen separat sichern.
 3. Über **Aufnahmen** das Paket der offenen Serie herunterladen. Es enthält die ausgerichteten AVIF-Ansichten in voller Auflösung, `serie.json` und das Gerüst `ergebnis.json`. Nur privat weiterverarbeiten. Die Zuordnung kann mit Bildassistenz oder von Hand erfolgen. Es läuft kein externer Erkennungsdienst im Hintergrund.
 4. Eine Ergebnisdatei mit der echten Serienkennung aus dem Paket erstellen und unter **Entwurf bearbeiten** einlesen. Alternativ einen gemeinsamen Entwurf mit Codex bearbeiten. Die Stücke lassen sich einzeln korrigieren. Im Formular lassen sich neue Typen anlegen und bekannte Münzen über ihre Inventarnummer zuordnen. Weitere Felder sind im JSON-Editor verfügbar. Unfertige Stände mit **Entwurf speichern** sichern und später fortsetzen. Mit **Speichern und prüfen** die Vorschau erstellen und erst nach Abgleich der Fächer übernehmen. Eine Übernahme vergibt nur für neue physische Stücke eine Inventarnummer. Bekannte Exemplare bekommen einen zusätzlichen Bildbezug. Neue Typen brauchen jeweils einen eindeutigen Schlüssel. Bestehende Typen lassen sich über ihren Schlüssel wiederverwenden.
-5. In **Vergleich** und **Prüfliste** die Funde vergleichen. Unter **Bearbeiten** lassen sich auch der Münztyp aus den erfassten Ausgaben, die Bestimmungssicherheit und der Hinweis zur Gegenansicht korrigieren. Ein abgelesenes Jahr, ein vermutetes Jahr und eine offene Angabe bleiben unterscheidbar. Katalogrichtwerte für einen Referenzzustand und belegte Wertspannen je Exemplar getrennt führen. In **Begutachtung** Fragen anpassen und den Auszug als PDF oder CSV speichern. Vor Weitergabe eigene Freitexte, Pfade in Kopfzeilen und Standortoption kontrollieren.
+5. Unter **Zu prüfen** offene Bestimmungen ansehen. Unter **Bearbeiten** lassen sich auch der Münztyp aus den erfassten Ausgaben, die Bestimmungssicherheit und der Hinweis zur Gegenansicht korrigieren. Ein abgelesenes Jahr, ein vermutetes Jahr und eine offene Angabe bleiben unterscheidbar. Katalogrichtwerte für einen Referenzzustand und belegte Wertspannen je Exemplar getrennt führen. In **Begutachtung** Fragen anpassen und den Auszug als PDF oder CSV speichern. Vor Weitergabe eigene Freitexte, Pfade in Kopfzeilen und Standortoption kontrollieren.
 
 ## Münzen finden
 
-Im **Vergleich** und unter **Fotos** sucht `5S 1960` nach 5 Schilling mit dem erfassten Jahrgang 1960. `10S`, `10 S` und `10 Schilling` finden Zehner über mehrere Münztypen und Materialien hinweg. Zusätzliche Begriffe wie ein Motiv oder `Fach 3` grenzen die Suche ein. Eine Jahreszahl in einer Notiz oder einem Prägezeitraum zählt nicht als abgelesenes Jahr.
+Die Suche nach `5S 1960` findet 5 Schilling mit dem erfassten Jahrgang 1960. `10S`, `10 S` und `10 Schilling` finden Zehner über mehrere Münztypen und Materialien hinweg. Zusätzliche Begriffe wie ein Motiv oder `Fach 3` grenzen die Suche ein. Eine Jahreszahl in einer Notiz oder einem Prägezeitraum zählt nicht als abgelesenes Jahr. In einem Album, auf dem Blatt und in den Serien kannst du auf **Zu prüfen** einschränken.
 
 **Ausgaben und Jahrgänge** zeigt die Treffer nach Münztyp. Ein Jahrgang öffnet die Fundorte. Bei einer gezielten Suche erscheinen mögliche Treffer gesondert, etwa ein Fünfer mit unlesbarem Jahr. **Im ganzen Bestand suchen** öffnet die Standorte ohne die aktiven Ansichts- und Albumfilter. Beim Schließen bleibt die vorherige Suche erhalten.
 
@@ -205,9 +253,12 @@ Der neue Entwurf enthält nur Ergänzungen. Der Editor zeigt frühere Bildplätz
 
 ## Aus Codex steuern
 
-Der Befehl `numismatik mcp` startet einen MCP-Server über die Standardein- und -ausgabe. Er benötigt eine vorhandene Datenbank. Die Web-App muss für diese Verbindung keinen zusätzlichen Port öffnen. MCP läuft mit den Rechten des Archivbenutzers und hat vollen Lese- und Schreibzugriff auf die Sammlung. Nur vertrauenswürdigen Clients bereitstellen. Die Webanmeldung schützt diesen separaten Zugang nicht.
+Der Befehl `numismatik mcp` startet einen MCP-Server über die Standardein- und -ausgabe. Er benötigt eine vorhandene Datenbank und keinen zusätzlichen Port. Die Webanmeldung und ihre Rollen gelten für diesen Zugang nicht. Nur vertrauenswürdigen Clients bereitstellen.
 
-Für eine lokale Installation mit dem Standardbestand genügt nach dem Build und dem ersten Start der App:
+- `numismatik mcp --read-only` benötigt ein Archiv mit aktuellem Schema. Es bietet nur `verbindung`, `status`, `suchen`, `muenze`, `foto`, `serie` und `fotopruefungen` an. Auch damit lassen sich Bestandsdaten und Fotos der gesamten Sammlung abrufen. Eine Migration oder Freigabe von Änderungen ist ausgeschlossen.
+- `numismatik mcp` hat mit den Rechten des Archivbenutzers Lese- und Schreibzugriff auf die Sammlung. Beim Start kann dieser Modus ein älteres Schema aktualisieren. Die Übernahme freigegebener Fotoauswertungen benötigt diesen Zugang.
+
+Für eine lokale Installation mit dem Standardbestand kannst du nach dem Build und dem ersten Start der App den Schreibzugang so registrieren. Für reinen Lesezugriff hänge `--read-only` an den Befehl an.
 
 ```sh
 codex mcp add numismatik -- "$PWD/target/release/numismatik" mcp
@@ -223,17 +274,25 @@ Den Ordner [numismatik](numismatik/SKILL.md) samt Importhelfer als Skill unter `
 
 In einem neuen Chat zunächst mit `verbindung` den Zugriff ohne Bestandsdaten testen. Dann etwa „Zeige offene Serien“, „Prüfe die vermuteten Jahrgänge“ oder „Nimm die geprüften Stücke in den Bestand auf“ beauftragen. Aufgerufene Bestandsdaten, Bildvorschauen und Ausschnitte gelangen zur Auswertung in den Modellkontext. Die App startet keine eigenständige Hintergrundanalyse. Zum Trennen `codex mcp remove numismatik` ausführen und die zugehörige SSH-Freigabe entfernen.
 
+### Fotoauswertung mit MCP
+
+1. `fotopruefungen` liefert die vorgemerkten Aufnahmen mit Inventarnummer, Stückversion und offenen Prüffragen. Mit `id` lässt sich die Abfrage auf ein Stück beschränken. Für mehrere Seiten dienen `offset` und `limit` (standardmäßig 32, höchstens 100). Die Bildkennungen aus `aufnahme.bilder` mit `foto` öffnen und die bisherigen Angaben mit `muenze` abgleichen.
+2. Für jedes Stück `fotopruefung` zunächst ohne `vorschau` aufrufen. Der Auftrag enthält `id`, `version`, die vorgeschlagenen `felder` und unter `aufnahmen` die Eintragskennung `id` und die zugehörigen `bilder`. Nur tatsächlich geklärte Fragen unter `erledigt` angeben. `abschliessen` ist erst erlaubt, wenn keine Fragen zur Aufnahme übrig bleiben.
+3. Die Vorschau im Chat besprechen. Nach ausdrücklicher Freigabe denselben Auftrag mit der zurückgegebenen `vorschau` senden. Bei einer Teilfreigabe den Auftrag auf die freigegebenen Änderungen begrenzen und die passende Vorschau neu berechnen. Bei geändertem Bestand die aktuelle Fassung erneut vergleichen und freigeben lassen. Das Archiv überprüft Version und Bildzuordnung, sichert den Bestand und speichert Änderungen und Vormerkungen gemeinsam.
+
 ### Belegte Fächer tauschen
 
 Mit dem MCP-Werkzeug `umsortieren` kann Codex zwei oder mehr einzeln belegte Fächer derselben Reihe in einer abgeschlossenen Serie tauschen. Inventarnummer und Fotos bleiben beim Stück. Für neue Nahaufnahmen nimmt `import.py` pro Stück ein `--paar VORN HINTEN` entgegen. Damit lassen sich auch nur die Bilder eines einzelnen Stücks ersetzen. Bisherige Fotos bleiben im Archiv.
 
 Der [Ablauf im Skill](numismatik/SKILL.md#belegte-fächer-tauschen) verlangt eine Vorschau. Die Bestätigung gilt nur für dieselben Stückversionen, Zielfächer, Angaben und Bilddateien. Vor der gemeinsamen Änderung wird eine Sicherung angelegt. Die aktuelle Belegung steht unter `vorhanden` in der Serie, der ursprüngliche Aufnahmebeleg bleibt erhalten.
 
-**Verbindungsabbruch bei der Freigabe.** Für einen Fachtausch, Fotoersatz oder Erstimport bewahrt das Archiv den bestätigten Auftrag auf. Eine erneute Bestätigung mit derselben Vorschau und genau denselben Eingaben und Bildern liefert das bisherige Ergebnis. Eine neue Vorschau zu anderen Eingaben ist ein eigener Vorgang.
+**Verbindungsabbruch bei der Freigabe.** Für eine Fotoauswertung, einen Fachtausch, Fotoersatz oder Erstimport bewahrt das Archiv einen Beleg auf. Eine erneute Bestätigung mit derselben Vorschau und genau denselben Eingaben und Bildern liefert das bisherige Ergebnis. Eine neue Vorschau zu anderen Eingaben ist ein eigener Vorgang.
 
 ## Administration und Sicherung
 
-Version 0.8 verwendet SQLite-Schema 8. Beim ersten Start mit einem vorhandenen Archiv erstellt die Anwendung vor der Umstellung eine geschützte Vollkopie. Dafür freien Platz in Größe des Archivs einplanen. Der erste Start umfasst diese Sicherung und die Integritätsprüfung. Für eine Rückkehr zur vorherigen Version die alte Kopie in einem getrennten Datenverzeichnis verwenden.
+Version **0.9.0** verwendet **SQLite-Schema 9**. Die Migration ergänzt die Zuordnung von Zusatzfotos und Prüfaufträgen zu den Stücken. Aufnahmeserien, bisherige Hauptbilder und Inventarnummern bleiben erhalten. Vor dem Umstieg eine Online-Sicherung mit der bisherigen Version erstellen und die Umstellung auf einer separaten Kopie testen.
+
+Für Schema 3 bis 8 erstellt das Archiv vor der automatischen Migration eine geschützte Vollkopie. Dafür freien Platz in Größe des Archivs einplanen. Die Migration prüft Fremdschlüssel und Integrität vor dem Abschluss. Für eine Rückkehr die ursprüngliche Sicherung in einem getrennten Datenverzeichnis mit der bisherigen Programmversion öffnen. Für Schema 1 und 2 gilt das unten beschriebene Verfahren mit `upgrade`.
 
 Die folgenden Befehle sind innerhalb des Containers verfügbar, z. B. über `docker compose exec -T archive numismatik status`. Binäre Ausgaben und Sicherungen ausschließlich außerhalb des Projekts speichern.
 
@@ -257,7 +316,7 @@ Die folgenden Befehle sind innerhalb des Containers verfügbar, z. B. über `doc
 
 Seit Version 0.3 erwarten `preview` und `accept` die oben genannten JSON-Felder statt einer losen Ergebnisdatei. Beim ersten Speichern gilt Version 0. Das Feld `ergebnis` enthält die vollständige Ergebnisdatei aus dem Beispiel. Jede Speicherung liefert die neue Version. Änderungen an Entwurf oder Kontrollzahl verwerfen die Vorschau. Bei Konflikten den Stand neu laden und eigene Korrekturen abgleichen. Eine identische Wiederholung der Übernahme gibt den gespeicherten Beleg zurück.
 
-Vor jeder Serienübernahme entsteht automatisch eine vollständige, geprüfte Kopie `sicherung-<Kennung>.sqlite3` neben der Datenbank. Bei einem Fehler bleibt die Serie offen. Freien Platz überwachen und ältere Sicherungen nach eigener Aufbewahrungsregel auslagern. Es gibt keine automatische Löschung.
+Vor jeder Serienübernahme entsteht automatisch eine vollständige, geprüfte Kopie `sicherung-<Kennung>.sqlite3` neben der Datenbank. Auch das Hinzufügen von Zusatzfotos, das Ändern der Vormerkung oder der Hauptbilder und das Übernehmen einer Fotoauswertung lösen vor der Änderung eine Sicherung aus. Bei einem Sicherungsfehler unterbleibt die Änderung. Freien Platz überwachen und ältere Sicherungen nach eigener Aufbewahrungsregel auslagern. Es gibt keine automatische Löschung.
 
 **Aufbewahrung auf ausdrücklichen Aufruf.** `numismatik sicherungen` zeigt zunächst die Auswahl. Erst `numismatik sicherungen --bereinigen` legt eine neue geprüfte Kopie an und bereinigt den Ordner. Erhalten bleiben die drei neuesten gültigen Stände, je ein Stand der letzten sieben Kalendertage und der letzten vier Kalenderwochen einschließlich des laufenden Tages und der laufenden Woche (UTC, Wochenbeginn Montag). Überschneidungen zählen einmal. Die Zuordnung wird anhand eines privaten Prüfbelegs neben der Kopie kontrolliert. Frühere Kopien ohne Beleg, fremde, veränderte oder verschobene Dateien sowie Migrationssicherungen bleiben unangetastet.
 
@@ -265,9 +324,9 @@ Vor jeder Serienübernahme entsteht automatisch eine vollständige, geprüfte Ko
 
 Die Sicherung auf ein unabhängiges Medium kopieren und regelmäßig zurückspielen. Für den Wiederanlauf den Dienst stoppen, das bisherige Datenverzeichnis erhalten und eine geprüfte Sicherung in ein neues leeres Datenvolume als `archiv.sqlite3` einspielen. Schreibrechte für den Containerbenutzer setzen. Bei eingerichtetem Startschutz die wiederhergestellte Datenbank mit `numismatik init` und der vorgesehenen `ARCHIVE_ID` dem neuen Volume zuordnen. Mit `numismatik status --bilder` prüfen, anschließend den Dienst starten und Bestand, Bilder, Listen und Belege kontrollieren. Keine offene Datenbank ohne ihre WAL-Dateien kopieren.
 
-### Umstieg von Datenbankversion 3 bis 6
+### Besonderheiten beim Umstieg von Schema 3 bis 7
 
-Zuerst mit dem bisherigen Programm eine Online-Sicherung anlegen und auf einer separaten Kopie testen. Beim ersten Öffnen mit der neuen Version sichert das Archiv den bisherigen Stand automatisch in einer geprüften Datei neben der Datenbank. Dafür muss Platz für eine vollständige Kopie vorhanden sein. Schema 7 speichert die Bildkennung des Einbands am Behälter und übernimmt vorhandene Einbände automatisch. Für Datenbanken vor Schema 6 ergänzt die Migration fehlende Checklisten und Entwurfstabellen und trennt Bereiche, aktuelle Belegung, Bildzuordnungen und Übernahmebelege. Eine fehlgeschlagene Prüfung bricht die Umstellung ab. Bei der Umstellung von Datenbanken vor Schema 6 müssen vorhandene Entwürfe erneut geprüft werden. Der frühere Datenbestand kann bereits überschriebene Belege nicht wiederherstellen. Aus alten Daten abgeleitete Belege sind mit `unvollstaendig` gekennzeichnet. Für eine Rückkehr den Dienst stoppen, den neuen Bestand separat erhalten und die vorherige Sicherung mit dem bisherigen Programm aus einem leeren Datenverzeichnis starten.
+Schema 8 ergänzt die Belege für bestätigte Aufträge. Schema 7 speichert die Bildkennung des Einbands am Behälter und übernimmt vorhandene Einbände automatisch. Für Datenbanken vor Schema 6 ergänzt die Migration fehlende Checklisten und Entwurfstabellen und trennt Bereiche, aktuelle Belegung, Bildzuordnungen und Übernahmebelege. Vorhandene Entwürfe aus diesen Datenbanken erneut prüfen. Bereits überschriebene Belege lassen sich nicht wiederherstellen. Aus alten Daten abgeleitete Belege sind mit `unvollstaendig` gekennzeichnet.
 
 ### Umstieg von Datenbankversion 1 oder 2
 
@@ -275,7 +334,7 @@ Den alten Dienst stoppen und den vollständigen Bestand einschließlich eventuel
 
 ## Entwicklung
 
-Aktuelles stabiles Rust, Cargo, Bun 1.5.0, einen C-Compiler für SQLite und QuickJS sowie `avifenc` und `avifdec` verwenden. Unter macOS genügen die Command Line Tools und `brew install libavif` neben Rust. HEIC wird dort mit `sips` gelesen. Unter Debian Trixie werden `libavif-bin`, `libheif-examples`, `libheif-plugin-libde265`, `util-linux` und `coreutils` benötigt. Die Voreinstellung für den Datenordner ist ein separater Ordner `Numismatik-Privat` im Benutzerverzeichnis. `ARCHIVE_DIR` kann auf ein anderes externes Verzeichnis verweisen. Die Anwendung verweigert Datenpfade im Quellordner. Zum Testen nur synthetische Daten verwenden.
+Aktuelles stabiles Rust, Cargo, Bun 1.5.0, einen C-Compiler für SQLite und QuickJS sowie `avifenc` und `avifdec` verwenden. Unter macOS genügen die Command Line Tools und `brew install libavif` neben Rust. HEIC wird dort mit `sips` gelesen. Unter Debian Trixie werden `libavif-bin`, `libheif-examples`, `libheif-plugin-libde265`, `util-linux` und `coreutils` benötigt. Zum Testen nur synthetische Daten in einem neuen externen Verzeichnis verwenden.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
@@ -289,7 +348,11 @@ cargo build --release --locked
 ARCHIVE_DIR="$(mktemp -d)" target/release/numismatik serve
 ```
 
-Nach dem Release-Build vergleicht `python -B tests/contract.py` synthetische API-Antworten mit OpenAPI. Dafür werden die Python-Pakete Playwright und jsonschema benötigt. Anschließend prüft `python tests/browser.py` mit installiertem Playwright, Chromium und WebKit die Kernabläufe an temporären Testarchiven. Die Containerprüfung startet eine Sicherung auf einem eigenen leeren Volume.
+Nach dem Release-Build vergleicht `python -B tests/contract.py` synthetische API-Antworten mit OpenAPI. Dafür werden die Python-Pakete Playwright und jsonschema benötigt. Anschließend prüft `python tests/browser.py` mit installiertem Playwright, Chromium und WebKit die Kernabläufe an temporären Testarchiven. Der Fototest simuliert die Kamera über die Dateiauswahl und prüft Vorschau, Abbruch, Übertragungsfehler, Chat-Auftrag, manuelle Prüfung und Hauptbildwahl. Die Containerprüfung startet eine Sicherung auf einem eigenen leeren Volume.
+
+### Datenbank und Web-Build
+
+[src/db.rs](src/db.rs) öffnet SQLite-Verbindungen, prüft das Schema und steuert Migration und Transaktionen. HTTP und MCP trennen Lese- und Schreibaufträge. Ein Leseauftrag sieht über eine schreibgeschützte Verbindung einen konsistenten Stand. Für Änderungen reserviert SQLite mit `BEGIN IMMEDIATE` den Schreibzugriff bereits vor dem Versionsvergleich und der Sicherung. Bei einem Fehler wird die Transaktion zurückgerollt. [src/db/repository.rs](src/db/repository.rs) bündelt die Abfragen für Stücke, Aufbewahrung, Bilder und Suche auf der Verbindung des jeweiligen Auftrags.
 
 Der Server ist in Rust geschrieben. Cargo kompiliert über `build.rs` die TypeScript-Module mit strikter Typprüfung ins Build-Verzeichnis und bettet die Browserdateien ein. Bun bündelt die gemeinsamen Such-, Export- und Wertfunktionen zusätzlich für das eingebettete QuickJS. Der Dienst verarbeitet Daten als JSON in einem Kontext ohne Dateisystem- oder Netzwerkmodule, mit Speicher- und Zeitgrenze. Der Container braucht keine separate Bun-Installation. Für die isolierte Webentwicklung erzeugt `bun run build` die Module unter `target/web`.
 

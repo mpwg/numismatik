@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use super::{App, blocking, receive, slot};
-use crate::{Error, Result, check, cli, draft, intake, orte, photo, store};
+use crate::db::{
+    self,
+    repository::{self, ImageKind},
+};
+use crate::{Error, Result, check, cli, draft, intake, orte, photo, store, zusatzfotos};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::header,
-    routing::{get, post},
+    routing::{get, patch, post},
 };
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -15,6 +19,10 @@ use std::collections::BTreeMap;
 pub(super) fn routes() -> Router<App> {
     let uploads = Router::new()
         .route("/api/v1/umsortieren", post(reorder))
+        .route(
+            "/api/v1/muenzen/{id}/zusatzfotos",
+            get(extra_photos).post(add_photo),
+        )
         .route("/api/v1/verwaltung/erstimport", post(first_import))
         .layer(DefaultBodyLimit::max(120 * 1024 * 1024));
     Router::new()
@@ -24,49 +32,37 @@ pub(super) fn routes() -> Router<App> {
         .route("/api/v1/bereiche", get(areas).post(create_area))
         .route("/api/v1/bereiche/{id}", get(area).patch(edit_area))
         .route("/api/v1/muenzen/{id}/ort", post(move_coin))
+        .route(
+            "/api/v1/muenzen/{id}/zusatzfotos/{eintrag}",
+            patch(mark_photo),
+        )
+        .route("/api/v1/muenzen/{id}/hauptbilder", post(main_pair))
         .route("/api/v1/belege", get(receipts))
         .route("/api/v1/belege/{id}", get(receipt))
         .route("/api/v1/fotos/{id}/ausschnitt", get(crop))
 }
 type Output = Result<Json<Value>>;
-async fn places(State(app): State<App>) -> Output {
-    app.transaction(false, |db| {
-        let counts = store::json_rows(
-            db,
-            "SELECT json_object('album',coalesce(c.box,a.box),'anzahl',count(*))
-             FROM coins c LEFT JOIN areas a ON a.id=c.area GROUP BY coalesce(c.box,a.box)",
-            [],
-        )?;
-        Ok(Json(
-            json!({"alben":store::boxes(db)?,"bereiche":orte::areas(db)?,"summen":counts}),
-        ))
-    })
-    .await
+async fn places(State(app): State<App>) -> Result<Json<repository::Places>> {
+    app.read(repository::places).await.map(Json)
 }
 async fn areas(State(app): State<App>) -> Output {
-    app.transaction(false, |db| Ok(Json(json!({"bereiche":orte::areas(db)?}))))
+    app.read(|db| Ok(Json(json!({"bereiche":orte::areas(db)?}))))
         .await
 }
 async fn receipts(State(app): State<App>) -> Output {
-    app.transaction(false, orte::receipts).await.map(Json)
+    app.read(orte::receipts).await.map(Json)
 }
 async fn receipt(State(app): State<App>, Path(id): Path<String>) -> Output {
-    app.transaction(false, move |db| orte::receipt(db, &id))
-        .await
-        .map(Json)
+    app.read(move |db| orte::receipt(db, &id)).await.map(Json)
 }
 async fn box_info(State(app): State<App>, Path(id): Path<String>) -> Output {
-    app.transaction(false, move |db| orte::box_info(db, &id))
-        .await
-        .map(Json)
+    app.read(move |db| orte::box_info(db, &id)).await.map(Json)
 }
 async fn area(State(app): State<App>, Path(id): Path<String>) -> Output {
-    app.transaction(false, move |db| orte::area(db, &id))
-        .await
-        .map(Json)
+    app.read(move |db| orte::area(db, &id)).await.map(Json)
 }
 async fn create_box(State(app): State<App>, Json(data): Json<Value>) -> Output {
-    app.transaction(true, move |db| orte::save_box(db, None, &data))
+    app.write(move |db| orte::save_box(db, None, &data))
         .await
         .map(Json)
 }
@@ -75,12 +71,12 @@ async fn edit_box(
     Path(id): Path<String>,
     Json(data): Json<Value>,
 ) -> Output {
-    app.transaction(true, move |db| orte::save_box(db, Some(&id), &data))
+    app.write(move |db| orte::save_box(db, Some(&id), &data))
         .await
         .map(Json)
 }
 async fn create_area(State(app): State<App>, Json(data): Json<Value>) -> Output {
-    app.transaction(true, move |db| orte::save_area(db, None, &data))
+    app.write(move |db| orte::save_area(db, None, &data))
         .await
         .map(Json)
 }
@@ -89,7 +85,7 @@ async fn edit_area(
     Path(id): Path<String>,
     Json(data): Json<Value>,
 ) -> Output {
-    app.transaction(true, move |db| orte::save_area(db, Some(&id), &data))
+    app.write(move |db| orte::save_area(db, Some(&id), &data))
         .await
         .map(Json)
 }
@@ -98,7 +94,7 @@ async fn move_coin(
     Path(id): Path<String>,
     Json(data): Json<Value>,
 ) -> Output {
-    app.transaction(true, move |db| orte::move_coin(db, &id, &data))
+    app.write(move |db| orte::move_coin(db, &id, &data))
         .await
         .map(Json)
 }
@@ -117,12 +113,8 @@ async fn crop(
     Query(rect): Query<Rect>,
 ) -> Result<([(header::HeaderName, &'static str); 1], Vec<u8>)> {
     let permit = slot(&app.processing).await?;
-    let raw: Vec<u8> = app
-        .transaction(false, move |db| {
-            db.query_row("SELECT avif FROM files WHERE id=?", [id], |r| r.get(0))
-                .optional()?
-                .ok_or_else(|| Error::new(404, "Bild fehlt."))
-        })
+    let raw = app
+        .read(move |db| repository::image(db, &id, ImageKind::Full))
         .await?;
     let jpeg = blocking(move || {
         let _permit = permit;
@@ -132,7 +124,7 @@ async fn crop(
             breite: w,
             hoehe: h,
         } = rect;
-        let img = photo::decode_container(&raw)?;
+        let img = photo::decode_container(&raw.avif)?;
         check(
             (1..=1800).contains(&w)
                 && (1..=1800).contains(&h)
@@ -152,6 +144,77 @@ async fn crop(
 
 fn invalid(e: axum::extract::multipart::MultipartError) -> Error {
     Error::new(e.status().as_u16(), "Ungültige oder zu große Datei.")
+}
+
+async fn extra_photos(State(app): State<App>, Path(id): Path<String>) -> Output {
+    app.read(move |db| zusatzfotos::history(db, &id))
+        .await
+        .map(Json)
+}
+
+async fn mark_photo(
+    State(app): State<App>,
+    Path((id, entry)): Path<(String, String)>,
+    Json(data): Json<zusatzfotos::Mark>,
+) -> Output {
+    app.write(move |db| zusatzfotos::mark(db, &id, &entry, data))
+        .await
+        .map(Json)
+}
+
+async fn main_pair(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(data): Json<zusatzfotos::MainPair>,
+) -> Output {
+    app.write(move |db| zusatzfotos::main_pair(db, &id, data))
+        .await
+        .map(Json)
+}
+
+async fn add_photo(State(app): State<App>, Path(id): Path<String>, mut form: Multipart) -> Output {
+    store::coin_number(&id)?;
+    let _upload = slot(&app.uploads).await?;
+    let (version, topics, raw) = receive(async {
+        let mut version = None;
+        let mut topics = None;
+        let mut images = Vec::new();
+        while let Some(item) = form.next_field().await.map_err(invalid)? {
+            let name = item.name().unwrap_or("").to_string();
+            let data = item.bytes().await.map_err(invalid)?;
+            match name.as_str() {
+                "version" if version.is_none() && data.len() <= 20 => {
+                    version = Some(serde_json::from_slice::<i64>(&data)?);
+                }
+                "auftraege" if topics.is_none() && data.len() <= 1024 => {
+                    topics = Some(serde_json::from_slice::<Vec<String>>(&data)?);
+                }
+                "vorn" | "hinten" | "rand" | "detail" if images.len() < 2 => {
+                    if data.len() > photo::MAX_BYTES {
+                        return Err(Error::new(413, "Bild überschreitet 30 MiB."));
+                    }
+                    images.push((name, data));
+                }
+                _ => return Err(Error::bad("Ungültiges Feld beim Zusatzfoto.")),
+            }
+        }
+        let version = version
+            .filter(|n| *n > 0)
+            .ok_or_else(|| Error::bad("Stückversion fehlt."))?;
+        Ok((version, topics.unwrap_or_default(), images))
+    })
+    .await?;
+    let permit = slot(&app.processing).await?;
+    let images = blocking(move || {
+        let _permit = permit;
+        raw.into_iter()
+            .map(|(name, data)| Ok((name, photo::picture(data.to_vec(), "")?)))
+            .collect::<Result<Vec<_>>>()
+    })
+    .await?;
+    app.write(move |db| zusatzfotos::add(db, &id, version, &topics, &images))
+        .await
+        .map(Json)
 }
 async fn reorder(State(app): State<App>, mut form: Multipart) -> Output {
     let _upload = slot(&app.uploads).await?;
@@ -183,7 +246,7 @@ async fn reorder(State(app): State<App>, mut form: Multipart) -> Output {
             .collect::<Result<Vec<_>>>()
     })
     .await?;
-    app.transaction(true, move |db| intake::reorder(db, &plan, &images))
+    app.write(move |db| intake::reorder(db, &plan, &images))
         .await
         .map(Json)
 }
@@ -255,10 +318,7 @@ async fn import_upload(
     })
     .await?;
     let prior = approval.clone();
-    if let Some(result) = app
-        .transaction(false, move |db| check_import(db, prior.as_ref()))
-        .await?
-    {
+    if let Some(result) = app.read(move |db| check_import(db, prior.as_ref())).await? {
         return Ok(result);
     }
     let (migration, permit) = blocking(move || {
@@ -266,7 +326,7 @@ async fn import_upload(
         Ok((migration, permit))
     })
     .await?;
-    app.transaction(true, move |db| {
+    app.write(move |db| {
         let _permit = permit;
         import_index(db, migration, token, approval)
     })
@@ -315,9 +375,7 @@ fn import_index(
         approval.save(db, &receipt)?;
         Ok(receipt)
     } else {
-        db.execute_batch("SAVEPOINT erstimport")?;
-        let result = cli::migrate(db, migration)?;
-        db.execute_batch("ROLLBACK TO erstimport; RELEASE erstimport")?;
+        let result = db::simulate(db, |db| cli::migrate(db, migration))?;
         Ok(json!({"vorschau":token,"ergebnis":result}))
     }
 }
@@ -359,7 +417,7 @@ async fn first_import_binds_uploads_to_preview_and_rechecks_empty_archive() -> R
     let token = preview["vorschau"].as_str().unwrap().to_string();
     assert_eq!(preview["ergebnis"]["anzahl"], 1);
     cli::require_empty(&db)?;
-    assert!(!db.prepare("SELECT 1 FROM operation_receipts")?.exists([])?);
+    assert_eq!(repository::receipt_count(&db)?, 0);
 
     let mut changed = index.clone();
     changed["album"]["name"] = "Anderes Album".into();
@@ -403,11 +461,7 @@ async fn first_import_binds_uploads_to_preview_and_rechecks_empty_archive() -> R
             .status,
         409
     );
-    assert_eq!(
-        db.query_one("SELECT count(*) FROM operation_receipts", [], |row| row
-            .get::<_, i64>(0))?,
-        1
-    );
+    assert_eq!(repository::receipt_count(&db)?, 1);
     assert_eq!(
         std::fs::read_dir(dir.path())?
             .flatten()

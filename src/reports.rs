@@ -47,6 +47,7 @@ pub(super) const FILTERS: &[&str] = &[
     "sortierung",
     "seite",
     "pruefliste",
+    "grund",
     "begutachtung",
     "standort",
 ];
@@ -58,6 +59,7 @@ fn validate(filters: &Filters) -> Result<()> {
                 "seite" | "blatt" => v.parse::<u32>().is_ok_and(|n| n > 0),
                 "pruefliste" | "begutachtung" | "wert" | "standort" => matches!(v, "0" | "1"),
                 "sortierung" => matches!(v, "platz" | "jahr" | "hoch" | "niedrig"),
+                "grund" => matches!(v, "jahr" | "fotos" | "typ" | "weitere"),
                 "jahrstatus" => matches!(v, "abgelesen" | "vermutet" | "offen"),
                 "hinweis" => matches!(v, "zuerst" | "weitere" | "alle"),
                 k => FILTERS.contains(&k) && v.len() <= 2048,
@@ -138,7 +140,7 @@ async fn report(
     }
     let permit = slot(&a.reports).await?;
     let body = a
-        .transaction(false, move |db| {
+        .read(move |db| {
             let _permit = permit;
             let data = if mode == "werte" {
                 json!({"ausgaben":store::issues(db)?})

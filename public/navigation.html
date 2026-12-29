@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <header class="archive-header">
   <div class="topbar">
-    <a class="brand" href="/muenzen">
+    <a class="brand" href="/">
       <svg aria-hidden="true" width="37" height="37" viewBox="0 0 40 40" fill="none" stroke="currentColor">
         <circle cx="20" cy="20" r="18" />
         <circle cx="20" cy="20" r="15.5" stroke-dasharray="1 2" />
@@ -15,7 +15,12 @@
       </svg>
       Münzarchiv
     </a>
-    <nav class="areas" aria-label="Hauptbereiche"></nav>
+    <button type="button" class="menu-toggle" aria-expanded="false" aria-controls="archive-nav archive-tools">Menü</button>
+  </div>
+  <nav class="areas" id="archive-nav" aria-label="Hauptbereiche"></nav>
+  <nav class="side-tools" id="archive-tools" aria-label="Werkzeuge">
+    <strong>Werkzeuge</strong>
+    <div class="tool-links"></div>
     <a class="create" href="/aufnahmen/neu" hidden>
       <svg
         aria-hidden="true"
@@ -29,7 +34,5 @@
       </svg>
       Neue Aufnahme
     </a>
-  </div>
-  <nav class="subpages" aria-label="Unterseiten"></nav>
-  <nav class="compact" aria-label="Archiv"></nav>
+  </nav>
 </header>

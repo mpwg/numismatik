@@ -2,7 +2,6 @@
 //! Eine Kopie wird erst durch den Prüfbeleg der abgeschlossenen Online-Sicherung
 //! verwaltbar. Dateinamen allein reichen dafür nie aus.
 use crate::{Error, Result, check};
-use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -223,15 +222,7 @@ pub fn run(archive: &Path, apply: bool) -> Result<Value> {
 fn rotate(archive: &Path, dir: &Path, apply: bool) -> Result<Value> {
     let source = inspect(archive)?.identity;
     let new = if apply {
-        let mut db = crate::connect(archive)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        check(
-            crate::schema_version(&tx)? == crate::SCHEMA_VERSION,
-            "Bitte zuerst das Archiv aktualisieren.",
-        )?;
-        let name = crate::draft::backup(&tx)?;
-        tx.commit()?;
-        Some(name)
+        Some(crate::db::write(archive, crate::draft::backup)?)
     } else {
         None
     };
@@ -302,7 +293,7 @@ fn rotate(archive: &Path, dir: &Path, apply: bool) -> Result<Value> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use rusqlite::Connection;
+    use rusqlite::{Connection, TransactionBehavior};
     use std::{os::unix::fs::symlink, time::Duration};
 
     fn backup(db: &mut Connection) -> Result<String> {

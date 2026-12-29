@@ -93,6 +93,7 @@ fn filters(names: &[&str]) -> Vec<Value> {
             "wert" => ("1 beschränkt auf Stücke mit Preisspanne oder Katalogpreis.", flag()),
             "sortierung" => ("Sortierung nach Platz, Jahr oder Wert. Standard ist die Priorität, bei Begutachtung der Platz.", choices(&["platz","jahr","hoch","niedrig"])),
             "seite" => ("Nur bei der Münzsuche wirksam. Ab Seite 1 jeweils bis zu 32 Treffer pro Gruppe.", integer(1, u32::MAX)),
+            "grund" => ("Prüfgrund der Münze.", choices(&["fotos","jahr","typ","weitere"])),
             "pruefliste" => ("1 beschränkt auf Stücke mit Prüfbedarf.", flag()),
             "begutachtung" => ("1 beschränkt auf ausgewählte Stücke und aktiviert das Begutachtungsformat für CSV. Beim Bericht immer aktiv.", flag()),
             "standort" => ("1 ergänzt die Standortangabe im Begutachtungsbericht und im CSV für die Begutachtung. Das reguläre CSV und die Münzsuche enthalten immer Ortsdaten.", flag()),
@@ -119,7 +120,9 @@ fn parameters(path: &str, write: bool) -> Vec<Value> {
     };
     for name in ["id", "eintrag"] {
         if path.contains(&format!("{{{name}}}")) {
-            let kind = if path.starts_with("/miniaturen/") {
+            let kind = if name == "eintrag" && path.starts_with("/muenzen/") {
+                "Uuid"
+            } else if path.starts_with("/miniaturen/") {
                 "Miniaturkennung"
             } else if path.starts_with("/muenzen/") {
                 "Muenznummer"
@@ -333,6 +336,38 @@ fn paths() -> Value {
         "Aktuellen Ort wechseln oder aufheben",
         Json("Ortswechsel"),
         data("Muenze"),
+    );
+    add(
+        Method::GET,
+        "/muenzen/{id}/zusatzfotos",
+        "zusatzfotosLesen",
+        "Zusatzfotos und Vormerkungen eines Exemplars laden",
+        Empty,
+        data("Zusatzfotos"),
+    );
+    add(
+        Method::POST,
+        "/muenzen/{id}/zusatzfotos",
+        "zusatzfotoSpeichern",
+        "Ein Foto oder ein Bildpaar nach Vorschau im Browser sichern und zur Prüfung vormerken",
+        Form("Fotoupload"),
+        data("Zusatzfotos"),
+    );
+    add(
+        Method::PATCH,
+        "/muenzen/{id}/zusatzfotos/{eintrag}",
+        "fotopruefungAendern",
+        "Vormerkung und Prüfaufträge eines Zusatzfotos ändern",
+        Json("Fotopruefung"),
+        data("Zusatzfotos"),
+    );
+    add(
+        Method::POST,
+        "/muenzen/{id}/hauptbilder",
+        "hauptbilderAuswaehlen",
+        "Ein vollständiges Bildpaar derselben Aufnahme zum Hauptbildpaar machen",
+        Json("Hauptbilder"),
+        data("Zusatzfotos"),
     );
     add(
         Method::GET,
@@ -764,12 +799,57 @@ fn schemas() -> Value {
     }));
     place_schemas(&mut s);
     coin_schemas(&mut s);
+    supplemental_schemas(&mut s);
     list_schemas(&mut s);
     report_schemas(&mut s);
     intake_schemas(&mut s);
     reorder_schemas(&mut s);
     admin_schemas(&mut s);
     s
+}
+
+fn supplemental_schemas(s: &mut Value) {
+    for coin in ["Muenze", "Katalogstueck"] {
+        s[coin]["properties"]["fotoAuftraege"] = json!({"type":"array","minItems":1,
+            "uniqueItems":true,"items":{"type":"string","enum":crate::zusatzfotos::TOPICS}});
+        s[coin]["properties"]["neueFotos"] = json!({"type":"integer","minimum":1,
+            "description":"Offene Fotoaufnahmen dieser Münze. Fehlt bei null offenen Vormerkungen."});
+    }
+    let topics = json!({"type":"array","uniqueItems":true,"maxItems":5,
+        "items":{"type":"string","enum":crate::zusatzfotos::TOPICS}});
+    s["Fotopruefung"] = complete(json!({"version":version(),"offen":boolean(),"auftraege":topics}));
+    s["Hauptbilder"] = complete(
+        json!({"version":version(),"fotoVorn":schema("Kennung"),"fotoHinten":schema("Kennung")}),
+    );
+    s["Fotoupload"] = object(
+        json!({"version":version(),"auftraege":{"type":"string","maxLength":1024,
+            "contentMediaType":"application/json","contentSchema":topics},
+        "vorn":schema("Bilddatei"),"hinten":schema("Bilddatei"),
+        "rand":schema("Bilddatei"),"detail":schema("Bilddatei")}),
+        &["version"],
+    );
+    s["Fotoupload"]["description"] = json!(
+        "Genau ein Bild oder vorn und hinten zusammen. Optionale auftraege als JSON-Liste in einem Textfeld (maximal 1024 Bytes). Inventarnummer, Hauptbilder und Standort bleiben erhalten."
+    );
+    s["Fotoupload"]["oneOf"] = json!([
+        {"required":["vorn"],"not":{"anyOf":[{"required":["rand"]},{"required":["detail"]}]}},
+        {"required":["hinten"],"not":{"anyOf":[{"required":["vorn"]},{"required":["rand"]},{"required":["detail"]}]}},
+        {"required":["rand"],"not":{"anyOf":[{"required":["vorn"]},{"required":["hinten"]},{"required":["detail"]}]}},
+        {"required":["detail"],"not":{"anyOf":[{"required":["vorn"]},{"required":["hinten"]},{"required":["rand"]}]}}
+    ]);
+    s["Zusatzfoto"] = complete(json!({"id":schema("Uuid"),"erstellt":text(),
+        "art":choices(&["vorn","hinten","rand","detail","paar"]),
+        "bilder":{"type":"array","items":schema("Uuid"),"uniqueItems":true,"minItems":1,"maxItems":2},
+        "offen":boolean(),"auftraege":topics}));
+    s["Zusatzfoto"]["if"] = json!({"properties":{"art":{"const":"paar"}}});
+    s["Zusatzfoto"]["then"] = json!({"properties":{"bilder":{"minItems":2}}});
+    s["Zusatzfoto"]["else"] = json!({"properties":{"bilder":{"maxItems":1}}});
+    s["Zusatzfoto"]["description"] = json!(
+        "id ist die Kennung des ersten Bilds. Bei Paaren steht die Vorderseite zuerst. Die Bilder sind wie alle Archivfotos über /api/v1/fotos/{id} und /api/v1/vorschau/{id} erreichbar."
+    );
+    s["Zusatzfotos"] = complete(
+        json!({"id":schema("Muenznummer"),"version":version(),"fotos":array(schema("Zusatzfoto"))}),
+    );
 }
 
 fn place_schemas(s: &mut Value) {

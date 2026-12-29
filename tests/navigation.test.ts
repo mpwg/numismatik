@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { sammlungsstand } from '../public/sammlung';
 import { expect, test } from 'bun:test';
 import { address, destination, navigation, paths } from '../public/navigation';
 import {
@@ -6,6 +7,7 @@ import {
   csv,
   korrektur,
   ortswahl,
+  pruefen,
   standort,
   suchen,
   suchindex,
@@ -30,17 +32,20 @@ test('Hauptansichten und alte Einstiege haben eindeutige Ziele', () => {
 
 test('Die Navigation ordnet Direktlinks ihrer Übersicht zu', () => {
   for (const [path, start, page] of [
-    ['/', '/muenzen', '/muenzen'],
-    ['/index.html', '/muenzen', '/muenzen'],
-    ['/vergleich', '/muenzen', '/vergleich'],
-    ['/muenzen/M42', '/muenzen', '/muenzen'],
-    ['/fotos/F3', '/muenzen', '/fotos'],
-    ['/checklisten/L1', '/muenzen', '/checklisten'],
-    ['/begutachtung', '/pruefliste', '/begutachtung'],
-    ['/werte', '/pruefliste', '/werte'],
-    ['/aufbewahrung/A', '/aufbewahrung', '/aufbewahrung'],
-    ['/bereiche/B1', '/aufbewahrung', '/aufbewahrung'],
-    ['/aufnahmen/neu', '/aufnahmen', '/aufnahmen/neu'],
+    ['/', '/', '/'],
+    ['/index.html', '/', '/'],
+    ['/vergleich', '/', '/'],
+    ['/muenzen/M42', '/', '/'],
+    ['/fotos/F3', '/', '/'],
+    ['/alben', '/', '/alben'],
+    ['/serien', '/', '/serien'],
+    ['/pruefliste', '/', '/pruefliste'],
+    ['/checklisten/L1', '/aufnahmen', '/checklisten'],
+    ['/begutachtung', '/aufnahmen', '/begutachtung'],
+    ['/werte', '/auswertungen', '/auswertungen?bereich=wert'],
+    ['/aufbewahrung/A', '/aufnahmen', '/aufbewahrung'],
+    ['/bereiche/B1', '/', '/alben'],
+    ['/aufnahmen/neu', '/aufnahmen', '/aufnahmen'],
     ['/aufnahmen/S1/entwurf', '/aufnahmen', '/aufnahmen'],
     ['/belege/X', '/aufnahmen', '/aufnahmen'],
     ['/verwaltung/erstimport', '/verwaltung', '/verwaltung/erstimport'],
@@ -62,13 +67,15 @@ test('Serie, Entwurf und Beleg bleiben vom Eingang unterscheidbar', () => {
 test('Nur erlaubte Bereiche und Aktionen sind erreichbar, in stabiler Reihenfolge', () => {
   for (const role of ['lesen', 'bearbeiten', 'verwalten'] as const) {
     const { areas, area, canCreate } = navigation('/aufnahmen', role);
-    const starts = ['/muenzen', '/pruefliste', '/aufbewahrung', '/aufnahmen'];
+    const starts = ['/', '/auswertungen'];
     if (role === 'verwalten') starts.push('/verwaltung');
     expect(areas.map((a) => a.start)).toEqual(starts);
     expect(canCreate).toBe(role !== 'lesen');
-    expect(area.pages.some((p) => p.href === '/aufnahmen/neu')).toBe(canCreate);
+    expect(area.pages.map(page => page.href)).toEqual(['/aufnahmen', '/checklisten', '/begutachtung', '/aufbewahrung']);
+    expect(areas[0].pages.map(page => page.href)).toEqual(['/', '/alben', '/serien', '/pruefliste']);
+    expect(navigation('/auswertungen', role, '?bereich=qualitaet&filter=bildpaar-fehlt').page.label).toBe('Erfassungsqualität');
     const pages = areas.flatMap((a) => a.pages.map((p) => p.href));
-    for (const path of Object.values(paths)) expect(pages.filter((p) => p === path)).toHaveLength(1);
+    expect(areas[1].pages).toHaveLength(6);
     expect(new Set(pages).size).toBe(pages.length);
   }
 });
@@ -309,4 +316,28 @@ test('Widersprüchliche Nennwerte verhindern Richtpreise, eigene Spannen bleiben
   c.wertMax = 4;
   expect(suchen(bestand, { wert: '1' }).sicher).toEqual([c]);
   expect(bewerten()).toMatchObject({ katalogpreis: null, wertMin: 2, wertMax: 4 });
+});
+
+test('Neue und überlappende Prüfgründe zählen jede Münze einmal, Listen und Übersicht stimmen überein', () => {
+  const bestand: Collection = {
+    ...daten,
+    ausgaben: { T: { ...daten.ausgaben.T, katalog: null } },
+    muenzen: [
+      { ...lose, neueFotos: 2, typSicher: false },
+      { ...dose, pruefen: 'Randschrift' },
+      { ...stueck, id: 'M10012', neueFotos: 1 },
+      { ...stueck, id: 'M9999' },
+    ],
+  };
+  const index = suchindex(bestand);
+  const stand = sammlungsstand(bestand, c => pruefen(c, index.priority(c)));
+  expect(stand.letzte.map(c => c.id)).toEqual(['M10012', 'M9999', 'M0003', 'M0002']);
+  expect(stand).toMatchObject({ fotos: 2, jahr: 1, typ: 1, weitere: 1, offen: 3 });
+  for (const grund of ['jahr', 'typ', 'fotos', 'weitere'] as const) {
+    const filter = { grund, pruefliste: '1' };
+    const liste = index.filtern(filter);
+    expect(liste.sicher.length + liste.moeglich.length).toBe(stand[grund]);
+    const api = JSON.parse(auswertung(JSON.stringify({ daten: bestand, filter, format: 'liste' })));
+    expect(api.gesamt + api.unsicher).toBe(stand[grund]);
+  }
 });

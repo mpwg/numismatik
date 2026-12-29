@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Lokale Verwaltung. Nur der Export schreibt Binärdaten auf die Standardausgabe.
 
+use crate::db::repository::{self, ImageKind};
 use crate::{Error, Result, check, external, photo, store};
 use flate2::{Compression, write::GzEncoder};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -267,15 +268,45 @@ pub fn bundle<W: Write>(db: &Connection, uid: &str, output: W) -> Result<()> {
 
 // Aktuelle Fotos und ursprüngliche Münzserie können nach einer neuen Aufnahme
 // voneinander abweichen. Maßgeblich ist die konkrete Bildzuordnung.
-const INVALID_CAPTURE: &str = "
-    SELECT 1 FROM coins m WHERE NOT EXISTS (
+fn invalid_capture(db: &Connection, version: i64) -> Result<bool> {
+    let pairs = if version >= 9 {
+        // Zusätzliche Einzelbilder dürfen nie als Hauptbild eingesetzt oder
+        // mit einer anderen Aufnahme zu einem neuen Paar kombiniert werden.
+        "UNION ALL SELECT 1 FROM supplements s WHERE s.num=m.num
+            AND s.kind='paar' AND s.id=m.front AND s.back=m.back"
+    } else {
+        ""
+    };
+    if db
+        .prepare(&format!(
+            "SELECT 1 FROM coins m WHERE NOT EXISTS (
         SELECT 1 FROM captures c WHERE c.num=m.num AND c.front=m.front AND c.back IS m.back
-    )
-    UNION ALL
+        {pairs}
+    ) UNION ALL
     SELECT 1 FROM captures c
     JOIN pictures f ON f.id=c.front LEFT JOIN pictures b ON b.id=c.back
     WHERE f.batch IS NOT c.batch OR (c.back IS NOT NULL AND b.batch IS NOT c.batch)
-    LIMIT 1";
+    LIMIT 1"
+        ))?
+        .exists([])?
+    {
+        return Ok(true);
+    }
+    if version < 9 {
+        return Ok(false);
+    }
+    Ok(db.prepare(
+        "SELECT 1 FROM supplements s JOIN pictures f ON f.id=s.id LEFT JOIN pictures b ON b.id=s.back
+         WHERE f.batch IS NOT NULL OR b.batch IS NOT NULL OR f.box IS NOT NULL OR b.box IS NOT NULL
+            OR f.side <> CASE s.kind WHEN 'paar' THEN 'vorn' WHEN 'rand' THEN 'detail' ELSE s.kind END
+            OR b.side <> 'hinten' OR EXISTS (SELECT 1 FROM supplements x WHERE x.id=s.back)
+         UNION ALL
+         SELECT 1 FROM pictures p
+         WHERE p.batch IS NULL AND p.box IS NULL AND p.side <> 'einband'
+           AND NOT EXISTS (SELECT 1 FROM supplements s WHERE s.id=p.id OR s.back=p.id)
+         LIMIT 1"
+    )?.exists([])?)
+}
 
 const INVALID_COVER: &str = "
     SELECT 1 FROM containers c JOIN pictures p ON c.cover=p.id
@@ -309,7 +340,7 @@ fn integrity(db: &Connection) -> Result<(String, i64)> {
                 "Aufnahmen"
             };
             result = format!("Fehlende oder leere Bilddaten bei {missing} {noun}.");
-        } else if version >= 6 && db.prepare(INVALID_CAPTURE)?.exists([])? {
+        } else if version >= 6 && invalid_capture(db, version)? {
             result = "Fehlende oder widersprüchliche Bildzuordnung.".into();
         } else if version >= 7 && db.prepare(INVALID_COVER)?.exists([])? {
             result = "Einband gehört zu einem anderen Behälter.".into();
@@ -341,12 +372,10 @@ fn image_sample(db: &Connection) -> Result<usize> {
             )?;
             photo::decode_original(&raw)?
         } else {
-            let preview: Vec<u8> =
-                db.query_one("SELECT avif FROM previews WHERE id=?", [&id], |r| r.get(0))?;
-            photo::decode_container(&preview)?;
-            let avif: Vec<u8> =
-                db.query_one("SELECT avif FROM files WHERE id=?", [&id], |r| r.get(0))?;
-            photo::decode_container(&avif)?
+            let preview = repository::image(db, &id, ImageKind::Preview)?;
+            photo::decode_container(&preview.avif)?;
+            let image = repository::image(db, &id, ImageKind::Full)?;
+            photo::decode_container(&image.avif)?
         };
         check(
             (image.width(), image.height()) == dims,
@@ -462,23 +491,17 @@ pub fn run(db: &mut Connection, args: &[String]) -> Result<()> {
                 serde_json::from_slice(&fs::read(external(Path::new(file))?)?)?
             };
             let uid = field(&data, "serie")?;
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let op = match action {
                 "save" => "speichern",
                 "preview" => "pruefen",
                 _ => "uebernehmen",
             };
-            let result = crate::draft::run(&tx, uid, op, &data)?;
-            tx.commit()?;
-            result
+            crate::db::write_on(db, |tx| crate::draft::run(tx, uid, op, &data))?
         }
         "migrate" => {
             require_empty(db)?;
             let prepared = prepare_local(Path::new(file))?;
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let result = migrate(&tx, prepared)?;
-            tx.commit()?;
-            result
+            crate::db::write_on(db, |tx| migrate(tx, prepared))?
         }
         _ => {
             let tx = db.transaction()?;
