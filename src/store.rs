@@ -31,6 +31,15 @@ pub(crate) const EDITABLE: &[&str] = &[
     "wertMax",
     "wertQuelle",
     "wertStand",
+    "oenbMin",
+    "oenbMax",
+    "sammlerMin",
+    "sammlerMax",
+    "materialMin",
+    "materialMax",
+    "vergleichQuelle",
+    "vergleichStand",
+    "vergleichSerie",
 ];
 const FIXED: &[&str] = &["reihe", "fach", "lage", "typ", "vorn", "hinten"];
 const LEGACY: &[&str] = &["id", "album", "blatt", "fotoVorn", "fotoHinten"];
@@ -460,7 +469,7 @@ fn selected_coins(
     };
     json_rows(
         db,
-        &format!("SELECT json_patch(json_set(m.details, '$.id',printf('M%04d',m.num),
+        &format!("SELECT json_patch(json_set(json_insert(m.details, '$.oenbMin',null,'$.oenbMax',null,'$.sammlerMin',null,'$.sammlerMax',null,'$.materialMin',null,'$.materialMax',null,'$.vergleichQuelle','','$.vergleichStand','','$.vergleichSerie',''), '$.erstSerie',(SELECT batch FROM captures WHERE num=m.num ORDER BY rowid LIMIT 1), '$.id',printf('M%04d',m.num),
             '$.album',coalesce(m.box,a.box), '$.blatt',a.sheet, '$.bereich',m.area, '$.reihe',m.row_no, '$.fach',m.pocket,
             {captures}
             '$.lage',m.position, '$.typ',m.type_id, '$.fotoVorn',m.front,
@@ -643,6 +652,31 @@ pub(crate) fn validate_details(d: &mut Value) -> Result<()> {
         d["ausgewaehlt"].is_boolean() && d["typSicher"].is_boolean(),
         "Ungültige Auswahl.",
     )?;
+    let mut vorhanden = false;
+    for (von, bis) in [
+        ("oenbMin", "oenbMax"),
+        ("sammlerMin", "sammlerMax"),
+        ("materialMin", "materialMax"),
+    ] {
+        if !d[von].is_null() || !d[bis].is_null() {
+            check(
+                matches!((number(&d[von]),number(&d[bis])),(Some(a),Some(b)) if a>=0.0 && b>=a),
+                "Beide Vergleichswerte in aufsteigender Reihenfolge angeben.",
+            )?;
+            vorhanden = true;
+        }
+    }
+    for k in ["vergleichQuelle", "vergleichStand", "vergleichSerie"] {
+        d[k] = Value::from(text(d, k, "", 2000, vorhanden && k != "vergleichSerie")?);
+    }
+    if let Some(date) = d["vergleichStand"].as_str().filter(|s| !s.is_empty()) {
+        check(
+            date.len() == 10
+                && !date.starts_with("0000")
+                && date.parse::<Date>().is_ok_and(|v| v.to_string() == date),
+            "Ungültiger Vergleichsstand.",
+        )?;
+    }
     let (lo, hi) = (&d["wertMin"], &d["wertMax"]);
     if !lo.is_null() || !hi.is_null() {
         check(
@@ -1243,9 +1277,14 @@ mod tests {
         assert_eq!(state["fotos"]["detail"]["serie"], uid);
         assert!(state["fotos"]["front"].get("provenance").is_none());
         assert_eq!(state["ausgaben"]["T"]["vergleich"]["2012"], "0,30");
+        let mut legacy = state["muenzen"].clone();
+        for (k,v) in json!({"erstSerie":uid,"oenbMin":null,"oenbMax":null,"sammlerMin":null,"sammlerMax":null,
+                "materialMin":null,"materialMax":null,"vergleichQuelle":"","vergleichStand":"","vergleichSerie":""}).as_object().unwrap(){
+            assert_eq!(legacy[0].as_object_mut().unwrap().remove(k).as_ref(),Some(v));
+        }
         // Vergleichswert des bisherigen SQLite-Katalogs für dieselbe synthetische Serie.
         assert_eq!(
-            state["muenzen"],
+            legacy,
             json!([{
                 "album":"TEST","ausgewaehlt":false,"beobachtung":"","blatt":3,
                 "bereich":area,"aufnahmen":[{"album":"TEST","blatt":3,"serie":uid,
@@ -1404,6 +1443,9 @@ mod tests {
             json!({"version":1,"wertStand":"2023-02-29"}),
             json!({"version":1,"fach":2}),
             json!({"version":1,"frage":true}),
+            json!({"version":1,"oenbMin":0,"oenbMax":0}),
+            json!({"version":1,"sammlerMin":1,"vergleichQuelle":"A","vergleichStand":"2026-01-02"}),
+            json!({"version":1,"materialMin":2,"materialMax":1,"vergleichQuelle":"A","vergleichStand":"2026-01-02"}),
         ] {
             assert_eq!(
                 change(&db, &format!("M{:04}", 1), &invalid)
@@ -1413,10 +1455,15 @@ mod tests {
             );
         }
         let edit = json!({"version":1,"frage":" Test? ","wertMin":0.25,"wertMax":2,
+                          "oenbMin":0.001,"oenbMax":0.001,"sammlerMin":1,"sammlerMax":3,
+                          "materialMin":0,"materialMax":0.01,"vergleichStand":"2024-02-29","vergleichQuelle":"B",
                           "wertQuelle":" Test ","wertStand":"2024-02-29"});
         let coin = change(&db, &format!("M{:04}", 1), &edit)?;
         assert_eq!(coin["version"], 2);
         assert_eq!(coin["wertQuelle"], "Test");
+        assert_eq!(coin["oenbMin"], 0.001);
+        assert_eq!(coin["sammlerMax"], 3);
+        assert_eq!(coin["materialMin"], 0);
         assert_eq!(
             change(&db, &format!("M{:04}", 1), &edit)
                 .unwrap_err()

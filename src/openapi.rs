@@ -909,7 +909,7 @@ fn editable() -> Value {
         "typSicher":boolean(),"ausgewaehlt":boolean(),"einschaetzung":schema("Einschaetzung"),
         "land":string(2000),"beobachtung":string(2000),"paarung":nonblank(2000),
         "praegestaette":string(2000),"praegequalitaet":nonblank(2000),"erhaltung":nonblank(2000),
-        "pruefen":string(2000),"frage":string(2000),"wertMin":price,"wertMax":price,"wertQuelle":string(2000),
+        "pruefen":string(2000),"frage":string(2000),"oenbMin":price,"oenbMax":price,"sammlerMin":price,"sammlerMax":price,"materialMin":price,"materialMax":price,"vergleichQuelle":string(2000),"vergleichSerie":string(2000),"vergleichStand":{"type":"string","anyOf":[{"const":""},{"format":"date"}]},"wertMin":price,"wertMax":price,"wertQuelle":string(2000),
         "wertStand":{"type":"string","anyOf":[{"const":""},{"format":"date","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}]}
     })
 }
@@ -971,7 +971,7 @@ fn coin_schemas(s: &mut Value) {
     let catalog_coin = extend(
         extend(capture, editable()),
         json!({
-            "id":schema("Muenznummer"),"version":version(),"bereich":nullable(schema("Kennung"))
+            "erstSerie":nullable(schema("Uuid")),"id":schema("Muenznummer"),"version":version(),"bereich":nullable(schema("Kennung"))
         }),
     );
     s["Miniaturkennung"] = json!({"type":"string","pattern":"^M[0-9]{4,}-(vorn|hinten)$"});

@@ -26,6 +26,15 @@ export interface Editable {
   praegestaette: string;
   frage: string;
   ausgewaehlt: boolean;
+  oenbMin?: number | null;
+  oenbMax?: number | null;
+  sammlerMin?: number | null;
+  sammlerMax?: number | null;
+  materialMin?: number | null;
+  materialMax?: number | null;
+  vergleichQuelle?: string;
+  vergleichStand?: string;
+  vergleichSerie?: string;
   wertMin: number | null;
   wertMax: number | null;
   wertQuelle: string;
@@ -45,6 +54,7 @@ interface Aufnahme {
 }
 
 export interface Coin extends Editable, Aufnahme {
+  erstSerie?: string | null;
   neueFotos?: number;
   fotoAuftraege?: string[];
   id: string;
@@ -439,6 +449,8 @@ export function csv(daten: Collection, items: Coin[], expert: boolean, places: b
           'Bis EUR',
           'Wertquelle',
           'Wertstand',
+          'OeNB von EUR', 'OeNB bis EUR', 'Sammler von EUR', 'Sammler bis EUR',
+          'Material von EUR', 'Material bis EUR', 'Vergleichsquelle', 'Vergleichsstand', 'Prägeserie',
           'Begutachtung',
           'Frage',
           'Aufnahmeserien',
@@ -500,6 +512,8 @@ export function csv(daten: Collection, items: Coin[], expert: boolean, places: b
             c.wertMax?.toFixed(2).replace('.', ','),
             c.wertQuelle,
             c.wertStand,
+            ...[c.oenbMin,c.oenbMax,c.sammlerMin,c.sammlerMax,c.materialMin,c.materialMax].map(n => n?.toString().replace('.', ',')),
+            c.vergleichQuelle, c.vergleichStand, c.vergleichSerie,
             c.ausgewaehlt ? 'ja' : 'nein',
             c.frage,
             c.aufnahmen.map((a) => a.serie).join(' | '),
