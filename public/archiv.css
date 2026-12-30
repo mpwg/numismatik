@@ -1930,7 +1930,7 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   width: min(45rem, 95vw);
-  overflow: hidden;
+  overflow: auto;
   --abstand: clamp(14px, 3vw, 26px);
 }
 #haendler header,
@@ -1944,10 +1944,14 @@ textarea:focus-visible {
 #haendler .space {
   margin-top: 12px;
 }
+#haendler header .meta {
+  margin-top: 8px;
+}
 #haendler select {
   font-size: 16px;
 }
 .haendler-inhalt {
+  min-height: 7rem;
   overflow: auto;
   overscroll-behavior: contain;
   background: var(--paper);

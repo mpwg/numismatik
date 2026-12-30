@@ -665,6 +665,10 @@ def dealer_pdf(browser, width, height):
         expect(preview).to_contain_text("Noch nicht eindeutig bestimmt")
         note = preview.get_by_role("textbox")
         expect(note).to_have_value("Kerbe am Rand. Privatnotiz")
+        note.fill("")
+        scope.select_option(label="Bestätigte Suchtreffer")
+        scope.select_option(label="Gesamte Sammlung")
+        expect(note).to_have_value("")
         note.fill("Kerbe am Rand.")
         scope.select_option(label="Bestätigte Suchtreffer")
         scope.select_option(label="Gesamte Sammlung")
@@ -696,6 +700,24 @@ def dealer_pdf(browser, width, height):
         trigger.click()
         expect(preview.get_by_role("button", name="PDF herunterladen")).to_be_disabled()
         expect(preview).not_to_contain_text("32x 10S, 1963")
+
+        # Jede Folgeseite muss erkennen lassen, dass die Zuordnung unsicher ist.
+        page.keyboard.press("Escape")
+        page.locator("#q").fill("10S")
+        expect(page.locator("#hits")).to_contain_text("33 Münzen")
+        trigger.click()
+        note.fill("Schwach erkennbarer Rand. " * 300 + "Ende der Beobachtung")
+        with page.expect_download() as long_download:
+            preview.get_by_role("button", name="PDF herunterladen").click()
+        pages = PdfReader(long_download.value.path()).pages
+        assert len(pages) > 1
+        contents = [sheet.extract_text() for sheet in pages]
+        assert sum(text.count("Schwach") for text in contents) == 300
+        for number, content in enumerate(contents, 1):
+            if "Schwach" in content:
+                assert "Noch nicht eindeutig bestimmt" in content
+            assert f"{number} / {len(contents)}" in content
+        assert "Ende der Beobachtung" in contents[-1]
 
 
 def run(browser, width, height):

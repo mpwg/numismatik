@@ -191,6 +191,16 @@ Für die Zuordnung verwendet das Archiv die Angaben zum Münztyp und die hinterl
 
 Alle Archivrollen dürfen Listen lesen. Änderungen erfordern mindestens die Rolle Bearbeiten. Beim Öffnen und bei der Rückkehr zum Tab lädt die Anwendung den aktuellen Stand. Bei einer zwischenzeitlichen Änderung am selben Eintrag den Stand neu laden und prüfen. Listen und Haken sind Teil der SQLite-Sicherung. Ein Haken dokumentiert keine Entnahme und keinen Verkauf.
 
+### Händlerliste als PDF
+
+Öffne im Münzbestand **Händlerliste als PDF**. Die Vorschau zeigt alle bestätigten Treffer der aktuellen Suche über sämtliche Seiten. Mögliche Treffer bleiben außen vor. Mit **Gesamte Sammlung** nimmst du alle Stücke unabhängig von den Filtern auf.
+
+Die Liste gruppiert nach Land, Material, Nennwert und Jahrgang. Gleiche Stücke erscheinen zum Beispiel als **4x 10S, 1963**. Abweichende Ausgaben, Prägestätten und Prägequalitäten erhalten eigene Zeilen. Unbestimmte Münzen stehen mit den verfügbaren Angaben am Ende. Eine Münze mit unleserlichem Jahr passt zur Suche nach `10S`, bei `10S 1963` bleibt sie außen vor.
+
+Prüfe die Freitexte vor der Weitergabe. Beobachtungen im Schlussabschnitt kannst du für das PDF kürzen oder löschen. Die Änderungen bleiben beim Wechsel des Umfangs erhalten und verfallen beim Schließen der Vorschau. Die Sammlung bleibt unverändert.
+
+**PDF herunterladen** erstellt die Datei im Browser. Bilder, Inventarnummern, Standorte, Preise, interne Bewertungen und Archivlinks werden nicht als Felder exportiert. Die Händlerliste ist unabhängig von der Auswahl unter **Begutachtung**.
+
 ## Jahrgänge und Wertvergleich
 
 Der Filter **Prüfhinweis** zeigt unter **Zuerst ansehen** mögliche Varianten, auffällige Jahrgänge, Materialfragen und widersprüchliche Datierungen. **Bei guter Erhaltung** bündelt schwächere Hinweise, etwa auf frühe Sonderqualitäten. Auch vermutete Zuordnungen erscheinen als mögliche Treffer. **Wert & Quellen** nennt unabhängig vom einzelnen Stück alle hinterlegten Hinweise zu jedem erkannten Typ. Die Auswahl ist unvollständig. Fehlende Hinweise schließen einen Mehrwert nicht aus.
@@ -348,7 +358,7 @@ cargo build --release --locked
 ARCHIVE_DIR="$(mktemp -d)" target/release/numismatik serve
 ```
 
-Nach dem Release-Build vergleicht `python -B tests/contract.py` synthetische API-Antworten mit OpenAPI. Dafür werden die Python-Pakete Playwright und jsonschema benötigt. Anschließend prüft `python tests/browser.py` mit installiertem Playwright, Chromium und WebKit die Kernabläufe an temporären Testarchiven. Der Fototest simuliert die Kamera über die Dateiauswahl und prüft Vorschau, Abbruch, Übertragungsfehler, Chat-Auftrag, manuelle Prüfung und Hauptbildwahl. Die Containerprüfung startet eine Sicherung auf einem eigenen leeren Volume.
+Nach dem Release-Build vergleicht `python -B tests/contract.py` synthetische API-Antworten mit OpenAPI. Dafür werden die Python-Pakete Playwright und jsonschema benötigt. Anschließend prüft `python tests/browser.py` mit installiertem Playwright, Chromium, WebKit und pypdf die Kernabläufe an temporären Testarchiven. Der Fototest simuliert die Kamera über die Dateiauswahl und prüft Vorschau, Abbruch, Übertragungsfehler, Chat-Auftrag, manuelle Prüfung und Hauptbildwahl. Die Containerprüfung startet eine Sicherung auf einem eigenen leeren Volume.
 
 ### Datenbank und Web-Build
 

@@ -4,22 +4,47 @@ import type { Coin, CoinType } from './export.js';
 import { haendlerliste, type Haendlerliste } from './haendler.js';
 
 export function haendlerDialog(
-  modul: string, treffer: Coin[], alle: Coin[], typen: ReadonlyMap<string, CoinType>,
+  modul: string,
+  treffer: Coin[],
+  alle: Coin[],
+  typen: ReadonlyMap<string, CoinType>,
 ) {
   // Beim Wechsel des Umfangs bleiben Kürzungen erhalten, beim Schließen verfallen sie.
   const entwuerfe = new WeakMap<Coin, Haendlerliste['offen'][number]>();
-  const umfang = node('select', { autofocus: true },
-    new Option('Bestätigte Suchtreffer', 'treffer'), new Option('Gesamte Sammlung', 'alle'));
+  const umfang = node(
+    'select',
+    { autofocus: true },
+    new Option('Bestätigte Suchtreffer', 'treffer'),
+    new Option('Gesamte Sammlung', 'alle'),
+  );
+  const hinweis = node(
+    'p',
+    { class: 'meta' },
+    'Prüfe die Beobachtungen auf private Angaben. Änderungen gelten nur für dieses PDF.',
+  );
   const anzahl = node('strong', { role: 'status' });
-  const vorschau = node('div', { class: 'haendler-inhalt', tabindex: 0, 'aria-label': 'Vorschau', role: 'region' });
+  const vorschau = node('div', {
+    class: 'haendler-inhalt',
+    tabindex: 0,
+    'aria-label': 'Vorschau',
+    role: 'region',
+  });
   const download = button('solid', {}, 'PDF herunterladen');
   const close = button('outline', {}, 'Schließen');
   const fehler = node('p', { role: 'alert' });
-  const dialog = node('dialog', { id: 'haendler', 'aria-labelledby': 'haendler-titel' },
-    node('header', {},
+  const dialog = node(
+    'dialog',
+    { id: 'haendler', 'aria-labelledby': 'haendler-titel' },
+    node(
+      'header',
+      {},
       node('h2', { id: 'haendler-titel' }, 'Händlerliste als PDF'),
-      node('div', { class: 'space' }, node('label', {}, 'Umfang ', umfang), anzahl)),
-    vorschau, node('div', { class: 'haendler-aktionen' }, fehler, close, download));
+      node('div', { class: 'space' }, node('label', {}, 'Umfang ', umfang), anzahl),
+      hinweis,
+    ),
+    vorschau,
+    node('div', { class: 'haendler-aktionen' }, fehler, close, download),
+  );
   close.onclick = () => dialog.close();
   dialog.onclose = () => dialog.remove();
 
@@ -31,21 +56,26 @@ export function haendlerDialog(
     vorschau.replaceChildren();
     if (!liste.anzahl) vorschau.append('Für diese Auswahl gibt es keine Münzen.');
     for (const g of liste.gruppen) {
-      vorschau.append(node('h3', {}, g.land + ' · ' + g.material),
-        node('ul', {}, g.zeilen.map(text => node('li', {}, text))));
+      vorschau.append(
+        node('h3', {}, g.land + ' · ' + g.material),
+        node(
+          'ul',
+          {},
+          g.zeilen.map((text) => node('li', {}, text)),
+        ),
+      );
     }
     if (liste.offen.length) {
       vorschau.append(node('h3', {}, 'Noch nicht eindeutig bestimmt'));
-      if (liste.offen.some(c => c.beobachtung)) {
-        vorschau.append(node('p', { class: 'meta' },
-          'Prüfe die Beobachtungen auf private Angaben. Änderungen gelten nur für dieses PDF.'));
-      }
     }
+    hinweis.hidden = !liste.offen.some((c) => c.beobachtung !== undefined);
     for (const c of liste.offen) {
       const row = node('div', { class: 'haendler-stueck' }, c.beschreibung);
-      if (c.beobachtung) {
+      if (c.beobachtung !== undefined) {
         const input = node('textarea', { rows: 2 }, c.beobachtung);
-        input.oninput = () => { c.beobachtung = input.value; };
+        input.oninput = () => {
+          c.beobachtung = input.value;
+        };
         row.append(node('label', {}, 'Beobachtung', input));
       }
       vorschau.append(row);
