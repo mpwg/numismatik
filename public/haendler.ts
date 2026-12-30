@@ -10,7 +10,7 @@ interface OffenesStueck {
 
 export interface Haendlerliste {
   anzahl: number;
-  gruppen: { titel: string; details: string[]; zeilen: string[] }[];
+  gruppen: ReturnType<typeof gruppe>[];
   offen: OffenesStueck[];
 }
 
@@ -67,7 +67,8 @@ function beschreibung(c: Coin, t: CoinType | undefined, m: Merkmale) {
 interface Variante {
   jahr: number;
   anzahl: number;
-  zusatz: string;
+  ort: string;
+  art: string;
   erhaltung: Map<string, number>;
 }
 
@@ -80,14 +81,26 @@ interface Ausgabe {
 }
 
 function gruppe({ land, material, typ, nominal, varianten }: Ausgabe) {
-  const zeilen = [...varianten.values()]
-    .sort((a, b) => a.jahr - b.jahr || sortieren(a.zusatz, b.zusatz))
+  const positionen = [...varianten.values()]
+    .sort((a, b) => a.jahr - b.jahr || sortieren(a.ort, b.ort) || sortieren(a.art, b.art))
     .map((v) => {
       const grade = [...v.erhaltung].map(([grad, n]) => (n === v.anzahl ? grad : n + 'x ' + grad));
-      const zusatz = verbinden(v.zusatz, grade.join(', '));
-      return v.anzahl + 'x ' + nominal + ', ' + v.jahr + (zusatz ? ' – ' + zusatz : '');
+      return { anzahl: v.anzahl, jahr: v.jahr, ort: v.ort, art: v.art, erhaltung: grade.join(', ') };
     });
-  return { titel: verbinden(land, material, typ.name), details: typangaben(typ, true), zeilen };
+  const zeilen = positionen.map((v) => {
+    const zusatz = verbinden(v.ort, v.art, v.erhaltung);
+    return v.anzahl + 'x ' + nominal + ', ' + v.jahr + (zusatz ? ' – ' + zusatz : '');
+  });
+  return {
+    titel: verbinden(land, material, typ.name),
+    details: typangaben(typ, true),
+    zeilen,
+    positionen,
+    land,
+    material,
+    nominal,
+    ausgabe: typ.name,
+  };
 }
 
 // Die Auswahl enthält jedes physische Stück einmal, unabhängig von seinen Aufnahmen.
@@ -137,7 +150,8 @@ export function haendlerliste(
     const v = ausgabe.varianten.get(variante) ?? {
       jahr: c.jahr,
       anzahl: 0,
-      zusatz: verbinden(ort, art),
+      ort,
+      art,
       erhaltung: new Map<string, number>(),
     };
     v.anzahl++;

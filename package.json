@@ -12,6 +12,7 @@
   },
   "packageManager": "bun@1.5.0",
   "dependencies": {
+    "@office-open/ods": "0.15.3",
     "pdfmake": "0.3.16"
   }
 }

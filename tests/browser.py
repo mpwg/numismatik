@@ -12,6 +12,8 @@ import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
+from zipfile import ZIP_STORED, ZipFile
 
 from pypdf import PdfReader
 from playwright.sync_api import expect, sync_playwright
@@ -84,7 +86,7 @@ def seed(api, *, grid=False, dealer=False):
     if dealer:
         result["ausgaben"] = {"TEST": {
             "name": "10 Schilling", "material": "Silber", "motiv": "Adler",
-            "praegeserie": "Musterserie", "masse": "7 g", "durchmesser": "25 mm", "rand": "geriffelt",
+            "praegeserie": "Musterserie", "vergleich": {"1963": "1,23", "1964": "3,45"}, "masse": "7 g", "durchmesser": "25 mm", "rand": "geriffelt",
         }}
         for item in result["muenzen"]:
             item.update(typ="TEST", land="Österreich", jahr=1963)
@@ -650,6 +652,139 @@ def coin_photos(browser, width, height):
         assert not errors, errors
 
 
+def ods_tables(download):
+    """Prüfe das heruntergeladene Dokument unabhängig vom Exportcode."""
+    with ZipFile(download.path()) as archive:
+        assert archive.infolist()[0].filename == "mimetype"
+        assert archive.infolist()[0].compress_type == ZIP_STORED
+        assert archive.read("mimetype") == b"application/vnd.oasis.opendocument.spreadsheet"
+        ElementTree.fromstring(archive.read("META-INF/manifest.xml"))
+        xml = ElementTree.fromstring(archive.read("content.xml"))
+        assert not any(key.endswith("}formula") for node in xml.iter() for key in node.attrib)
+        table_ns = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
+        office = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
+
+        def value(cell):
+            if cell.get(office + "value-type") == "float":
+                return float(cell.attrib[office + "value"])
+            return "".join(
+                (p.text or "") + "".join((" " if el.tag.endswith("}s") else "") + (el.tail or "")
+                                           for el in p) for p in cell if p.tag.endswith("}p"))
+
+        return {
+            tab.attrib[table_ns + "name"]: [
+                [value(cell) for cell in row.findall(table_ns + "table-cell")
+                 for _ in range(int(cell.get(table_ns + "number-columns-repeated", 1)))]
+                for row in tab.iter(table_ns + "table-row")
+            ] for tab in xml.iter(table_ns + "table")
+        }
+
+
+def dealer_ods(browser, width, height):
+    with archive() as origin, browser.new_context(
+        base_url=origin, viewport={"width": width, "height": height}, is_mobile=width == 390,
+    ) as context:
+        series, _, _ = seed(context.request, dealer=True)
+        page = context.new_page()
+
+        def picture(color):
+            extra = page.evaluate("""color => {
+                const canvas = document.createElement('canvas');
+                canvas.width = 96;
+                canvas.height = 48;
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = color;
+                ctx.fillRect(0, 0, 96, 48);
+                return Array.from(atob(canvas.toDataURL().split(',')[1]), c => c.charCodeAt(0));
+            }""", color)
+            return {"name": color + ".png", "mimeType": "image/png", "buffer": bytes(extra)}
+
+        piece = API + "/muenzen/M0033"
+
+        def add_photos(version, **photos):
+            return context.request.post(piece + "/zusatzfotos", headers=HEADERS, fail_on_status_code=True,
+                                        multipart={"version": str(version), "auftraege": "[]", **photos}).json()
+
+        # Die Münze auf der zweiten Trefferseite erhält ein Randbild und neue Hauptbilder.
+        history = add_photos(1, rand=picture("red"))
+        history = add_photos(history["version"], vorn=picture("blue"), hinten=picture("green"))
+        front, back = history["fotos"][0]["bilder"]
+        context.request.post(piece + "/hauptbilder", headers=HEADERS, fail_on_status_code=True,
+                             data={"version": history["version"], "fotoVorn": front, "fotoHinten": back})
+        page.goto("/muenzen?q=10S")
+        page.get_by_role("button", name="Münzliste", exact=True).press("Enter")
+        preview = page.get_by_role("dialog", name="Münzliste", exact=True)
+        output = preview.get_by_role("combobox", name="Ausgabe")
+        expect(output).to_be_visible()
+        output.select_option(label="ODS · Übersicht")
+        note = preview.get_by_role("textbox")
+        note.fill("=1+2 & <Rand>")
+        save = preview.get_by_role("button", name="ODS herunterladen")
+        with page.expect_download() as downloaded:
+            save.press("Enter")
+        overview = ods_tables(downloaded.value)
+        with ZipFile(downloaded.value.path()) as package:
+            assert not any(path.startswith("Pictures/") for path in package.namelist())
+        assert list(overview) == ["Münzliste", "Unbestimmt"]
+        header, row = overview["Münzliste"]
+        assert row[header.index("Anzahl")] == 32
+        assert row[header.index("Jahr")] == 1963
+        assert "Musterserie" in str(row)
+        assert "=1+2 & <Rand>" in overview["Unbestimmt"][1]
+        for private in ["M0001", "TEST", series, "Privatnotiz", "Geheime Frage", origin]:
+            assert private not in str(overview)
+        output.select_option(label="ODS · Komplett")
+        expect(preview).to_contain_text("Standorte")
+        expect(preview).to_contain_text("Original")
+        expect(note).to_have_count(0)
+        assert preview.evaluate("d => d.scrollWidth <= d.clientWidth")
+        page.route("**/api/v1/fotos/" + back, lambda route: route.abort(), times=1)
+        save.click()
+        expect(preview.get_by_role("alert")).to_contain_text("konnte nicht geladen werden")
+        expect(save).to_be_enabled()
+        with page.expect_download() as downloaded:
+            save.press("Enter")
+        complete = ods_tables(downloaded.value)
+        assert len(complete["Münzen"]) == COUNT + 1
+        assert "M0033" in str(complete["Münzen"]) and "Privatnotiz" in str(complete["Münzen"])
+        assert "Geheime Frage" in str(complete["Münzen"]) and "=1+2" not in str(complete)
+        assert series in str(complete["Aufnahmen"])
+        assert "Rand" in str(complete["Aufnahmen"])
+        with ZipFile(downloaded.value.path()) as package:
+            pictures = [path for path in package.namelist() if path.startswith("Pictures/")]
+            # Vollständiges Hauptbildpaar, Randbild und ursprüngliche Aufnahme je Münze.
+            assert len(pictures) == COUNT + 3
+            content = ElementTree.fromstring(package.read("content.xml"))
+            images = [el for el in content.iter() if el.tag.endswith("}image")]
+            assert len(images) == len(pictures)
+            assert all(el.get("{http://www.w3.org/1999/xlink}href") in pictures for el in images)
+            for path in pictures:
+                assert package.read(path).startswith(b"\xff\xd8")
+                assert path.encode() in package.read("content.xml")
+                assert path.encode() in package.read("META-INF/manifest.xml")
+        assert "Sammler von EUR" in complete["Werte"][0]
+        columns, *rows = complete["Aufnahmen"]
+        chosen, = [r for r in rows if "Hauptaufnahme · Bildpaar" in r]
+        assert chosen[0] == "M0033" and front in chosen and back in chosen
+        assert chosen[columns.index("Ausschnitt vorn")] == "48, 24, 48, 0"
+        assert chosen[columns.index("Ausschnitt hinten")] == "48, 24, 48, 0"
+        assert "1964" in str(complete["Werte"]) and "3,45" in str(complete["Werte"])
+        assert "3,45" not in str(overview)
+        output.select_option(label="ODS · Übersicht")
+        expect(note).to_have_value("=1+2 & <Rand>")
+        page.keyboard.press("Escape")
+        page.locator("#q").fill("10S 1963")
+        expect(page.locator("#hits")).to_contain_text("32 Münzen")
+        page.get_by_role("button", name="Münzliste", exact=True).click()
+        output.select_option(label="ODS · Komplett")
+        with page.expect_download() as downloaded:
+            save.click()
+        filtered = ods_tables(downloaded.value)
+        assert len(filtered["Münzen"]) == 33 and "M0033" not in str(filtered)
+        with ZipFile(downloaded.value.path()) as package:
+            assert len([p for p in package.namelist() if p.startswith("Pictures/")]) == 32
+
+
 def dealer_pdf(browser, width, height):
     with archive() as origin, browser.new_context(
         base_url=origin, viewport={"width": width, "height": height}, is_mobile=width == 390,
@@ -757,5 +892,6 @@ if __name__ == "__main__":
                 for width, height in ((390, 844), (1440, 960)):
                     print(f"{engine.name} · {width} × {height}", flush=True)
                     dealer_pdf(browser, width, height)
+                    dealer_ods(browser, width, height)
                     run(browser, width, height)
                     coin_photos(browser, width, height)

@@ -34,6 +34,7 @@ fn main() {
             "build",
             "public/archiv.ts",
             "public/haendler-pdf.ts",
+            "public/ods.ts",
             "public/start.ts",
             "public/orte.ts",
             "public/aufnahme/aufnahme.ts",

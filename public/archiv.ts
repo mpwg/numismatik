@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { ausschnitt } from './ausschnitt.js';
 import { haendlerDialog } from './haendler-dialog.js';
 import { vergleichBetrag } from './vergleich.js';
 import {
@@ -1633,17 +1634,9 @@ function printPhoto(c: Coin, side: Side, queue: PrintQueue) {
   const tasks = queue.get(p) ?? [];
   queue.set(p, tasks);
   tasks.push((img) => {
-    const [x, y, d, a = 0] = coords,
-      w = canvas.width,
-      ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Druckbild konnte nicht erstellt werden.');
-    ctx.translate(w / 2, w / 2);
-    ctx.rotate((a * Math.PI) / 180);
-    ctx.scale(w / d, w / d);
-    ctx.beginPath();
-    ctx.arc(0, 0, d * 0.5, 0, Math.PI * 2);
-    ctx.clip();
-    ctx.drawImage(img, -x, -y);
+    ausschnitt(ctx, img, coords);
   });
   return canvas;
 }
@@ -1836,7 +1829,7 @@ function events() {
     updateUrl();
   };
   $('dealer').onclick = () => finishWrites()
-    .then(() => haendlerDialog($('dealer').dataset.module!, results, getAll(), types))
+    .then(() => haendlerDialog($('dealer').dataset.module!, $('dealer').dataset.ods!, results, getAll(), types))
     .catch(report);
   $('export').onclick = () => download(false).catch(report);
   $('expertCSV').onclick = () => download(true).catch(report);

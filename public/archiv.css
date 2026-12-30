@@ -2024,3 +2024,19 @@ textarea:focus-visible {
 .haendler-typ + ul {
   margin-top: 6px;
 }
+.haendler-auswahl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 10px 16px;
+  margin-top: 12px;
+}
+.haendler-auswahl label {
+  display: grid;
+  gap: 4px;
+  font-size: 14px;
+  min-width: 0;
+}
+.haendler-auswahl select {
+  min-width: 0;
+  width: 100%;
+}

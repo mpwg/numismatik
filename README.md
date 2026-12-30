@@ -197,9 +197,15 @@ Alle Archivrollen dürfen Listen lesen. Änderungen erfordern mindestens die Rol
 
 Die Liste gruppiert nach Land, Material, Nennwert und Jahrgang. Gleiche Stücke erscheinen zum Beispiel als **4x 10S, 1963**. Jede Ausgabe erhält einen Abschnitt mit den verfügbaren Angaben zu Prägeserie, Prägezeitraum, Motiv, Numista-Nummer, Sollgewicht, Durchmesser und Rand. Prägestätten und Prägequalitäten erhalten eigene Zeilen. Unterschiedliche Erhaltungsgrade stehen mit Stückzahlen in der jeweiligen Zeile. Unbestimmte Münzen stehen mit den verfügbaren Angaben am Ende. Eine Münze mit unleserlichem Jahr passt zur Suche nach `10S`, bei `10S 1963` bleibt sie außen vor.
 
-Prüfe die Freitexte vor der Weitergabe. Beobachtungen im Schlussabschnitt kannst du für das PDF kürzen oder löschen. Die Änderungen bleiben beim Wechsel des Umfangs erhalten und verfallen beim Schließen der Vorschau. Die Sammlung bleibt unverändert.
+Unter **Ausgabe** stehen drei Varianten zur Wahl. Alle Dateien entstehen im Browser.
 
-**PDF herunterladen** erstellt die Datei im Browser. Bilder, Inventarnummern, Standorte, Preise, interne Bewertungen und Archivlinks werden nicht als Felder exportiert. Die Münzliste ist unabhängig von der Auswahl unter **Begutachtung**.
+- **PDF · Übersicht** erstellt die kompakte Münzliste für die Weitergabe.
+- **ODS · Übersicht** übernimmt dieselben Angaben in eine Tabelle. Anzahl und Jahr sind Zahlen. Unbestimmte Münzen erhalten ein eigenes Tabellenblatt.
+- **ODS · Komplett** ist für die eigene Auswertung gedacht. Die drei Tabellenblätter **Münzen**, **Werte** und **Aufnahmen** lassen sich über die Inventarnummer zuordnen. Die Datei enthält auch Standorte, Werte, unveränderte Originalnotizen und eingebettete Bilder. Der Export übernimmt die Münzausschnitte der Aufnahmeserien sowie Zusatzfotos, einschließlich Randbildern und Bildpaaren. Er speichert die Bilder als JPEG mit bis zu 1024 Pixeln Kantenlänge. Fehlt bei einer alten Blattaufnahme die Bildposition, steht dort „Ausschnitt fehlt“. Ganze Albumblätter bleiben im Archiv.
+
+Prüfe die Freitexte vor der Weitergabe. Beobachtungen im Schlussabschnitt kannst du für beide Übersichten kürzen oder löschen. Die Änderungen bleiben beim Wechsel des Umfangs erhalten und verfallen beim Schließen der Vorschau. Die Sammlung bleibt unverändert.
+
+Beide Übersichten lassen Bilder, Inventarnummern, Standorte, Preise, interne Bewertungen und Archivlinks weg. Die Münzliste ist unabhängig von der Auswahl unter **Begutachtung**.
 
 ## Jahrgänge und Wertvergleich
 
