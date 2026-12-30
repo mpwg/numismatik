@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { generateWorkbook, type OdsCellOptions, type OdsWorksheetOptions } from '@office-open/ods';
 import { bilder } from './ods-bilder.js';
-import { readCatalog } from './api.js';
+import { readCatalog, record } from './api.js';
+import { istHistorie } from './stueckfotos.js';
 import { bewertung, conflict, type Coin } from './export.js';
 import { asOf, seriesInfo, seriesYears, seriesFor } from './werte.js';
 import type { Haendlerliste } from './haendler.js';
@@ -90,6 +91,8 @@ export function uebersicht(liste: Haendlerliste) {
 export async function komplett(auswahl: Coin[], status: (text: string) => void) {
   status('Lade Aufnahmehistorie …');
   const daten = await readCatalog('/bestand');
+  if (!record(daten) || !Array.isArray(daten.zusatzfotos) || !daten.zusatzfotos.every(istHistorie))
+    throw new Error('Zusatzfotos konnten nicht zugeordnet werden. Bitte neu laden.');
   const bestand = new Map(daten.muenzen.map((c) => [c.id, c]));
   const stuecke = auswahl.map((c) => {
     const aktuell = bestand.get(c.id);
@@ -177,6 +180,6 @@ export async function komplett(auswahl: Coin[], status: (text: string) => void) 
       'Recherche vom': info && asOf,
     });
   }
-  const aufnahmen = await bilder(stuecke, daten.fotos, status);
+  const aufnahmen = await bilder(stuecke, daten.fotos, daten.zusatzfotos, status);
   return datei([blatt('Münzen', muenzen), blatt('Werte', werte), blatt('Aufnahmen', aufnahmen, true)]);
 }

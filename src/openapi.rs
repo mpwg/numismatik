@@ -245,9 +245,9 @@ fn paths() -> Value {
         Method::GET,
         "/bestand",
         "bestand",
-        "Gesamten Bestand mit Bildverweisen laden",
+        "Bestand mit Bildverweisen und Zusatzfotos je Stück laden",
         Empty,
-        data("Bestand"),
+        data("Vollbestand"),
     );
     add(
         Method::GET,
@@ -998,6 +998,10 @@ fn coin_schemas(s: &mut Value) {
             "fotos":index("Foto"),"muenzen":array(schema(entry))
         }));
     }
+    s["Vollbestand"] = complete(extend(
+        s["Bestand"]["properties"].clone(),
+        json!({"zusatzfotos":array(schema("Zusatzfotos"))}),
+    ));
     s["Startseite"] = s["Katalog"].clone();
     s["Startseite"]["properties"]["gesamt"] = count();
     s["Startseite"]["required"]

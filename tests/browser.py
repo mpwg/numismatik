@@ -738,13 +738,27 @@ def dealer_ods(browser, width, height):
         expect(preview).to_contain_text("Original")
         expect(note).to_have_count(0)
         assert preview.evaluate("d => d.scrollWidth <= d.clientWidth")
-        page.route("**/api/v1/fotos/" + back, lambda route: route.abort(), times=1)
+        requests = []
+        page.on("request", lambda r: requests.append(urlsplit(r.url).path))
+        # Der zweite Bildabruf startet, auch wenn der erste noch aussteht.
+        waiting = []
+
+        def parallel_images(route):
+            if not waiting:
+                waiting.append(route)
+            else:
+                waiting[0].abort()
+                route.continue_()
+
+        page.route("**/api/v1/fotos/*", parallel_images, times=2)
         save.click()
         expect(preview.get_by_role("alert")).to_contain_text("konnte nicht geladen werden")
         expect(save).to_be_enabled()
         with page.expect_download() as downloaded:
             save.press("Enter")
         complete = ods_tables(downloaded.value)
+        assert not any(path.endswith("/zusatzfotos") for path in requests)
+        assert requests.count(API + "/bestand") == 2  # Ein Aufruf je Versuch.
         assert len(complete["Münzen"]) == COUNT + 1
         assert "M0033" in str(complete["Münzen"]) and "Privatnotiz" in str(complete["Münzen"])
         assert "Geheime Frage" in str(complete["Münzen"]) and "=1+2" not in str(complete)

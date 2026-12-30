@@ -95,6 +95,10 @@ def verify(api):
     assert api.post(url + "/hauptbilder", headers=HEADERS, data=dict(pair, fotoHinten=entry["id"])).status == 400
     selected = api.post(url + "/hauptbilder", headers=HEADERS, data=pair, fail_on_status_code=True).json()
     validate(schemas["Zusatzfotos"], selected, "Hauptbilder wählen")
+    full = api.get(API + "/bestand", fail_on_status_code=True).json()
+    assert full["zusatzfotos"] == [selected]
+    validate(schemas["Vollbestand"], full, "Historie mit offenen und geprüften Zusatzfotos")
+    assert "zusatzfotos" not in api.get(API + "/katalog").json()
     view = api.get(url + "/ansicht", fail_on_status_code=True).json()
     validate(schemas["Einzelansicht"], view, "Münze mit Zusatzpaar")
     assert view["muenzen"][0]["fotoVorn"] == front and view["muenzen"][0]["fotoHinten"] == back

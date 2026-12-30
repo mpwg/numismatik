@@ -1,28 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { OdsCellOptions } from '@office-open/ods';
-import { api } from './api.js';
 import { ausschnitt } from './ausschnitt.js';
 import { conflict, type Coin, type Collection } from './export.js';
-import { arten, istHistorie, type Zusatzfoto } from './stueckfotos.js';
+import { arten, type Historie } from './stueckfotos.js';
 
 type Status = (text: string) => void;
 type Bild = { zelle: OdsCellOptions; region?: Coin['vorn'] };
-
-async function zusatzfotos(stuecke: Coin[], status: Status) {
-  const fotos = new Map<string, Zusatzfoto[]>();
-  // Auch bereits geprüfte Zusatzbilder gehören dazu. Parallele Abrufe begrenzen.
-  for (let i = 0; i < stuecke.length; i += 4) {
-    status('Fotodaten ' + (i + 1) + ' / ' + stuecke.length + ' …');
-    await Promise.all(
-      stuecke.slice(i, i + 4).map(async (c) => {
-        const h = await api('/muenzen/' + encodeURIComponent(c.id) + '/zusatzfotos', istHistorie);
-        if (h.id !== c.id || h.version !== c.version) throw new Error(conflict);
-        fotos.set(c.id, h.fotos);
-      }),
-    );
-  }
-  return fotos;
-}
 
 function einbetten(canvas: HTMLCanvasElement, img: HTMLImageElement, bild: Bild, nr: number) {
   const { region } = bild;
@@ -52,10 +35,13 @@ function einbetten(canvas: HTMLCanvasElement, img: HTMLImageElement, bild: Bild,
   ];
 }
 
-export async function bilder(stuecke: Coin[], fotos: Collection['fotos'], status: Status) {
-  const extras = Object.values(fotos).some((p) => p.serie === null && p.seite !== 'einband')
-    ? await zusatzfotos(stuecke, status)
-    : new Map<string, Zusatzfoto[]>();
+export async function bilder(
+  stuecke: Coin[],
+  fotos: Collection['fotos'],
+  historie: Historie[],
+  status: Status,
+) {
+  const extras = new Map(historie.map((h) => [h.id, h]));
   const quellen = new Map<string, Bild[]>();
   const zeilen = [];
   function bild(id: string, region?: Coin['vorn']) {
@@ -66,7 +52,9 @@ export async function bilder(stuecke: Coin[], fotos: Collection['fotos'], status
     return zelle;
   }
   for (const c of stuecke) {
-    const weitere = extras.get(c.id) ?? [];
+    const eintrag = extras.get(c.id);
+    if (eintrag && eintrag.version !== c.version) throw new Error(conflict);
+    const weitere = eintrag?.fotos ?? [];
     const paar = weitere.find((f) => f.art === 'paar' && f.id === c.fotoVorn && f.bilder[1] === c.fotoHinten);
     const aufnahmen = c.aufnahmen.slice();
     const aktiv = aufnahmen.find((a) => a.fotoVorn === c.fotoVorn && a.fotoHinten === c.fotoHinten);
@@ -113,21 +101,32 @@ export async function bilder(stuecke: Coin[], fotos: Collection['fotos'], status
       });
     }
   }
-  // Ein Albumblatt nur einmal laden, ausschneiden und vor dem nächsten freigeben.
+  // Jede Quelle nur einmal laden, höchstens zwei große Albumblätter gleichzeitig dekodieren.
   const canvas = document.createElement('canvas');
   let nr = 0,
-    quelle = 0;
-  for (const [id, liste] of quellen) {
-    quelle++;
-    status('Fotos ' + quelle + ' / ' + quellen.size + ' …');
-    const img = new Image();
-    img.src = '/api/v1/fotos/' + encodeURIComponent(id);
-    try {
-      await img.decode();
-    } catch {
-      throw new Error('Foto ' + id + ' konnte nicht geladen werden. Bitte erneut versuchen.');
+    fertig = 0;
+  const jobs = quellen.entries();
+  let abbruch = false;
+  async function laden() {
+    for (const [id, liste] of jobs) {
+      if (abbruch) return;
+      status('Fotos ' + fertig + ' / ' + quellen.size + ' …');
+      const img = new Image();
+      img.src = '/api/v1/fotos/' + encodeURIComponent(id);
+      try {
+        await img.decode();
+      } catch {
+        throw new Error('Foto ' + id + ' konnte nicht geladen werden. Bitte erneut versuchen.');
+      }
+      if (abbruch) return;
+      for (const eintrag of liste) einbetten(canvas, img, eintrag, ++nr);
+      fertig++;
     }
-    for (const eintrag of liste) einbetten(canvas, img, eintrag, ++nr);
+  }
+  try {
+    await Promise.all([laden(), laden()]);
+  } finally {
+    abbruch = true;
   }
   status('ODS wird erstellt …');
   return zeilen;

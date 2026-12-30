@@ -11,7 +11,7 @@ export const arten = {
 type Art = keyof typeof arten;
 type Seite = Exclude<Art, 'paar'>;
 const themen = ['Jahrgang', 'Prägestätte', 'Erhaltung', 'Besonderheiten', 'Vollständige Neubestimmung'];
-export interface Zusatzfoto {
+interface Zusatzfoto {
   id: string;
   art: Art;
   bilder: string[];
@@ -19,7 +19,7 @@ export interface Zusatzfoto {
   auftraege: string[];
   offen: boolean;
 }
-interface Historie {
+export interface Historie {
   id: string;
   version: number;
   fotos: Zusatzfoto[];
