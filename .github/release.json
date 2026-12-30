@@ -1,9 +1,9 @@
 {
-  "version": "0.10.0",
-  "revision": "cc57cd0036bc27661fe4ef7dda2d987e5dbcb0bb",
+  "version": "0.11.0",
+  "revision": "0686fb67e54fd61b82a0a1a10c09e18b84328adb",
   "notes": [
-    "Preisvergleich mit getrennten Spannen für OeNB, Sammlerwert und Materialwert. Quellen und Bewertungsdatum lassen sich je Münze speichern.",
-    "Auswertungen gruppieren und filtern die Beträge nach Prägeserie, Jahrgang, Erfassungsserie oder Einzelstück. Der CSV-Export enthält die getrennten Spalten.",
-    "Die Beträge im Preisvergleich stehen mit Eurozeichen und vier Nachkommastellen am Dezimalkomma ausgerichtet."
+    "Die neue Münzliste fasst die ganze Sammlung oder bestätigte Suchtreffer nach Land, Material, Nennwert und Jahrgang zusammen. Prägeserie und Besonderheiten ergänzen die Stückzahlen.",
+    "PDF und ODS bieten eine kompakte Übersicht ohne Bilder, Standorte oder Preise. Beobachtungen zu unbestimmten Münzen lassen sich vor der Weitergabe bearbeiten, ohne das Archiv zu ändern.",
+    "Der ODS-Komplettexport enthält Münzen, Werte und Aufnahmen auf drei Tabellenblättern. Münzausschnitte, Bildpaare und Zusatzfotos sind eingebettet. Die Datei enthält auch private Originalnotizen und Standorte."
   ]
 }
