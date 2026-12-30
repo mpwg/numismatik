@@ -4,7 +4,7 @@
 import { pageSize, readStart, session, type StartPage } from './api.js';
 import { node, span } from './dom.js';
 import { standort, titel, year } from './labels.js';
-import { coinPath, mountNavigation, paths, type Role } from './navigation.js';
+import { address, coinPath, mountNavigation, paths, type Role } from './navigation.js';
 
 function present(data: StartPage, role: Role) {
   const element = (id: string) => document.getElementById(id)!;
@@ -13,13 +13,15 @@ function present(data: StartPage, role: Role) {
   mountNavigation(role, paths.coins);
   document.body.dataset.navigation = role;
   element('albumName').textContent = 'Bestandsübersicht';
-  element('heading').textContent = 'Münzbestand';
+  element('heading').textContent = 'Meine Sammlung';
   element('meta').textContent = data.gesamt + (data.gesamt === 1 ? ' Münze' : ' Münzen');
   element('hero').hidden = element('catalog').hidden = false;
   element('intro').hidden = true;
   element('catalog').querySelectorAll<HTMLInputElement>('button,select,input:not(#q)')
     .forEach(control => { control.disabled = true; });
+  const exportLink = document.querySelector<HTMLAnchorElement>('#archive-nav a[data-export]');
   const updateQuery = () => {
+    if (exportLink) exportLink.href = address('export', { q: query.value });
     list.hidden = !!query.value.trim();
     element('hits').textContent = list.hidden ? 'Die Suche startet, sobald der Katalog geladen ist …' : 'Suche wird vorbereitet …';
   };

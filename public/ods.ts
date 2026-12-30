@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { generateWorkbook, type OdsCellOptions, type OdsWorksheetOptions } from '@office-open/ods';
-import { bilder } from './ods-bilder.js';
-import { readCatalog } from './api.js';
-import { bewertung, conflict, type Coin } from './export.js';
-import { asOf, seriesInfo, seriesYears, seriesFor } from './werte.js';
 import type { Haendlerliste } from './haendler.js';
 
 type Wert = string | number | null | undefined | OdsCellOptions;
@@ -26,11 +22,9 @@ function zelle(wert: Wert, kopf = false): OdsCellOptions {
   };
 }
 
-function blatt(name: string, zeilen: Zeile[], mitBildern = false): OdsWorksheetOptions {
+function blatt(name: string, zeilen: Zeile[]): OdsWorksheetOptions {
   const keys = Array.from(new Set(zeilen.flatMap((z) => Object.keys(z))));
   const columns = keys.map((k, i) => {
-    if (mitBildern && ['Vorderseite', 'Rückseite', 'Zusatzbild'].includes(k))
-      return { min: i + 1, max: i + 1, width: 155 };
     let breite = k.length;
     for (const z of zeilen) breite = Math.max(breite, String(z[k] ?? '').length);
     return { min: i + 1, max: i + 1, width: Math.max(90, Math.min(390, breite * 8 + 24)) };
@@ -40,7 +34,7 @@ function blatt(name: string, zeilen: Zeile[], mitBildern = false): OdsWorksheetO
     columns,
     rows: [
       { height: 24, cells: keys.map((k) => zelle(k, true)) },
-      ...zeilen.map((z) => ({ height: mitBildern ? 112 : undefined, cells: keys.map((k) => zelle(z[k])) })),
+      ...zeilen.map((z) => ({ cells: keys.map((k) => zelle(z[k])) })),
     ],
   };
 }
@@ -85,98 +79,4 @@ export function uebersicht(liste: Haendlerliste) {
       ),
     );
   return datei(sheets);
-}
-
-export async function komplett(auswahl: Coin[], status: (text: string) => void) {
-  status('Lade Aufnahmehistorie …');
-  const daten = await readCatalog('/bestand');
-  const bestand = new Map(daten.muenzen.map((c) => [c.id, c]));
-  const stuecke = auswahl.map((c) => {
-    const aktuell = bestand.get(c.id);
-    if (!aktuell || aktuell.version !== c.version) throw new Error(conflict);
-    return aktuell;
-  });
-  const muenzen: Zeile[] = [],
-    werte: Zeile[] = [];
-  for (const c of stuecke) {
-    const t = daten.ausgaben[c.typ];
-    const { info, preis, nominal } = bewertung(c, t);
-    const serie = seriesInfo(t, c.typSicher);
-    const gramm = seriesFor(t.katalog)?.grams;
-    const album = c.album ? daten.alben[c.album] : undefined;
-    muenzen.push({
-      Nummer: c.id,
-      Land: c.land,
-      Nennwert: nominal.nennwert,
-      Jahr: c.jahr,
-      Jahrstatus: c.jahrStatus,
-      Münztyp: t.name,
-      'Typ sicher': c.typSicher ? 'ja' : 'nein',
-      Prägeserie: t.praegeserie || serie.text,
-      Prägezeitraum: t.katalog ? seriesYears(t.katalog) : null,
-      Motiv: t.motiv,
-      Material: t.material,
-      Sollgewicht: t.masse || (gramm ? gramm.toLocaleString('de-AT') + ' g' : null),
-      Durchmesser: t.durchmesser,
-      Rand: t.rand,
-      Prägestätte: c.praegestaette,
-      Prägequalität: c.praegequalitaet,
-      Erhaltung: c.erhaltung,
-      Beobachtung: c.beobachtung,
-      Einschätzung: c.einschaetzung,
-      Prüfauftrag: c.pruefen,
-      Begutachtung: c.ausgewaehlt ? 'ja' : 'nein',
-      Frage: c.frage,
-      Gegenansicht: c.paarung,
-      Behälter: c.album ?? 'Lose',
-      Name: album?.name,
-      Art: album?.art,
-      Bereich: c.bereich,
-      Bereichsname: c.bereich ? daten.bereiche[c.bereich]?.name : null,
-      Blatt: c.blatt,
-      Reihe: c.reihe,
-      Fach: c.fach,
-      Lage: c.lage,
-      Typkennung: c.typ,
-      Typgrund: t.grund,
-      'Nennwert laut Typ': t.wert,
-      Numista: t.katalog,
-      Typquelle: serie.links[0].url,
-      Alternativquelle: serie.links[1]?.url,
-      Erstaufnahme: c.erstSerie,
-      'Offene Zusatzfotos': c.neueFotos,
-      Fotoaufträge: c.fotoAuftraege?.join(', '),
-      Version: c.version,
-    });
-    werte.push({
-      Nummer: c.id,
-      Münztyp: t.name,
-      Jahr: c.jahr,
-      'Von EUR': c.wertMin,
-      'Bis EUR': c.wertMax,
-      Wertquelle: c.wertQuelle,
-      Wertstand: c.wertStand,
-      'OeNB von EUR': c.oenbMin,
-      'OeNB bis EUR': c.oenbMax,
-      'Sammler von EUR': c.sammlerMin,
-      'Sammler bis EUR': c.sammlerMax,
-      'Material von EUR': c.materialMin,
-      'Material bis EUR': c.materialMax,
-      Vergleichsquelle: c.vergleichQuelle,
-      Vergleichsstand: c.vergleichStand,
-      Vergleichsserie: c.vergleichSerie,
-      'Katalog ss EUR': preis,
-      'Richtwerte laut Typ (Jahr / EUR)': Object.entries(t.vergleich ?? {})
-        .map(([jahr, wert]) => jahr + ' / ' + wert)
-        .join(' · '),
-      Werthinweis: info?.hint,
-      'Worauf achten': info?.detail,
-      'OeNB je Stück': info?.bank,
-      'Metallankauf (Beispiel oder Schwelle)': info?.metal,
-      Metallquelle: info?.type.quote?.url,
-      'Recherche vom': info && asOf,
-    });
-  }
-  const aufnahmen = await bilder(stuecke, daten.fotos, status);
-  return datei([blatt('Münzen', muenzen), blatt('Werte', werte), blatt('Aufnahmen', aufnahmen, true)]);
 }

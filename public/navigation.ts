@@ -3,11 +3,11 @@
 import { node } from './dom.js';
 
 export const paths = {
-  home: '/',
+  coins: '/',
   albums: '/alben',
   reports: '/auswertungen',
   compare: '/vergleich',
-  coins: '/muenzen',
+  export: '/export',
   all: '/fotos',
   pages: '/blaetter',
   check: '/pruefliste',
@@ -32,7 +32,7 @@ export const fields = {
 } as const;
 
 export const fieldIds = Object.keys(fields) as (keyof typeof fields)[];
-export const coinPath = (id: string) => paths.coins + '/' + encodeURIComponent(id);
+export const coinPath = (id: string) => '/muenzen/' + encodeURIComponent(id);
 
 export function destination(url: URL) {
   const match = /^\/(muenzen|checklisten)\/([^/]+)$/.exec(url.pathname);
@@ -47,7 +47,7 @@ export function destination(url: URL) {
   }
   const path = match ? '/' + match[1] : url.pathname;
   const view =
-    (path === '/' && url.search) || path === '/index.html'
+    path === '/muenzen' || path === '/index.html'
       ? 'coins'
       : (Object.keys(paths) as View[]).find((key) => path === paths[key]);
   if (!view) return null;
@@ -75,10 +75,11 @@ function section(label: string, ...entries: [[string, string], ...[string, strin
 
 const collection = section(
   'Münzsammlung',
-  [paths.home, 'Übersicht'],
+  [paths.coins, 'Übersicht'],
   [paths.albums, 'Alben'],
   [paths.series, 'Serien'],
   [paths.check, 'Zu prüfen'],
+  [paths.export, 'Export'],
 );
 const reports = section(
   'Auswertungen',
@@ -103,7 +104,7 @@ const tools = section('Werkzeuge',
   ['/aufbewahrung', 'Aufbewahrung'],
 );
 const aliases: Record<string, string> = {
-  '/index.html': paths.home, '/muenzen': paths.home, '/vergleich': paths.home, '/fotos': paths.home,
+  '/index.html': paths.coins, '/muenzen': paths.coins, '/vergleich': paths.coins, '/fotos': paths.coins,
   '/bereiche': paths.albums, '/blaetter': paths.albums, '/belege': '/aufnahmen',
   '/werte': paths.reports + '?bereich=wert',
 };
@@ -159,7 +160,7 @@ export function mountNavigation(role: Role, path = location.pathname) {
   const toggle = header.querySelector<HTMLButtonElement>('.menu-toggle')!;
   const create = header.querySelector<HTMLAnchorElement>('.create')!;
   const { areas, area, page, canCreate } = navigation(path, role, location.search);
-  create.hidden = !canCreate || path === create.pathname || path === paths.home;
+  create.hidden = !canCreate || path === create.pathname || path === paths.coins;
   const menu = (open: boolean) => {
     toggle.setAttribute('aria-expanded', String(open));
     toggle.replaceChildren(icon('menu'), open ? 'Schließen' : 'Menü');
@@ -183,7 +184,7 @@ export function mountNavigation(role: Role, path = location.pathname) {
     main.append(node('a', { href: section.start, 'aria-current': active && 'true' }, icon(glyph), section.label));
     if (active) {
       main.append(node('div', { class: 'subpages ' + glyph }, section.pages.map(({ href, label }) =>
-        node('a', { href, 'aria-current': href === page.href && 'page' }, label),
+        node('a', { href, 'data-export': href === paths.export, 'aria-current': href === page.href && 'page' }, label),
       )));
     }
   }

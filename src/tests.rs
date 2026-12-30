@@ -398,7 +398,7 @@ async fn start_script_is_allowed_only_by_its_exact_hash_on_the_start_page() {
     use base64::prelude::*;
     use sha2::{Digest, Sha256};
     let (_dir, app) = fixture();
-    for path in ["/", "/muenzen", "/index.html", "/muenzen?q=Test"] {
+    for path in ["/", "/muenzen", "/index.html", "/muenzen?q=Test", "/export"] {
         let response = send(
             &app,
             request(PROXY, HOST, path),
@@ -418,7 +418,7 @@ async fn start_script_is_allowed_only_by_its_exact_hash_on_the_start_page() {
             .split(';')
             .map(str::trim)
             .find(|s| s.starts_with("script-src"));
-        if matches!(path, "/muenzen" | "/index.html") {
+        if matches!(path, "/" | "/muenzen" | "/index.html") {
             let hash = BASE64_STANDARD.encode(Sha256::digest(
                 inline.expect("Startskript fehlt").as_bytes(),
             ));
@@ -1674,6 +1674,7 @@ async fn contract_matches_routes_methods_and_effective_roles() {
             let minimum = match (path.starts_with("/api/v1/verwaltung/"), verb.as_str()) {
                 (true, _) => "verwalten",
                 (false, "get") => "lesen",
+                (false, "post") if path == "/api/v1/export.ods" => "lesen",
                 _ => "bearbeiten",
             };
             assert_eq!(op["x-required-role"], minimum, "{method} {path}");

@@ -21,7 +21,8 @@ const ziel = (pfad: string) => destination(new URL(pfad, 'https://archiv.example
 
 test('Hauptansichten und alte Einstiege haben eindeutige Ziele', () => {
   for (const [view, path] of Object.entries(paths)) expect(ziel(path)?.view).toBe(view);
-  for (const path of ['/', '/index.html']) {
+  for (const path of ['/', '/muenzen', '/index.html']) {
+    expect(ziel(path)?.view).toBe('coins');
     const target = ziel(path + '?q=Probe');
     expect(target?.view).toBe('coins');
     expect(target?.params.get('q')).toBe('Probe');
@@ -35,6 +36,7 @@ test('Die Navigation ordnet Direktlinks ihrer Übersicht zu', () => {
     ['/', '/', '/'],
     ['/index.html', '/', '/'],
     ['/vergleich', '/', '/'],
+    ['/export', '/', '/export'],
     ['/muenzen/M42', '/', '/'],
     ['/fotos/F3', '/', '/'],
     ['/alben', '/', '/alben'],
@@ -72,7 +74,7 @@ test('Nur erlaubte Bereiche und Aktionen sind erreichbar, in stabiler Reihenfolg
     expect(areas.map((a) => a.start)).toEqual(starts);
     expect(canCreate).toBe(role !== 'lesen');
     expect(area.pages.map(page => page.href)).toEqual(['/aufnahmen', '/checklisten', '/begutachtung', '/aufbewahrung']);
-    expect(areas[0].pages.map(page => page.href)).toEqual(['/', '/alben', '/serien', '/pruefliste']);
+    expect(areas[0].pages.map(page => page.href)).toEqual(['/', '/alben', '/serien', '/pruefliste', '/export']);
     expect(navigation('/auswertungen', role, '?bereich=qualitaet&filter=bildpaar-fehlt').page.label).toBe('Erfassungsqualität');
     const pages = areas.flatMap((a) => a.pages.map((p) => p.href));
     expect(areas[1].pages).toHaveLength(6);
@@ -88,7 +90,7 @@ test('Nur Trefferlisten enthalten Suchparameter und Seitenzahlen', () => {
   expect(ziel(path)?.params.get('q')).toBe(params.q);
   expect(address('coins', params, 1, 'M0042')).toBe('/muenzen/M0042');
   expect(ziel('/muenzen/M0042')?.id).toBe('M0042');
-  expect(address('coins', { q: '', sortierung: '' })).toBe('/muenzen');
+  expect(address('coins', { q: '', sortierung: '' })).toBe('/');
   expect(ziel('/fotos?seite=-1')?.page).toBe(0);
   expect(ziel('/fotos?seite=1.5')?.page).toBe(0);
 });

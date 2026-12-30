@@ -47,6 +47,19 @@ const PHOTO: &str = "json_object('id',s.id,'art',s.kind,'erstellt',s.created,
     'bilder',json(CASE WHEN s.back IS NULL THEN json_array(s.id) ELSE json_array(s.id,s.back) END),
     'offen',json(CASE WHEN s.pending THEN 'true' ELSE 'false' END),'auftraege',json(s.topics))";
 
+// Ein gemeinsamer Lesestand für den Export. Auch erledigte Aufträge gehören dazu.
+pub(crate) fn histories(db: &Connection) -> Result<Value> {
+    Ok(Value::Array(store::json_rows(
+        db,
+        &format!(
+            "SELECT json_object('id',printf('M%04d',s.num),'version',m.version,
+                'fotos',json_group_array({PHOTO} ORDER BY s.rowid DESC))
+             FROM supplements s JOIN coins m ON m.num=s.num GROUP BY s.num"
+        ),
+        [],
+    )?))
+}
+
 pub fn history(db: &Connection, id: &str) -> Result<Value> {
     let num = store::coin_number(id)?;
     let version: i64 = db

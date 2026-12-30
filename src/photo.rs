@@ -21,7 +21,7 @@ use crate::{Error, Result, check};
 pub(crate) const MAX_BYTES: usize = 30 * 1024 * 1024;
 const MAX_PIXELS: u64 = 55_000_000;
 const MAX_DIMENSION: u32 = 16_384;
-const PREVIEW_SIZE: u32 = 1800;
+pub(crate) const PREVIEW_SIZE: u32 = 1800;
 const INVALID: &str = "Bild unlesbar. Bitte JPEG, PNG, WebP, HEIC oder AVIF verwenden.";
 
 pub struct Picture {

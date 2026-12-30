@@ -12,6 +12,7 @@ import {
   type Coin,
 } from './export.js';
 import { asOf, seriesInfo, seriesFor, bankUrl, fxUrl, perPiece } from './werte.js';
+import { tabellen } from './ods-daten.js';
 import { merkmale } from './suche.js';
 
 export function auswertung(text: string): string {
@@ -20,10 +21,11 @@ export function auswertung(text: string): string {
     filter,
     format,
   }: {
-    daten: Collection;
+    daten: Collection & { zusatzfotos: import('./fotodaten.js').Historie[] };
     filter: Record<string, string>;
-    format: 'liste' | 'csv' | 'bericht' | 'bewertung' | 'serien' | 'werte';
+    format: 'ods' | 'liste' | 'csv' | 'bericht' | 'bewertung' | 'serien' | 'werte';
   } = JSON.parse(text);
+  if (format === 'ods') return JSON.stringify(tabellen(daten));
   function details(c: Coin) {
     const t = daten.ausgaben[c.typ];
     return {
