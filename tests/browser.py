@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from pypdf import PdfReader
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -56,7 +57,7 @@ def archive():
                     server.kill()
 
 
-def seed(api, *, grid=False):
+def seed(api, *, grid=False, dealer=False):
     def post(path, **kwargs):
         return api.post(API + path, headers=HEADERS, fail_on_status_code=True, **kwargs).json()
 
@@ -79,6 +80,12 @@ def seed(api, *, grid=False):
             for i in range(COUNT)
         ],
     }
+    if dealer:
+        result["ausgaben"] = {"TEST": {"name": "10 Schilling", "material": "Silber", "motiv": "Adler"}}
+        for item in result["muenzen"]:
+            item.update(typ="TEST", land="Österreich", jahr=1963)
+        result["muenzen"][-1].update(jahr=None, jahrStatus="offen",
+                                     beobachtung="Kerbe am Rand. Privatnotiz", frage="Geheime Frage")
     draft = post(path + "/entwurf", data={"serie": series, "version": 0, "ergebnis": result})
     preview = post(path + "/pruefen", data=draft)
     receipt = post(path + "/uebernehmen", data=dict(draft, vorschau=preview["vorschau"]))
@@ -639,6 +646,58 @@ def coin_photos(browser, width, height):
         assert not errors, errors
 
 
+def dealer_pdf(browser, width, height):
+    with archive() as origin, browser.new_context(
+        base_url=origin, viewport={"width": width, "height": height}, is_mobile=width == 390,
+    ) as context:
+        seed(context.request, dealer=True)
+        page = context.new_page()
+        page.goto("/muenzen?q=10S+1963")
+        trigger = page.get_by_role("button", name="Händlerliste als PDF")
+        expect(trigger).to_be_enabled()
+        trigger.press("Enter")
+        preview = page.get_by_role("dialog", name="Händlerliste als PDF")
+        expect(preview).to_contain_text("32x 10S, 1963")
+        expect(preview).not_to_contain_text("Noch nicht eindeutig bestimmt")
+        scope = preview.get_by_label("Umfang")
+        scope.select_option(label="Gesamte Sammlung")
+        expect(preview).to_contain_text("33 Münzen")
+        expect(preview).to_contain_text("Noch nicht eindeutig bestimmt")
+        note = preview.get_by_role("textbox")
+        expect(note).to_have_value("Kerbe am Rand. Privatnotiz")
+        note.fill("Kerbe am Rand.")
+        scope.select_option(label="Bestätigte Suchtreffer")
+        scope.select_option(label="Gesamte Sammlung")
+        expect(note).to_have_value("Kerbe am Rand.")
+        assert preview.evaluate("d => d.scrollWidth <= d.clientWidth")
+        with page.expect_download() as download:
+            preview.get_by_role("button", name="PDF herunterladen").press("Enter")
+        pdf = PdfReader(download.value.path())
+        text = " ".join(" ".join(sheet.extract_text() for sheet in pdf.pages).split())
+        for part in ["Österreich", "Silber", "32x 10S, 1963", "Noch nicht eindeutig bestimmt",
+                     "Adler", "Kerbe am Rand."]:
+            assert part in text, (part, text)
+        for private in ["Privatnotiz", "Geheime Frage", "M0001", "TEST", origin]:
+            assert private not in text + str(pdf.metadata)
+        assert not any(sheet.images for sheet in pdf.pages)
+        assert "33 Münzen" in text
+        assert abs(float(pdf.pages[0].mediabox.width) - 595) < 1
+        assert context.request.get(API + "/muenzen/M0033").json()["muenze"]["beobachtung"] == "Kerbe am Rand. Privatnotiz"
+        page.keyboard.press("Escape")
+        expect(trigger).to_be_focused()
+        page.locator("#q").fill("10S")
+        expect(page.locator("#hits")).to_contain_text("33 Münzen")
+        trigger.click()
+        expect(preview).to_contain_text("33 Münzen")
+        expect(note).to_have_value("Kerbe am Rand. Privatnotiz")
+        page.keyboard.press("Escape")
+        page.locator("#q").fill("10S 1999")
+        expect(page.locator("#export")).to_be_disabled()
+        trigger.click()
+        expect(preview.get_by_role("button", name="PDF herunterladen")).to_be_disabled()
+        expect(preview).not_to_contain_text("32x 10S, 1963")
+
+
 def run(browser, width, height):
     with archive() as origin, browser.new_context(
         base_url=origin, viewport={"width": width, "height": height}, is_mobile=width == 390,
@@ -667,5 +726,6 @@ if __name__ == "__main__":
             with engine.launch() as browser:
                 for width, height in ((390, 844), (1440, 960)):
                     print(f"{engine.name} · {width} × {height}", flush=True)
+                    dealer_pdf(browser, width, height)
                     run(browser, width, height)
                     coin_photos(browser, width, height)

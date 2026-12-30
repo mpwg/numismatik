@@ -595,6 +595,10 @@ const ASSETS: &[(&str, &[u8])] = &[
         include_bytes!(concat!(env!("OUT_DIR"), "/listen.js")),
     ),
     (
+        "/haendler-pdf.js",
+        include_bytes!(concat!(env!("OUT_DIR"), "/pages/haendler-pdf.js")),
+    ),
+    (
         "/archiv.js",
         include_bytes!(concat!(env!("OUT_DIR"), "/pages/archiv.js")),
     ),

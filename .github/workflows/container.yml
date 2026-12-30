@@ -99,7 +99,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/browser"
           . "$RUNNER_TEMP/browser/bin/activate"
-          python -m pip install playwright==1.66.1 jsonschema==4.26.0
+          python -m pip install playwright==1.66.1 jsonschema==4.26.0 pypdf==7.4.2
           python -B tests/contract.py
           python -m playwright install --with-deps chromium webkit
           python tests/browser.py

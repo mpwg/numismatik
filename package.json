@@ -7,7 +7,11 @@
     "check": "bun ./node_modules/typescript/bin/tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {
+    "@types/pdfmake": "0.3.6",
     "typescript": "7.1.2"
   },
-  "packageManager": "bun@1.5.0"
+  "packageManager": "bun@1.5.0",
+  "dependencies": {
+    "pdfmake": "0.3.16"
+  }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { haendlerDialog } from './haendler-dialog.js';
 import { vergleichBetrag } from './vergleich.js';
 import {
   api, isCoin, isIssue, readCatalog, readStart, readStartImages, record, RequestError, session,
@@ -903,7 +904,7 @@ function tell(message: string) {
   (topDialog() ?? document.body).append(feedback);
   feedback.textContent = message;
   clearTimeout(feedbackTimer);
-  feedbackTimer = setTimeout(() => {
+  feedbackTimer = window.setTimeout(() => {
     feedback.textContent = '';
     document.body.append(feedback);
   }, 3000);
@@ -1598,7 +1599,7 @@ function renderList(slice: Coin[]) {
         clearTimeout(timers.get(c.id));
         timers.set(
           c.id,
-          setTimeout(() => flush(c.id).catch(report), 600),
+          window.setTimeout(() => flush(c.id).catch(report), 600),
         );
       };
       input.onblur = () => flush(c.id).catch(report);
@@ -1744,7 +1745,7 @@ async function download(expert: boolean) {
     download: (expert ? 'Begutachtung' : 'Münzindex') + '-' + items.length + '.csv',
   });
   link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
 function events() {
@@ -1834,6 +1835,9 @@ function events() {
     filter(false);
     updateUrl();
   };
+  $('dealer').onclick = () => finishWrites()
+    .then(() => haendlerDialog($('dealer').dataset.module!, results, getAll(), types))
+    .catch(report);
   $('export').onclick = () => download(false).catch(report);
   $('expertCSV').onclick = () => download(true).catch(report);
   $('print').onclick = () => printList().catch(report);
