@@ -245,9 +245,9 @@ fn paths() -> Value {
         Method::GET,
         "/bestand",
         "bestand",
-        "Bestand mit Bildverweisen und Zusatzfotos je Stück laden",
+        "Gesamten Bestand mit Bildverweisen laden",
         Empty,
-        data("Vollbestand"),
+        data("Bestand"),
     );
     add(
         Method::GET,
@@ -400,6 +400,18 @@ fn paths() -> Value {
         "Alle sicheren Treffer der Auswahl zur Begutachtung lesen",
         Empty,
         data("Bericht"),
+    );
+    add(
+        Method::POST,
+        "/export.ods",
+        "odsExport",
+        "Münzen in der gewählten Reihenfolge mit Werten und Fotos als ODS herunterladen",
+        Json("OdsAuswahl"),
+        download(
+            super::ods::MIME,
+            "Vollständige Tabelle mit privaten Angaben und Fotos. Bei Abbruch der Übertragung die unvollständige Datei verwerfen.",
+            "attachment; filename=Muenzliste-Komplett.ods",
+        ),
     );
     add(
         Method::GET,
@@ -783,6 +795,11 @@ fn schemas() -> Value {
         "Etui",
         "Sonstiges",
     ]);
+    s["OdsAuswahl"] = complete(json!({
+        "muenzen":{"type":"array","minItems":1,"uniqueItems":true,
+            "items":complete(json!({"id":schema("Muenznummer"),"version":version()}))},
+        "hoch":{"type":"boolean","description":"Hohe Bildauflösung bis 1024 statt 256 Pixel."}
+    }));
     s["Version"] = complete(json!({"version":version()}));
     s["Bilddatei"] = binary_file();
     s["Bilddatei"]["description"] = json!(
@@ -998,10 +1015,6 @@ fn coin_schemas(s: &mut Value) {
             "fotos":index("Foto"),"muenzen":array(schema(entry))
         }));
     }
-    s["Vollbestand"] = complete(extend(
-        s["Bestand"]["properties"].clone(),
-        json!({"zusatzfotos":array(schema("Zusatzfotos"))}),
-    ));
     s["Startseite"] = s["Katalog"].clone();
     s["Startseite"]["properties"]["gesamt"] = count();
     s["Startseite"]["required"]

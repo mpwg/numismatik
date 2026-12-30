@@ -44,6 +44,20 @@ def verify(api):
         response = api.get(API + path.format(id=key), fail_on_status_code=True)
         validate(schema, response.json(), path)
 
+    path = API + "/export.ods"
+    op = spec["paths"][path]["post"]
+    assert op["x-required-role"] == "lesen"
+    piece = {key: coin[key] for key in ("id", "version")}
+    body = {"muenzen": [piece], "hoch": False}
+    validate(schemas["OdsAuswahl"], body, path)
+    assert api.post(path, headers=HEADERS, data=dict(body, muenzen=[])).status == 400
+    assert api.post(path, headers=HEADERS, data=dict(body, muenzen=[piece, piece])).status == 400
+    assert api.post(path, headers=HEADERS, data=dict(body, muenzen=[dict(piece, version=999)])).status == 409
+    exported = api.post(path, headers=HEADERS, data=body)
+    assert exported.status == 200 and exported.body().startswith(b"PK")
+    assert exported.headers["content-type"] in op["responses"]["200"]["content"]
+    assert "attachment" in exported.headers["content-disposition"]
+
     draft = {"serie": series, "version": 0, "ergebnis": {"serie": series, "muenzen": [{"bestand": None}]}}
     validate(schemas["EntwurfSpeichern"], draft, "Entwurf")
     draft["ergebnis"]["muenzen"][0]["unbekannt"] = True
@@ -96,8 +110,8 @@ def verify(api):
     selected = api.post(url + "/hauptbilder", headers=HEADERS, data=pair, fail_on_status_code=True).json()
     validate(schemas["Zusatzfotos"], selected, "Hauptbilder wählen")
     full = api.get(API + "/bestand", fail_on_status_code=True).json()
-    assert full["zusatzfotos"] == [selected]
-    validate(schemas["Vollbestand"], full, "Historie mit offenen und geprüften Zusatzfotos")
+    assert "zusatzfotos" not in full
+    validate(schemas["Bestand"], full, "Bestand mit Zusatzaufnahmen")
     assert "zusatzfotos" not in api.get(API + "/katalog").json()
     view = api.get(url + "/ansicht", fail_on_status_code=True).json()
     validate(schemas["Einzelansicht"], view, "Münze mit Zusatzpaar")

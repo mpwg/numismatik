@@ -18,7 +18,9 @@ pub(super) enum Role {
 pub(super) fn required(method: &Method, route: &str) -> Role {
     if route.starts_with("/verwaltung") || route.starts_with("/api/v1/verwaltung/") {
         Role::Verwalten
-    } else if matches!(*method, Method::GET | Method::HEAD) {
+    } else if matches!(*method, Method::GET | Method::HEAD)
+        || (method == Method::POST && route == "/api/v1/export.ods")
+    {
         Role::Lesen
     } else {
         Role::Bearbeiten
@@ -88,10 +90,13 @@ mod tests {
             (None, "GET", "/api/v1/bestand", 401),
             (Some(""), "GET", "/api/v1/bestand", 403),
             (Some("unbekannt"), "GET", "/api/fotos/abc", 403),
+            (None, "GET", "/export", 401),
+            (Some("lesen"), "GET", "/export", 200),
             (Some("lesen"), "GET", "/muenzen/M0042", 200),
             (Some("lesen"), "GET", "/api/v1/muenzen/M0042", 404),
             (Some("lesen"), "GET", "/api/v1/bestand", 200),
             (Some("lesen"), "POST", "/api/listen", 403),
+            (Some("lesen"), "POST", "/api/v1/export.ods", 422),
             (Some("lesen"), "PATCH", "/api/v1/muenzen/M0042", 403),
             (Some("bearbeiten"), "POST", "/api/v1/checklisten", 200),
             (

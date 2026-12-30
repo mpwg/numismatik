@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #[path = "access.rs"]
 mod access;
+#[path = "ods.rs"]
+mod ods;
 #[path = "openapi.rs"]
 mod openapi;
 #[path = "operations.rs"]
@@ -648,16 +650,16 @@ fn page(template: &str) -> axum::routing::MethodRouter<App> {
     );
     let html = Bytes::from(html);
     get(move |uri: axum::http::Uri| {
-        let response = if matches!(uri.path(), "/muenzen" | "/index.html") && uri.query().is_none()
-        {
-            (
-                [(header::CONTENT_SECURITY_POLICY, policy.clone())],
-                axum::response::Html(start.clone()),
-            )
-                .into_response()
-        } else {
-            axum::response::Html(html.clone()).into_response()
-        };
+        let response =
+            if matches!(uri.path(), "/" | "/muenzen" | "/index.html") && uri.query().is_none() {
+                (
+                    [(header::CONTENT_SECURITY_POLICY, policy.clone())],
+                    axum::response::Html(start.clone()),
+                )
+                    .into_response()
+            } else {
+                axum::response::Html(html.clone()).into_response()
+            };
         async move { response }
     })
 }
@@ -736,6 +738,7 @@ pub(crate) fn router(state: App) -> Router {
         .route("/api/serien/{id}/{action}", post(apply));
     for path in [
         "/vergleich",
+        "/export",
         "/alben",
         "/auswertungen",
         "/muenzen",
@@ -828,6 +831,7 @@ pub(crate) fn router(state: App) -> Router {
         .route("/api/v1/muenzen", get(reports::list))
         .route("/api/v1/muenzen/{id}/bewertung", get(reports::value))
         .route("/api/v1/export.csv", get(reports::csv))
+        .route("/api/v1/export.ods", post(ods::export))
         .route("/api/v1/begutachtung", get(reports::review));
     let place_page = page(include_str!("../public/orte.html"));
     for path in [

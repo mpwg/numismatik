@@ -374,6 +374,7 @@ def first_page(page, paths):
     assert page.locator(photo).evaluate("img => new URL(img.src).pathname.startsWith('/api/v1/vorschau/')")
     search = page.locator("#q")
     search.fill("M0033")
+    expect(page.locator("#archive-nav a[data-export]")).to_have_attribute("href", "/export?q=M0033")
     expect(page.locator("#comparison")).to_be_hidden()
     expect(page.locator("#hits")).to_contain_text("Suche")
     finish()
@@ -404,6 +405,7 @@ def links_before_main(context):
     expect(page.locator("#pickall")).to_be_disabled()
     search = page.locator("#q")
     search.fill("M0033")
+    expect(page.locator("#archive-nav a[data-export]")).to_have_attribute("href", "/export?q=M0033")
     expect(page.locator("#comparison")).to_be_hidden()
     search.clear()
     link.press("Enter")
@@ -434,7 +436,11 @@ def details_focus_survives_startup(context):
 def collection_views(page, width):
     page.goto("/")
     expect(page.locator(".home h1")).to_have_text("Meine Sammlung")
-    expect(page.locator(".subpages.collection a")).to_have_count(4)
+    expect(page.locator(".subpages.collection a")).to_have_count(5)
+    expect(page.locator("#comparison article")).to_have_count(32)
+    expect(page.get_by_role("searchbox")).to_have_count(1)
+    expect(page.get_by_role("link", name="Export", exact=True)).to_be_visible()
+    page.locator(".home summary").press("Enter")
     expect(page.locator(".home-counts strong")).to_have_text([str(COUNT), "1", "1", str(COUNT)])
     image(page, ".home-photo img")
     fits(page)
@@ -451,7 +457,7 @@ def collection_views(page, width):
     expect(page.locator("#detail")).to_be_visible()
     page.keyboard.press("Escape")
     expect(latest).to_be_focused()
-    search = page.get_by_role("searchbox", name="Sammlung durchsuchen")
+    search = page.get_by_role("searchbox", name="Suche", exact=True)
     search.fill("M0033")
     search.press("Enter")
     expect(page.locator("#comparison article")).to_have_count(1)
@@ -509,7 +515,7 @@ def collection_views(page, width):
     assert "seite=2" in page.url
     if width == 390:
         page.set_viewport_size({"width": 320, "height": 780})
-        for url in ("/", "/alben", "/alben?album=TEST", "/serien", "/pruefliste", "/auswertungen", "/verwaltung"):
+        for url in ("/", "/export", "/alben", "/alben?album=TEST", "/serien", "/pruefliste", "/auswertungen", "/verwaltung"):
             page.goto(url)
             expect(page.locator("h1:visible").first).to_be_visible()
             fits(page)
@@ -523,6 +529,7 @@ def collection_views(page, width):
         expect(page.locator(".home h1")).to_be_visible()
         expect(page.locator(".home-new")).to_have_count(0 if role == "lesen" else 1)
         expect(page.locator("a[href='/verwaltung']")).to_have_count(1 if role == "verwalten" else 0)
+        page.locator(".home summary").click()
         page.locator(".home-recent a").first.click()
         expect(page.locator("#detail")).to_be_visible()
         expect(page.get_by_role("button", name="Foto aufnehmen", exact=True)).to_have_count(0 if role == "lesen" else 1)
@@ -606,6 +613,7 @@ def coin_photos(browser, width, height):
         photo, = page.request.get(history).json()["fotos"]
         assert photo["art"] == "hinten" and photo["offen"] and photo["auftraege"] == ["Jahrgang"]
         page.goto("/")
+        page.locator(".home summary").click()
         task = page.locator(".home-tasks a[href*='grund=fotos']")
         expect(task.locator("span")).to_have_text("1")
         task.click()
@@ -712,8 +720,9 @@ def dealer_ods(browser, width, height):
         context.request.post(piece + "/hauptbilder", headers=HEADERS, fail_on_status_code=True,
                              data={"version": history["version"], "fotoVorn": front, "fotoHinten": back})
         page.goto("/muenzen?q=10S")
-        page.get_by_role("button", name="Münzliste", exact=True).press("Enter")
-        preview = page.get_by_role("dialog", name="Münzliste", exact=True)
+        expect(page.locator(".home h1")).to_have_text("Meine Sammlung")
+        page.locator("#export").press("Enter")
+        preview = page.get_by_role("region", name="Münzliste", exact=True)
         output = preview.get_by_role("combobox", name="Ausgabe")
         expect(output).to_be_visible()
         output.select_option(label="ODS · Übersicht")
@@ -740,31 +749,38 @@ def dealer_ods(browser, width, height):
         assert preview.evaluate("d => d.scrollWidth <= d.clientWidth")
         requests = []
         page.on("request", lambda r: requests.append(urlsplit(r.url).path))
-        # Der zweite Bildabruf startet, auch wenn der erste noch aussteht.
-        waiting = []
-
-        def parallel_images(route):
-            if not waiting:
-                waiting.append(route)
-            else:
-                waiting[0].abort()
-                route.continue_()
-
-        page.route("**/api/v1/fotos/*", parallel_images, times=2)
+        quality = preview.get_by_role("checkbox", name="Hohe Bildauflösung")
+        expect(quality).not_to_be_checked()
+        stalled = []
+        page.route("**/api/v1/export.ods", stalled.append, times=1)
+        with page.expect_request("**/api/v1/export.ods"):
+            save.click()
+        preview.get_by_role("button", name="Abbrechen").press("Enter")
+        expect(save).to_be_enabled()
+        expect(preview.get_by_role("alert")).to_be_empty()
+        stalled[0].abort()
+        requests.clear()
+        page.route("**/api/v1/export.ods", lambda route: route.fulfill(
+            status=503, json={"error": "Export belegt."}), times=1)
         save.click()
-        expect(preview.get_by_role("alert")).to_contain_text("konnte nicht geladen werden")
+        expect(preview.get_by_role("alert")).to_contain_text("Export belegt.")
         expect(save).to_be_enabled()
         with page.expect_download() as downloaded:
             save.press("Enter")
         complete = ods_tables(downloaded.value)
-        assert not any(path.endswith("/zusatzfotos") for path in requests)
-        assert requests.count(API + "/bestand") == 2  # Ein Aufruf je Versuch.
+        assert requests.count(API + "/export.ods") == 2
+        assert not any(path.endswith("/zusatzfotos") or path.startswith(
+            (API + "/fotos/", API + "/vorschau/", API + "/bestand")) for path in requests)
         assert len(complete["Münzen"]) == COUNT + 1
         assert "M0033" in str(complete["Münzen"]) and "Privatnotiz" in str(complete["Münzen"])
         assert "Geheime Frage" in str(complete["Münzen"]) and "=1+2" not in str(complete)
         assert series in str(complete["Aufnahmen"])
         assert "Rand" in str(complete["Aufnahmen"])
         with ZipFile(downloaded.value.path()) as package:
+            # Excel benötigt die separaten Dokumentteile auch bei automatischen Zellformaten.
+            for part in ("styles.xml", "meta.xml"):
+                ElementTree.fromstring(package.read(part))
+                assert part.encode() in package.read("META-INF/manifest.xml")
             pictures = [path for path in package.namelist() if path.startswith("Pictures/")]
             # Vollständiges Hauptbildpaar, Randbild und ursprüngliche Aufnahme je Münze.
             assert len(pictures) == COUNT + 3
@@ -786,17 +802,52 @@ def dealer_ods(browser, width, height):
         assert "3,45" not in str(overview)
         output.select_option(label="ODS · Übersicht")
         expect(note).to_have_value("=1+2 & <Rand>")
-        page.keyboard.press("Escape")
+        preview.get_by_role("link", name="Zurück zur Suche").click()
         page.locator("#q").fill("10S 1963")
         expect(page.locator("#hits")).to_contain_text("32 Münzen")
-        page.get_by_role("button", name="Münzliste", exact=True).click()
+        page.get_by_role("link", name="Export", exact=True).click()
         output.select_option(label="ODS · Komplett")
-        with page.expect_download() as downloaded:
+        quality.check()
+        with page.expect_request("**/api/v1/export.ods") as req, page.expect_download() as downloaded:
             save.click()
+        payload = req.value.post_data_json
+        assert payload["hoch"] and len(payload["muenzen"]) == 32
+        assert all(set(m) == {"id", "version"} for m in payload["muenzen"])
         filtered = ods_tables(downloaded.value)
         assert len(filtered["Münzen"]) == 33 and "M0033" not in str(filtered)
         with ZipFile(downloaded.value.path()) as package:
             assert len([p for p in package.namelist() if p.startswith("Pictures/")]) == 32
+
+
+def export_page(browser, width, height):
+    with archive() as origin, browser.new_context(
+        base_url=origin, viewport={"width": width, "height": height}, is_mobile=width == 390,
+    ) as context:
+        seed(context.request, dealer=True)
+        page = context.new_page()
+        page.goto("/export")
+        expect(page.get_by_role("heading", level=1)).to_have_text("Münzliste")
+        expect(page.get_by_role("combobox", name="Umfang")).to_have_value("alle")
+        expect(page.locator("#haendler").get_by_role("status")).to_contain_text("33 Münzen")
+        fits(page)
+        page.goto("/pruefliste?grund=jahr")
+        expect(page.locator("#comparison article")).to_have_count(1)
+        page.get_by_role("link", name="Export", exact=True).press("Enter")
+        expect(page.locator("#haendler").get_by_role("status")).to_contain_text("1 Münze")
+        page.get_by_role("combobox", name="Ausgabe").select_option("csv")
+        with page.expect_download() as downloaded:
+            page.get_by_role("button", name="CSV herunterladen").click()
+        csv = downloaded.value.path().read_text()
+        assert "M0033" in csv and "M0001" not in csv
+        page.get_by_role("link", name="Zurück zur Suche").click()
+        expect(page.locator("#reason")).to_have_value("jahr")
+        page.goto("/?q=10S&seite=2")
+        expect(page.locator("#comparison article")).to_have_count(1)
+        page.get_by_role("link", name="Export", exact=True).click()
+        expect(page.locator("#haendler").get_by_role("status")).to_contain_text("33 Münzen")
+        page.get_by_role("link", name="Zurück zur Suche").click()
+        expect(page.locator("#comparison article")).to_have_count(1)
+        assert "seite=2" in page.url
 
 
 def dealer_pdf(browser, width, height):
@@ -806,10 +857,13 @@ def dealer_pdf(browser, width, height):
         seed(context.request, dealer=True)
         page = context.new_page()
         page.goto("/muenzen?q=10S+1963")
-        trigger = page.get_by_role("button", name="Münzliste", exact=True)
+        trigger = page.get_by_role("link", name="Export", exact=True)
         expect(trigger).to_be_enabled()
+        expect(trigger).to_have_attribute("href", "/export?q=10S+1963")
         trigger.press("Enter")
-        preview = page.get_by_role("dialog", name="Münzliste", exact=True)
+        expect(trigger).to_have_attribute("aria-current", "page")
+        expect(page.get_by_role("heading", level=1)).to_have_text("Münzliste")
+        preview = page.get_by_role("region", name="Münzliste", exact=True)
         expect(preview).to_contain_text("32x 10S, 1963")
         expect(preview).not_to_contain_text("Noch nicht eindeutig bestimmt")
         for part in ["Prägeserie", "Musterserie", "Adler", "7 g", "25 mm", "geriffelt"]:
@@ -844,14 +898,14 @@ def dealer_pdf(browser, width, height):
         assert "33 Münzen" in text
         assert abs(float(pdf.pages[0].mediabox.width) - 595) < 1
         assert context.request.get(API + "/muenzen/M0033").json()["muenze"]["beobachtung"] == "Kerbe am Rand. Privatnotiz"
-        page.keyboard.press("Escape")
-        expect(trigger).to_be_focused()
+        preview.get_by_role("link", name="Zurück zur Suche").click()
+        expect(page.locator("#q")).to_have_value("10S 1963")
         page.locator("#q").fill("10S")
         expect(page.locator("#hits")).to_contain_text("33 Münzen")
         trigger.click()
         expect(preview).to_contain_text("33 Münzen")
         expect(note).to_have_value("Kerbe am Rand. Privatnotiz")
-        page.keyboard.press("Escape")
+        preview.get_by_role("link", name="Zurück zur Suche").click()
         page.locator("#q").fill("10S 1999")
         expect(page.locator("#export")).to_be_disabled()
         trigger.click()
@@ -859,7 +913,7 @@ def dealer_pdf(browser, width, height):
         expect(preview).not_to_contain_text("32x 10S, 1963")
 
         # Jede Folgeseite muss erkennen lassen, dass die Zuordnung unsicher ist.
-        page.keyboard.press("Escape")
+        preview.get_by_role("link", name="Zurück zur Suche").click()
         page.locator("#q").fill("10S")
         expect(page.locator("#hits")).to_contain_text("33 Münzen")
         trigger.click()
@@ -905,6 +959,7 @@ if __name__ == "__main__":
             with engine.launch() as browser:
                 for width, height in ((390, 844), (1440, 960)):
                     print(f"{engine.name} · {width} × {height}", flush=True)
+                    export_page(browser, width, height)
                     dealer_pdf(browser, width, height)
                     dealer_ods(browser, width, height)
                     run(browser, width, height)

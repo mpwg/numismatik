@@ -505,7 +505,6 @@ pub fn report_data(db: &Connection, history: bool) -> Result<Value> {
 
 pub fn collection(db: &Connection) -> Result<Value> {
     let mut out = report_data(db, true)?;
-    out["zusatzfotos"] = crate::zusatzfotos::histories(db)?;
     out["fotos"] = by_id(photo_rows(db, None, true)?)?;
     Ok(out)
 }

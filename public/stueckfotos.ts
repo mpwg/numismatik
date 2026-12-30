@@ -5,25 +5,10 @@ import type { Coin, Side } from './export.js';
 import { standort } from './labels.js';
 import { coinPath } from './navigation.js';
 
-export const arten = {
-  detail: 'Detail', vorn: 'Vorderseite', hinten: 'Rückseite', rand: 'Rand', paar: 'Bildpaar',
-};
-type Art = keyof typeof arten;
+import { arten, type Art, type Zusatzfoto, type Historie } from './fotodaten.js';
+
 type Seite = Exclude<Art, 'paar'>;
 const themen = ['Jahrgang', 'Prägestätte', 'Erhaltung', 'Besonderheiten', 'Vollständige Neubestimmung'];
-interface Zusatzfoto {
-  id: string;
-  art: Art;
-  bilder: string[];
-  erstellt: string;
-  auftraege: string[];
-  offen: boolean;
-}
-export interface Historie {
-  id: string;
-  version: number;
-  fotos: Zusatzfoto[];
-}
 interface Optionen {
   schreiben: boolean;
   edit: () => void;

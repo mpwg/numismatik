@@ -20,7 +20,7 @@
     <main class="wrap" id="main">
       <noscript>Für die interaktive Ansicht bitte JavaScript aktivieren.</noscript>
       <div id="loading" role="status">Die Sammlung wird geladen …</div>
-      <section id="workspace" class="collection-view" hidden></section>
+      <section id="workspace" class="collection-view" data-module="/haendler-pdf.js" data-ods="/ods.js" hidden></section>
       <div id="error" class="check" role="alert" hidden>
         <span></span> <button class="link" id="reload">Neu laden</button>
       </div>
@@ -35,13 +35,13 @@
       </div>
       <section id="missing" hidden>
         <h1 tabindex="-1" id="missingTitle"></h1>
-        <a href="/muenzen">Zum Bestand</a>
+        <a href="/">Zum Bestand</a>
       </section>
       <section id="welcome" hidden>
         <h2>Das Archiv enthält noch keine Münzen.</h2>
         <a class="solid" href="/aufnahmen/neu" hidden data-write>Fotos aufnehmen</a>
       </section>
-      <section id="catalog" hidden>
+      <section id="catalog" tabindex="-1" hidden>
         <div id="intro">
           <p>
             Der Filter „Prüfhinweis“ zeigt, welche Stücke einen zweiten Blick verdienen. In den Details
@@ -108,8 +108,7 @@
           >
           <div class="find-actions">
             <button id="everywhere" class="link" hidden>Im ganzen Bestand suchen</button>
-            <button id="dealer" class="link" data-module="/haendler-pdf.js" data-ods="/ods.js" aria-haspopup="dialog">Münzliste</button>
-            <button id="export" class="link">Treffer als CSV</button>
+            <button id="export" class="link">Treffer exportieren</button>
             <button id="addMatches" hidden data-write class="outline">Zur Liste hinzufügen</button>
             <button id="locations" class="solid">Standorte anzeigen</button>
           </div>
@@ -257,7 +256,7 @@
     </main>
     <dialog id="detail" aria-labelledby="name" closedby="any">
       <div class="detailbar">
-        <div><span id="did" class="id"></span><a id="back" href="/muenzen">Zum Bestand</a></div>
+        <div><span id="did" class="id"></span><a id="back" href="/">Zum Bestand</a></div>
         <div class="pager">
           <button class="icon" id="prev" aria-label="Vorige Münze">‹</button
           ><span class="count" id="counter"></span

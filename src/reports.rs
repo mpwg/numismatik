@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 type Filters = BTreeMap<String, String>;
-fn evaluate(input: String) -> Result<String> {
+pub(super) fn evaluate(input: String) -> Result<String> {
     let failure = |_| Error::new(500, "Auswertung konnte nicht abgeschlossen werden.");
     let rt = Runtime::new().map_err(failure)?;
     rt.set_memory_limit(192 * 1024 * 1024);

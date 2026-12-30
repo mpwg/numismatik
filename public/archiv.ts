@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { ausschnitt } from './ausschnitt.js';
-import { haendlerDialog } from './haendler-dialog.js';
+import { renderExport } from './exportseite.js';
 import { vergleichBetrag } from './vergleich.js';
 import {
   api, isCoin, isIssue, readCatalog, readStart, readStartImages, record, RequestError, session,
@@ -457,6 +457,18 @@ function card(c: Coin) {
 
 function updateHeader() {
   const key = $('catalog').hidden ? '' : $('box').value;
+  if (view === 'coins') {
+    const workspace = $('workspace');
+    workspace.hidden = !!key;
+    $('hero').hidden = !key;
+    if (!key) {
+      renderSammlung(workspace, collection, {
+        schreiben: canEdit, pruefen: check, crop: coin => crop(coin, 'vorn'),
+        serien: search.serien('').filter(g => g.serie).length,
+      });
+      return;
+    }
+  }
   const all = getAll().filter((c) => !key || ortFilter(c.album) === key);
   const album = key && key !== 'lose' ? albums.get(key === ':lose' ? 'lose' : key) : null;
   const pockets = new Set(
@@ -550,6 +562,15 @@ function comparisonRows(slice: Coin[], images?: FirstImages) {
   );
 }
 
+function exportZiel() {
+  return address('export', { ...parameters(), ansicht: view === 'coins' ? '' : view }, page);
+}
+
+function exportLink() {
+  const link = document.querySelector<HTMLAnchorElement>('#archive-nav a[data-export]');
+  if (link && !$('catalog').hidden) link.href = exportZiel();
+}
+
 function renderPage(previous?: readonly Coin[]) {
   fillPages();
   const slice = results.slice(page * pageSize, (page + 1) * pageSize);
@@ -564,6 +585,7 @@ function renderPage(previous?: readonly Coin[]) {
     $('empty').hidden = !!results.length || !!possible.length;
     $('locations').disabled = $('addMatches').disabled = !results.length && !possible.length;
     $('export').disabled = !results.length;
+    exportLink();
     text(
       'hits',
       (results.length ? count(results.length) : 'Kein bestätigtes Stück') +
@@ -769,7 +791,7 @@ async function route(target: NonNullable<ReturnType<typeof destination>>) {
   document.title = pageTitle;
   const workspace = $('workspace');
   workspace.replaceChildren();
-  workspace.hidden = !['home', 'albums', 'reports'].includes(view);
+  workspace.hidden = !['export', 'albums', 'reports'].includes(view);
   $('hero').hidden = !workspace.hidden;
   $('missing').hidden = true;
   $('welcome').hidden = !!book.size || !['coins', 'all', 'compare'].includes(view);
@@ -785,10 +807,20 @@ async function route(target: NonNullable<ReturnType<typeof destination>>) {
   for (const id of ['comparison', 'grid', 'list', 'album']) $(id).replaceChildren();
   if (!workspace.hidden) {
     const cover = (coin: Coin) => crop(coin, 'vorn');
-    if (view === 'home') renderSammlung(workspace, collection, {
-      schreiben: canEdit, pruefen: check, crop: cover,
-      serien: search.serien('').filter(g => g.serie).length,
-    });
+    if (view === 'export') {
+      const quelle = params.get('ansicht');
+      const zurueck = quelle === 'check' || quelle === 'all' || quelle === 'compare' ? quelle : 'coins';
+      const filter: Record<string, string> = {};
+      for (const key of [...Object.values(fields), 'wert']) {
+        const value = params.get(key);
+        if (value && (key !== 'grund' || zurueck === 'check')) filter[key] = value;
+      }
+      const url = address(zurueck, filter, page);
+      if (zurueck === 'check') filter.pruefliste = '1';
+      renderExport(workspace, search.filtern(filter).sicher, getAll(), types, url, filter,
+        items => download(false, items));
+      return;
+    }
     if (view === 'reports') renderStatistik(workspace, collection, params, id => openDetail(id), cover);
     if (view === 'albums') renderAlben(workspace, collection, params, {
       crop: cover, pruefen: check, serie: coin => search.index.get(coin.id)?.serie ?? '',
@@ -882,6 +914,7 @@ async function restore() {
     editing = false;
     $('detail').close();
     highlight(view);
+    exportLink();
     document.title = pageTitle;
     if (!detailChanged && returnTo === location.pathname + location.search && (!$('hero').hidden || !$('workspace').hidden)) {
       if (!document.activeElement?.closest('a[data-id], dialog[open]')) restoreFocus();
@@ -1340,7 +1373,7 @@ function show(id: string, side: Side = 'vorn', items?: Coin[]) {
   highlight('coins');
   document.title = c.id + ' · ' + label(c) + ' · Münzarchiv';
   returnTo = history.state?.from || '';
-  $('back').href = returnTo || '/muenzen';
+  $('back').href = returnTo || paths.coins;
   text('back', returnTo ? 'Zurück' : 'Zum Bestand');
   editing = false;
   detailPager(c, items);
@@ -1550,7 +1583,7 @@ function closeDialog() {
   if (editing && !confirm('Bearbeitung abbrechen und ungespeicherte Eingaben verwerfen?')) return;
   editing = false;
   if (returnTo) history.back();
-  else location.replace('/muenzen');
+  else location.replace(paths.coins);
 }
 
 const question = (c: Coin) => drafts.get(c.id)?.trim() || frage(c);
@@ -1717,9 +1750,8 @@ async function printList() {
   }
 }
 
-async function download(expert: boolean) {
+async function download(expert: boolean, items = selected().sort(seat)) {
   await finishWrites();
-  const items = expert ? selected().sort(seat) : results;
   // Das reguläre CSV enthält die gesamte Aufnahmehistorie. Niemals einen
   // älteren sichtbaren Stand mit einer neueren Historie mischen.
   if (!expert && items.some((c) => !c.aufnahmen.length)) {
@@ -1828,10 +1860,7 @@ function events() {
     filter(false);
     updateUrl();
   };
-  $('dealer').onclick = () => finishWrites()
-    .then(() => haendlerDialog($('dealer').dataset.module!, $('dealer').dataset.ods!, results, getAll(), types))
-    .catch(report);
-  $('export').onclick = () => download(false).catch(report);
+  $('export').onclick = () => finishWrites().then(() => location.assign(exportZiel())).catch(report);
   $('expertCSV').onclick = () => download(true).catch(report);
   $('print').onclick = () => printList().catch(report);
   $('pagePrev').onclick = () => changePage(page - 1);
@@ -1883,6 +1912,7 @@ function events() {
 }
 
 function pendingSearch() {
+  exportLink();
   const query = !!$('q').value.trim();
   $('comparison').hidden = query;
   text('hits', query ? 'Die Suche startet, sobald der Katalog geladen ist …' : 'Suche wird vorbereitet …');
@@ -1893,7 +1923,7 @@ function pendingSearch() {
 function showStart(data: StartPage) {
   pageTitle = document.title = highlight('coins') + ' · Münzarchiv';
   text('albumName', 'Bestandsübersicht');
-  text('heading', 'Münzbestand');
+  text('heading', 'Meine Sammlung');
   text('meta', count(data.gesamt));
   $('hero').hidden = $('catalog').hidden = false;
   $('intro').hidden = $('checktext').hidden = true;
@@ -1976,7 +2006,7 @@ async function initialize() {
   if (start && 'gesamt' in data && typeof data.gesamt === 'number')
     firstPage = { ...data, gesamt: data.gesamt };
   if (document.body.dataset.navigation === rolle)
-    highlighted = { view: 'coins', label: 'Münzen' };
+    highlighted = { view: 'coins', label: 'Übersicht' };
   role = rolle;
   canEdit = rolle === 'bearbeiten' || rolle === 'verwalten';
   highlight(destination(new URL(location.href))?.view ?? 'coins');

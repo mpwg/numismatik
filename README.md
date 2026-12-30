@@ -11,10 +11,11 @@ Das Logo öffnet die **Übersicht**. Am Desktop findest du die Hauptbereiche und
 
 | Unterseite | Hier findest du |
 | --- | --- |
-| **Übersicht** `/` | Suche, zuletzt erfasste Münzen und offene Aufgaben. Die Suche öffnet die Münzliste unter `/muenzen`. |
+| **Übersicht** `/` | Bestand mit Suche und Filtern, zuletzt erfasste Münzen und offene Aufgaben. Auch `/muenzen` öffnet diese Übersicht. |
 | **Alben** `/alben` | Alben, Blattminiaturen und die Münzen in jedem Fach. |
 | **Serien** `/serien` | Die Prägeserien der Sammlung und die zugehörigen Stücke. |
 | **Zu prüfen** `/pruefliste` | Offene Bestimmungen und vorgemerkte Fotos. Jede betroffene Münze zählt einmal, auch bei mehreren Prüfgründen. |
+| **Export** `/export` | Münzliste als PDF, ODS mit oder ohne Bilder und CSV-Münzindex. |
 
 **Vom Stück zum Album.** Öffne eine Münze, etwa `/muenzen/M0042`. Je nach Zuordnung gelangst du zu ihrer Serie, zum ganzen Album mit Blattminiaturen (`/alben?album=A1`) oder direkt auf ihr Blatt (`/alben?bereich=B7&muenze=M0042`). Dort ist das Stück markiert. Du kannst jede Münze einzeln öffnen, auch bei mehreren Stücken im selben Fach, und zur Serie oder zum Album wechseln. Fehlt bei einem losen Stück der Albumbezug, bleibt die Münze über die Suche erreichbar.
 
@@ -81,6 +82,7 @@ Der Link **REST-API** im Katalog öffnet `/api/v1/openapi.json`. Die OpenAPI-3.1
 | Bedienweg und Seite | API | Mindestrolle | Prüfung |
 | --- | --- | --- | --- |
 | Übersicht `/`, digitale Alben `/alben`, Auswertungen `/auswertungen`, Zu prüfen `/pruefliste` | `GET /katalog` | Lesen | Belegung, Filter, Kennzahlen |
+| Export `/export` | `POST /export.ods` mit `X-Numismatik: 1` | Lesen | Vollständige ODS mit Bildern, Auswahl per Nummer und Version |
 | Vergleich, Münzen, Fotos und Blätter unter `/vergleich`, `/muenzen`, `/fotos`, `/blaetter` | `GET /start`, `/startbilder`, `/katalog`, `/bestand`, `/muenzen`, `/export.csv` | Lesen | Navigation, Suche, CSV |
 | Prägeserien `/serien`, Wert und Quellen `/werte`, Händlerangebot im Münzdetail | `GET /serien?q=…`, `/werte`, `/muenzen/{id}/bewertung?kilopreis=…` | Lesen | Auswertung, Werte |
 | Exemplar `/muenzen/M0042`, Aufnahmen und Bildlagen | `GET /muenzen/{id}`, `/muenzen/{id}/ansicht` | Lesen | Direktlink, Containerwechsel |
@@ -193,17 +195,20 @@ Alle Archivrollen dürfen Listen lesen. Änderungen erfordern mindestens die Rol
 
 ### Münzliste
 
-Öffne im Münzbestand **Münzliste**. Die Vorschau zeigt alle bestätigten Treffer der aktuellen Suche über sämtliche Seiten. Mögliche Treffer bleiben außen vor. Mit **Gesamte Sammlung** nimmst du alle Stücke unabhängig von den Filtern auf.
+Öffne **Export** in der Navigation oder wähle **Treffer exportieren** in der Übersicht. Bei einer gefilterten Suche sind die bestätigten Treffer aller Seiten vorausgewählt. **Zurück zur Suche** bringt dich mit deinen Filtern auf dieselbe Ergebnisseite zurück. Mögliche Treffer bleiben außen vor. Mit **Gesamte Sammlung** nimmst du alle Stücke unabhängig von den Filtern auf.
 
 Die Liste gruppiert nach Land, Material, Nennwert und Jahrgang. Gleiche Stücke erscheinen zum Beispiel als **4x 10S, 1963**. Jede Ausgabe erhält einen Abschnitt mit den verfügbaren Angaben zu Prägeserie, Prägezeitraum, Motiv, Numista-Nummer, Sollgewicht, Durchmesser und Rand. Prägestätten und Prägequalitäten erhalten eigene Zeilen. Unterschiedliche Erhaltungsgrade stehen mit Stückzahlen in der jeweiligen Zeile. Unbestimmte Münzen stehen mit den verfügbaren Angaben am Ende. Eine Münze mit unleserlichem Jahr passt zur Suche nach `10S`, bei `10S 1963` bleibt sie außen vor.
 
-Unter **Ausgabe** stehen drei Varianten zur Wahl. Alle Dateien entstehen im Browser.
+Unter **Ausgabe** stehen vier Varianten zur Wahl.
 
 - **PDF · Übersicht** erstellt die kompakte Münzliste für die Weitergabe.
 - **ODS · Übersicht** übernimmt dieselben Angaben in eine Tabelle. Anzahl und Jahr sind Zahlen. Unbestimmte Münzen erhalten ein eigenes Tabellenblatt.
-- **ODS · Komplett** ist für die eigene Auswertung gedacht. Die drei Tabellenblätter **Münzen**, **Werte** und **Aufnahmen** lassen sich über die Inventarnummer zuordnen. Die Datei enthält auch Standorte, Werte, unveränderte Originalnotizen und eingebettete Bilder. Der Export übernimmt die Münzausschnitte der Aufnahmeserien sowie Zusatzfotos, einschließlich Randbildern und Bildpaaren. Er speichert die Bilder als JPEG mit bis zu 1024 Pixeln Kantenlänge. Fehlt bei einer alten Blattaufnahme die Bildposition, steht dort „Ausschnitt fehlt“. Ganze Albumblätter bleiben im Archiv.
+- **ODS · Komplett** ist für die eigene Auswertung gedacht. Die drei Tabellenblätter **Münzen**, **Werte** und **Aufnahmen** lassen sich über die Inventarnummer zuordnen. Die Datei enthält auch Standorte, Werte, unveränderte Originalnotizen und eingebettete Bilder. Der Export übernimmt die Münzausschnitte der Aufnahmeserien sowie Zusatzfotos, einschließlich Randbildern und Bildpaaren. Die eingebetteten JPEGs haben bis zu 256 Pixel Kantenlänge. **Hohe Bildauflösung** verwendet die Originalaufnahmen und erhöht die Grenze auf 1024 Pixel. Fehlt bei einer alten Blattaufnahme die Bildposition, steht dort „Ausschnitt fehlt“. Ganze Albumblätter bleiben im Archiv.
+- **CSV · Münzindex** enthält pro Münze eine Zeile mit Standorten, Werten und Originalnotizen ohne Bilder.
 
-Prüfe die Freitexte vor der Weitergabe. Beobachtungen im Schlussabschnitt kannst du für beide Übersichten kürzen oder löschen. Die Änderungen bleiben beim Wechsel des Umfangs erhalten und verfallen beim Schließen der Vorschau. Die Sammlung bleibt unverändert.
+Für **ODS · Komplett** übermittelt der Browser die Stücknummern, Versionen und die gewünschte Bildauflösung in einer Anfrage. Der Server prüft die Auswahl und erstellt die Datei. Er verarbeitet jedes Quellbild einmal und überträgt die Tabelle fortlaufend, ohne eine Exportkopie im Archiv abzulegen. Lass die Exportseite bis zum Download geöffnet. Mit **Abbrechen** kannst du die Übertragung beenden. Beide Übersichten entstehen im Browser.
+
+Prüfe die Freitexte vor der Weitergabe. Beobachtungen im Schlussabschnitt kannst du für beide Übersichten kürzen oder löschen. Die Änderungen bleiben beim Wechsel des Umfangs erhalten und verfallen beim Verlassen der Exportseite. Die Sammlung bleibt unverändert.
 
 Beide Übersichten lassen Bilder, Inventarnummern, Standorte, Preise, interne Bewertungen und Archivlinks weg. Die Münzliste ist unabhängig von der Auswahl unter **Begutachtung**.
 

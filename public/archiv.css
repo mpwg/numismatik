@@ -1786,8 +1786,6 @@ textarea:focus-visible {
 }
 .home {
   container: home / inline-size;
-  max-width: 68rem;
-  margin-inline: auto;
 }
 .home a, .coin-destinations a, #list-views a {
   display: inline-flex;
@@ -1799,7 +1797,7 @@ textarea:focus-visible {
   text-decoration: none;
 }
 .home a:hover, .coin-destinations a:hover { text-decoration: underline; }
-.home-top, .home-search, .home-tasks a, .series-review, #checktext label, #list-views, .coin-destinations {
+.home-top, .home-tasks a, .series-review, #checktext label, #list-views, .coin-destinations {
   display: flex;
   align-items: center;
   gap: .65rem;
@@ -1818,33 +1816,25 @@ textarea:focus-visible {
   font-size: .94rem;
 }
 .home .home-new:hover { background: #65182c; text-decoration: none; }
-.home-search {
-  border-radius: .7rem;
-  border: 1px solid #d5cfc8;
-  margin: 1.7rem 0 2.05rem;
-  color: var(--soft);
-  padding: .22rem .35rem .22rem 1rem;
-  background: white;
-  box-shadow: 0 2px 6px #58391a06;
+.home-details summary {
+  cursor: pointer;
+  padding-block: .8rem;
+  color: var(--ruby);
+  font-weight: 560;
 }
-.home-search:focus-within { outline: 2px solid var(--ruby); outline-offset: 2px; }
-.home-search input {
-  flex: 1;
-  background: none;
-  border: none;
-  min-width: 0;
-  min-height: 44px;
-  padding: 0;
-  color: var(--ink);
-  outline: none;
+.home-details summary:focus-visible { outline: 2px solid var(--ruby); }
+.home-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(17rem, 2fr);
+  gap: 1.5rem;
+  padding-bottom: 1rem;
 }
-.home-search input::placeholder { color: #746f6a; }
-.home-search button { color: var(--ruby); display: grid; place-items: center; width: 44px; height: 44px; }
+#workspace:has(.home) { padding-bottom: 0; }
 .home-counts, .home-recent {
   display: grid;
   grid-template-columns: repeat(4, minmax(0,1fr));
 }
-.home-counts { border-block: 1px solid var(--line); padding-block: 1.3rem; row-gap: 1.4rem; }
+.home-counts { margin-top: 1rem; border-block: 1px solid var(--line); padding-block: .9rem; row-gap: .85rem; }
 .home-counts a {
   padding-inline-start: clamp(.5rem, 2.85cqi, 2.35rem);
   gap: clamp(.6rem, 1.45cqi, 1.12rem);
@@ -1863,7 +1853,7 @@ textarea:focus-visible {
   letter-spacing: -.035em;
   line-height: 1.2;
 }
-.home section { margin-block-start: 2.1rem; }
+@container home (width < 58rem) { .home-panels { grid-template-columns: 1fr; } }
 .home h2 { font: 610 1.35rem/1.26 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; letter-spacing: -.025em; }
 .home section .home-top { margin-bottom: .85rem; gap: .2rem .8rem; }
 .home section .home-top a { font-size: .91rem; }
@@ -1911,10 +1901,10 @@ textarea:focus-visible {
 .series-review { margin-block: .65rem; min-height: 44px; }
 .series-review input { height: 1.2rem; width: 1.2rem; accent-color: var(--ruby); }
 @container home (width < 42rem) {
-  .home-counts, .home-recent { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .home-counts a:nth-child(odd) { border: 0; padding: 0; }
-  .home section { margin-block-start: 1.5rem; }
-  .home-search { margin: 1rem 0 1.45rem; }
+  .home-recent { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home-counts .mx-icon { display: none; }
+  .home-counts a { padding-inline: .1rem; justify-content: center; text-align: center; font-size: .82rem; }
+  .home-counts strong { font-variant-numeric: tabular-nums; }
   .home-recent strong { margin-top: .5rem; }
   .home-counts strong { font-size: 1.42rem; }
 }
@@ -1922,40 +1912,42 @@ textarea:focus-visible {
   .home h1 { font-size: 1.6rem; }
   .home-counts, .home-recent { grid-template-columns: minmax(0, 1fr); }
   .home-counts a + a { border: 0; padding-left: 0; }
-  .home-search > .mx-icon { display: none; }
   .home .home-new { padding-inline: .5rem; }
 }
 
-#haendler[open] {
+#haendler {
+  max-width: 56rem;
+  margin-inline: auto;
+}
+#haendler .space, .export-kontext {
   display: flex;
-  flex-direction: column;
-  width: min(45rem, 95vw);
-  overflow: auto;
-  --abstand: clamp(14px, 3vw, 26px);
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: .3rem 1rem;
 }
-#haendler header,
-.haendler-inhalt,
-.haendler-aktionen {
-  padding: 16px var(--abstand);
-}
-#haendler header {
-  border-bottom: 1px solid var(--line);
-}
-#haendler .space {
-  margin-top: 12px;
-}
-#haendler header .meta {
-  margin-top: 8px;
-}
-#haendler select {
-  font-size: 16px;
-}
+.export-kontext, #haendler .meta { color: var(--soft); font-size: .95rem; }
+.export-kontext a { padding-block: .7rem; }
+#haendler [role=alert]:not(:empty) { color: var(--ruby); margin-top: 1rem; }
+#haendler .meta { margin-top: 1rem; }
+#haendler select { font-size: 1rem; }
 .haendler-inhalt {
-  min-height: 7rem;
-  overflow: auto;
-  overscroll-behavior: contain;
-  background: var(--paper);
+  border-top: 1px solid var(--line);
+  padding-block: 1.4rem;
+  margin-top: 1.4rem;
 }
+.haendler-inhalt h2 { font-size: 1.35rem; margin-bottom: 1rem; }
+.export-hoch {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  min-height: 44px;
+  margin-top: .75rem;
+  cursor: pointer;
+}
+.export-hoch input { accent-color: var(--ruby); width: 1.15rem; height: 1.15rem; }
+#haendler .export-hoch + .meta { margin-top: 0; }
+.export-kontext:has([aria-live]:not(:empty)) { margin-top: 1rem; }
 .haendler-inhalt h3 {
   color: var(--ruby);
   margin-bottom: 8px;
@@ -1993,30 +1985,6 @@ textarea:focus-visible {
   color: var(--ink);
   background: var(--white);
 }
-.haendler-aktionen {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-  border-top: 1px solid var(--line);
-}
-.haendler-aktionen p:not(:empty) {
-  width: 100%;
-  color: var(--ruby);
-}
-@media (max-width: 510px) {
-  #stats #dealer {
-    grid-column: 1 / -1;
-    grid-row: 3;
-  }
-  #haendler h2 {
-    font-size: 24px;
-  }
-  #haendler .space {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-}
 .haendler-typ {
   font-size: 14px;
   color: var(--soft);
@@ -2026,7 +1994,8 @@ textarea:focus-visible {
 }
 .haendler-auswahl {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: end;
   gap: 10px 16px;
   margin-top: 12px;
 }
