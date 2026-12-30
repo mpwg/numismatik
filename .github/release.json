@@ -1,9 +1,9 @@
 {
-  "version": "0.11.0",
-  "revision": "0686fb67e54fd61b82a0a1a10c09e18b84328adb",
+  "version": "0.12.0",
+  "revision": "3a231e06ccc39e5a5cdd1bbc3c74edfecc74ddd3",
   "notes": [
-    "Die neue Münzliste fasst die ganze Sammlung oder bestätigte Suchtreffer nach Land, Material, Nennwert und Jahrgang zusammen. Prägeserie und Besonderheiten ergänzen die Stückzahlen.",
-    "PDF und ODS bieten eine kompakte Übersicht ohne Bilder, Standorte oder Preise. Beobachtungen zu unbestimmten Münzen lassen sich vor der Weitergabe bearbeiten, ohne das Archiv zu ändern.",
-    "Der ODS-Komplettexport enthält Münzen, Werte und Aufnahmen auf drei Tabellenblättern. Münzausschnitte, Bildpaare und Zusatzfotos sind eingebettet. Die Datei enthält auch private Originalnotizen und Standorte."
+    "Übersicht und Münzbestand teilen sich eine Seite mit Suche und Filtern. Der Menüpunkt Export öffnet die Münzliste für die gesamte Sammlung oder die bestätigten Suchtreffer aller Seiten.",
+    "Der Server erstellt ODS · Komplett mit den Tabellenblättern Münzen, Werte und Aufnahmen. Der Browser erhält die Datei in einer Anfrage. Die Übertragung lässt sich abbrechen.",
+    "Alle verfügbaren Münzausschnitte und Zusatzfotos sind eingebettet. Für die Tabellendarstellung haben die Bilder bis zu 256 Pixel Kantenlänge. Die Option Hohe Bildauflösung erhöht die Grenze auf 1024 Pixel. PDF und ODS · Übersicht bleiben bildfrei."
   ]
 }
