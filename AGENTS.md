@@ -18,3 +18,7 @@ Quellcode und private Daten müssen in getrennten Verzeichnisbäumen liegen. Nie
 - Lokal mit `bun install --frozen-lockfile --ignore-scripts`, `bun run check`, `bun test`, `bun run build`, `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`, `cargo test --locked --all-features` und `cargo build --locked --release` prüfen. Für manuelle Tests `ARCHIVE_DIR` immer auf ein neues externes Verzeichnis setzen.
 - Die Programmversion bereits im jeweiligen Pull Request nach SemVer gegenüber dem aktuellen Zielbranch erhöhen. `Cargo.toml` und `Cargo.lock` gemeinsam aktualisieren. Bei weiteren Commits desselben PR die Erhöhung vom Zielbranch aus prüfen. Beim späteren Release die geprüfte Version übernehmen.
 - Containerprüfungen im Pull Request testen beide Linux-Architekturen und die Wiederverwendung des Volumes. Die Veröffentlichung eines Images ist ein eigener, ausdrücklich beauftragter Vorgang.
+
+## Betrieb auf Unraid
+
+- Auf Unraid muss Numismatik immer mit einem offiziellen Image aus einem veröffentlichten GitHub-Release dieses Projekts laufen. Verwende ausschließlich das in der GitHub-Freigabe ausgewiesene Image aus der GitHub Container Registry (GHCR). Gleiche vor einem Update oder Rollback den Image-Digest mit der veröffentlichten Freigabe ab. Lokale Builds und unveröffentlichte Test-Images sind für den Betrieb auf Unraid ausgeschlossen.
