@@ -205,7 +205,7 @@ jobs:
       - name: Browserumgebung vorbereiten
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git libavif-bin libheif-examples \
+          apt-get install -y --no-install-recommends ca-certificates git libatomic1 unzip libavif-bin libheif-examples \
             libheif-plugin-libde265 util-linux coreutils python3 python3-venv
       - uses: actions/checkout@v7
         with:
