@@ -76,6 +76,7 @@
 **/*.csv
 **/*.tsv
 **/*.xlsx
+**/*.ods
 **/*.pdf
 
 # Originalbilder und abgeleitete Dateien

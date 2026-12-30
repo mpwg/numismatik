@@ -1925,3 +1925,118 @@ textarea:focus-visible {
   .home-search > .mx-icon { display: none; }
   .home .home-new { padding-inline: .5rem; }
 }
+
+#haendler[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(45rem, 95vw);
+  overflow: auto;
+  --abstand: clamp(14px, 3vw, 26px);
+}
+#haendler header,
+.haendler-inhalt,
+.haendler-aktionen {
+  padding: 16px var(--abstand);
+}
+#haendler header {
+  border-bottom: 1px solid var(--line);
+}
+#haendler .space {
+  margin-top: 12px;
+}
+#haendler header .meta {
+  margin-top: 8px;
+}
+#haendler select {
+  font-size: 16px;
+}
+.haendler-inhalt {
+  min-height: 7rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--paper);
+}
+.haendler-inhalt h3 {
+  color: var(--ruby);
+  margin-bottom: 8px;
+}
+.haendler-inhalt ul {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 18px;
+  font-variant-numeric: tabular-nums;
+  columns: 16rem;
+}
+.haendler-inhalt li {
+  break-inside: avoid;
+  padding-block: 3px;
+}
+.haendler-stueck {
+  padding-block: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.haendler-stueck label {
+  display: block;
+  margin-top: 6px;
+  color: var(--soft);
+  font-size: 14px;
+}
+.haendler-stueck textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  font-size: 16px;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid #b7ad9e;
+  color: var(--ink);
+  background: var(--white);
+}
+.haendler-aktionen {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+}
+.haendler-aktionen p:not(:empty) {
+  width: 100%;
+  color: var(--ruby);
+}
+@media (max-width: 510px) {
+  #stats #dealer {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+  #haendler h2 {
+    font-size: 24px;
+  }
+  #haendler .space {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+.haendler-typ {
+  font-size: 14px;
+  color: var(--soft);
+}
+.haendler-typ + ul {
+  margin-top: 6px;
+}
+.haendler-auswahl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 10px 16px;
+  margin-top: 12px;
+}
+.haendler-auswahl label {
+  display: grid;
+  gap: 4px;
+  font-size: 14px;
+  min-width: 0;
+}
+.haendler-auswahl select {
+  min-width: 0;
+  width: 100%;
+}

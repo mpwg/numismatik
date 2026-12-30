@@ -314,7 +314,7 @@ const historical = new Map<number, string>([
   [1929, 'Reichsmark · Zink · 1940–1945'],
 ]);
 
-function years(id: number) {
+export function seriesYears(id: number) {
   const series = seriesFor(id);
   if (!series) return '';
   return series.first === series.last ? String(series.first) : series.first + '–' + series.last;
@@ -323,7 +323,7 @@ function years(id: number) {
 function description(t: Issue | undefined, id: number | null) {
   if (typeof t?.praegeserie === 'string' && t.praegeserie.trim()) return t.praegeserie.trim();
   if (!id) return undefined;
-  const range = years(id);
+  const range = seriesYears(id);
   return range ? 'Zweiter Schilling · ' + range : historical.get(id);
 }
 
@@ -337,15 +337,15 @@ const numista = 'https://de.numista.com/';
 const link = (id: number, metal?: string) => ({
   id,
   url: numista + id,
-  label: 'Numista #' + id + (metal ? ' · ' + metal + ' ' + years(id) : ''),
+  label: 'Numista #' + id + (metal ? ' · ' + metal + ' ' + seriesYears(id) : ''),
 });
 
-export function seriesInfo(t?: Issue, confirmed = true) {
+export function seriesDetails(t?: Issue, confirmed = true) {
   const n = t?.katalog;
   const id = typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 10_000_000_000 ? n : null;
   const name = description(t, id);
   const links = id ? [link(id)] : [{ id: null, url: numista, label: 'Numista' }];
-  if (name) return { text: (confirmed ? 'Serie' : 'Mögliche Serie') + ' · ' + name, links };
+  if (name) return { name, confirmed, links };
 
   // Nur Vergleichstypen, nie als Bestimmung oder zur Wertberechnung verwenden.
   const title = typeof t?.name === 'string' ? t.name : '';
@@ -355,17 +355,26 @@ export function seriesInfo(t?: Issue, confirmed = true) {
     const ten = /^10\s+Schilling\b/i.test(title) && /Goldhaube/i.test(motif);
     if (five || ten) {
       return {
-        text: 'Mögliche Serie · Zweiter Schilling · Legierung offen',
+        name: 'Zweiter Schilling · Legierung offen', confirmed: false,
         links: [link(five ? 741 : 1941, 'Silber'), link(five ? 742 : 743, 'Kupfernickel')],
       };
     }
     if (/Franz Joseph I\b/i.test(title)) {
-      if (/^1\s+Gulden\b/i.test(title)) return { text: 'Mögliche Serie · Österreichischer Gulden', links };
-      if (/^1\s+Forint\b/i.test(title)) return { text: 'Mögliche Serie · Ungarischer Gulden', links };
-      if (/^1\s+Korona\b/i.test(title)) return { text: 'Mögliche Serie · Ungarische Krone', links };
+      if (/^1\s+Gulden\b/i.test(title)) return { name: 'Österreichischer Gulden', confirmed: false, links };
+      if (/^1\s+Forint\b/i.test(title)) return { name: 'Ungarischer Gulden', confirmed: false, links };
+      if (/^1\s+Korona\b/i.test(title)) return { name: 'Ungarische Krone', confirmed: false, links };
     }
   }
-  return { text: motif ? 'Serie offen · ' + motif : 'Serie offen · Münztyp prüfen', links };
+  return { name: '', confirmed: false, links };
+}
+
+export function seriesInfo(t?: Issue, confirmed = true) {
+  const details = seriesDetails(t, confirmed);
+  const motif = typeof t?.motiv === 'string' ? t.motiv.trim() : '';
+  const text = details.name
+    ? (details.confirmed ? 'Serie' : 'Mögliche Serie') + ' · ' + details.name
+    : 'Serie offen · ' + (motif || 'Münztyp prüfen');
+  return { text, links: details.links };
 }
 
 export function seriesLine(t?: Issue, confirmed = true) {

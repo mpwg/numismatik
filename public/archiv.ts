@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { ausschnitt } from './ausschnitt.js';
+import { haendlerDialog } from './haendler-dialog.js';
 import { vergleichBetrag } from './vergleich.js';
 import {
   api, isCoin, isIssue, readCatalog, readStart, readStartImages, record, RequestError, session,
@@ -903,7 +905,7 @@ function tell(message: string) {
   (topDialog() ?? document.body).append(feedback);
   feedback.textContent = message;
   clearTimeout(feedbackTimer);
-  feedbackTimer = setTimeout(() => {
+  feedbackTimer = window.setTimeout(() => {
     feedback.textContent = '';
     document.body.append(feedback);
   }, 3000);
@@ -1598,7 +1600,7 @@ function renderList(slice: Coin[]) {
         clearTimeout(timers.get(c.id));
         timers.set(
           c.id,
-          setTimeout(() => flush(c.id).catch(report), 600),
+          window.setTimeout(() => flush(c.id).catch(report), 600),
         );
       };
       input.onblur = () => flush(c.id).catch(report);
@@ -1632,17 +1634,9 @@ function printPhoto(c: Coin, side: Side, queue: PrintQueue) {
   const tasks = queue.get(p) ?? [];
   queue.set(p, tasks);
   tasks.push((img) => {
-    const [x, y, d, a = 0] = coords,
-      w = canvas.width,
-      ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Druckbild konnte nicht erstellt werden.');
-    ctx.translate(w / 2, w / 2);
-    ctx.rotate((a * Math.PI) / 180);
-    ctx.scale(w / d, w / d);
-    ctx.beginPath();
-    ctx.arc(0, 0, d * 0.5, 0, Math.PI * 2);
-    ctx.clip();
-    ctx.drawImage(img, -x, -y);
+    ausschnitt(ctx, img, coords);
   });
   return canvas;
 }
@@ -1744,7 +1738,7 @@ async function download(expert: boolean) {
     download: (expert ? 'Begutachtung' : 'Münzindex') + '-' + items.length + '.csv',
   });
   link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
 function events() {
@@ -1834,6 +1828,9 @@ function events() {
     filter(false);
     updateUrl();
   };
+  $('dealer').onclick = () => finishWrites()
+    .then(() => haendlerDialog($('dealer').dataset.module!, $('dealer').dataset.ods!, results, getAll(), types))
+    .catch(report);
   $('export').onclick = () => download(false).catch(report);
   $('expertCSV').onclick = () => download(true).catch(report);
   $('print').onclick = () => printList().catch(report);
