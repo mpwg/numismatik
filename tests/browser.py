@@ -8,6 +8,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -81,7 +82,10 @@ def seed(api, *, grid=False, dealer=False):
         ],
     }
     if dealer:
-        result["ausgaben"] = {"TEST": {"name": "10 Schilling", "material": "Silber", "motiv": "Adler"}}
+        result["ausgaben"] = {"TEST": {
+            "name": "10 Schilling", "material": "Silber", "motiv": "Adler",
+            "praegeserie": "Musterserie", "masse": "7 g", "durchmesser": "25 mm", "rand": "geriffelt",
+        }}
         for item in result["muenzen"]:
             item.update(typ="TEST", land="Österreich", jahr=1963)
         result["muenzen"][-1].update(jahr=None, jahrStatus="offen",
@@ -653,12 +657,14 @@ def dealer_pdf(browser, width, height):
         seed(context.request, dealer=True)
         page = context.new_page()
         page.goto("/muenzen?q=10S+1963")
-        trigger = page.get_by_role("button", name="Händlerliste als PDF")
+        trigger = page.get_by_role("button", name="Münzliste", exact=True)
         expect(trigger).to_be_enabled()
         trigger.press("Enter")
-        preview = page.get_by_role("dialog", name="Händlerliste als PDF")
+        preview = page.get_by_role("dialog", name="Münzliste", exact=True)
         expect(preview).to_contain_text("32x 10S, 1963")
         expect(preview).not_to_contain_text("Noch nicht eindeutig bestimmt")
+        for part in ["Prägeserie", "Musterserie", "Adler", "7 g", "25 mm", "geriffelt"]:
+            expect(preview).to_contain_text(part)
         scope = preview.get_by_label("Umfang")
         scope.select_option(label="Gesamte Sammlung")
         expect(preview).to_contain_text("33 Münzen")
@@ -676,12 +682,14 @@ def dealer_pdf(browser, width, height):
         assert preview.evaluate("d => d.scrollWidth <= d.clientWidth")
         with page.expect_download() as download:
             preview.get_by_role("button", name="PDF herunterladen").press("Enter")
+        assert unicodedata.normalize("NFC", download.value.suggested_filename) == "Münzliste.pdf"
         pdf = PdfReader(download.value.path())
+        assert pdf.metadata.title == "Münzliste"
         text = " ".join(" ".join(sheet.extract_text() for sheet in pdf.pages).split())
         for part in ["Österreich", "Silber", "32x 10S, 1963", "Noch nicht eindeutig bestimmt",
-                     "Adler", "Kerbe am Rand."]:
+                     "Münzliste", "Adler", "Kerbe am Rand.", "Prägeserie", "Musterserie", "25 mm", "geriffelt"]:
             assert part in text, (part, text)
-        for private in ["Privatnotiz", "Geheime Frage", "M0001", "TEST", origin]:
+        for private in ["Privatnotiz", "Geheime Frage", "M0001", "TEST", "Ankaufsanfrage", origin]:
             assert private not in text + str(pdf.metadata)
         assert not any(sheet.images for sheet in pdf.pages)
         assert "33 Münzen" in text

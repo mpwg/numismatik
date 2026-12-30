@@ -191,15 +191,15 @@ Für die Zuordnung verwendet das Archiv die Angaben zum Münztyp und die hinterl
 
 Alle Archivrollen dürfen Listen lesen. Änderungen erfordern mindestens die Rolle Bearbeiten. Beim Öffnen und bei der Rückkehr zum Tab lädt die Anwendung den aktuellen Stand. Bei einer zwischenzeitlichen Änderung am selben Eintrag den Stand neu laden und prüfen. Listen und Haken sind Teil der SQLite-Sicherung. Ein Haken dokumentiert keine Entnahme und keinen Verkauf.
 
-### Händlerliste als PDF
+### Münzliste
 
-Öffne im Münzbestand **Händlerliste als PDF**. Die Vorschau zeigt alle bestätigten Treffer der aktuellen Suche über sämtliche Seiten. Mögliche Treffer bleiben außen vor. Mit **Gesamte Sammlung** nimmst du alle Stücke unabhängig von den Filtern auf.
+Öffne im Münzbestand **Münzliste**. Die Vorschau zeigt alle bestätigten Treffer der aktuellen Suche über sämtliche Seiten. Mögliche Treffer bleiben außen vor. Mit **Gesamte Sammlung** nimmst du alle Stücke unabhängig von den Filtern auf.
 
-Die Liste gruppiert nach Land, Material, Nennwert und Jahrgang. Gleiche Stücke erscheinen zum Beispiel als **4x 10S, 1963**. Abweichende Ausgaben, Prägestätten und Prägequalitäten erhalten eigene Zeilen. Unbestimmte Münzen stehen mit den verfügbaren Angaben am Ende. Eine Münze mit unleserlichem Jahr passt zur Suche nach `10S`, bei `10S 1963` bleibt sie außen vor.
+Die Liste gruppiert nach Land, Material, Nennwert und Jahrgang. Gleiche Stücke erscheinen zum Beispiel als **4x 10S, 1963**. Jede Ausgabe erhält einen Abschnitt mit den verfügbaren Angaben zu Prägeserie, Prägezeitraum, Motiv, Numista-Nummer, Sollgewicht, Durchmesser und Rand. Prägestätten und Prägequalitäten erhalten eigene Zeilen. Unterschiedliche Erhaltungsgrade stehen mit Stückzahlen in der jeweiligen Zeile. Unbestimmte Münzen stehen mit den verfügbaren Angaben am Ende. Eine Münze mit unleserlichem Jahr passt zur Suche nach `10S`, bei `10S 1963` bleibt sie außen vor.
 
 Prüfe die Freitexte vor der Weitergabe. Beobachtungen im Schlussabschnitt kannst du für das PDF kürzen oder löschen. Die Änderungen bleiben beim Wechsel des Umfangs erhalten und verfallen beim Schließen der Vorschau. Die Sammlung bleibt unverändert.
 
-**PDF herunterladen** erstellt die Datei im Browser. Bilder, Inventarnummern, Standorte, Preise, interne Bewertungen und Archivlinks werden nicht als Felder exportiert. Die Händlerliste ist unabhängig von der Auswahl unter **Begutachtung**.
+**PDF herunterladen** erstellt die Datei im Browser. Bilder, Inventarnummern, Standorte, Preise, interne Bewertungen und Archivlinks werden nicht als Felder exportiert. Die Münzliste ist unabhängig von der Auswahl unter **Begutachtung**.
 
 ## Jahrgänge und Wertvergleich
 

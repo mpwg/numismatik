@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { Coin, CoinType } from './export.js';
 import { merkmale, type Merkmale } from './suche.js';
+import { seriesDetails, seriesFor, seriesYears } from './werte.js';
 
 interface OffenesStueck {
   beschreibung: string;
@@ -9,67 +10,84 @@ interface OffenesStueck {
 
 export interface Haendlerliste {
   anzahl: number;
-  gruppen: { land: string; material: string; zeilen: string[] }[];
+  gruppen: { titel: string; details: string[]; zeilen: string[] }[];
   offen: OffenesStueck[];
 }
 
 const sortieren = new Intl.Collator('de', { numeric: true }).compare;
 const angabe = (wert?: string) =>
   wert && !/^(offen|unbekannt|nicht beurteilbar|–|-)$/i.test(wert.trim()) ? wert.trim() : '';
+const verbinden = (...teile: string[]) => teile.filter(Boolean).join(' · ');
+
+function typangaben(t: CoinType, sicher: boolean) {
+  const serie = seriesDetails(t, sicher);
+  const name = angabe(serie.name);
+  const zeitraum = t.katalog && !/\b\d{4}\b/.test(name) ? seriesYears(t.katalog) : '';
+  const motiv = angabe(t.motiv);
+  const gramm = seriesFor(t.katalog)?.grams;
+  const gewicht = angabe(t.masse) || (gramm ? gramm.toLocaleString('de-AT') + ' g' : '');
+  const durchmesser = angabe(t.durchmesser);
+  const rand = angabe(t.rand);
+  // Bei offener Legierung sind Vergleichsnummern keine Bestimmung des Stücks.
+  const nummer = t.katalog && serie.links[0].id ? 'Numista #' + t.katalog : '';
+  const masse = verbinden(
+    gewicht && 'Sollgewicht ' + gewicht,
+    durchmesser && 'Ø ' + durchmesser,
+    rand && 'Rand ' + rand,
+  );
+  return [
+    verbinden(
+      name && (serie.confirmed ? 'Prägeserie ' : 'Mögliche Prägeserie ') + name,
+      zeitraum,
+      motiv && !t.name.includes(motiv) ? 'Motiv ' + motiv : '',
+      nummer,
+    ),
+    masse && 'Katalogangaben · ' + masse,
+  ].filter(Boolean);
+}
 
 function beschreibung(c: Coin, t: CoinType | undefined, m: Merkmale) {
-  const durchmesser = angabe(t?.durchmesser);
-  const rand = angabe(t?.rand);
-  const masse = [angabe(t?.masse), durchmesser && 'Ø ' + durchmesser].filter(Boolean).join(', ');
   const jahr = !c.jahr
     ? 'Jahr offen'
     : (c.jahrStatus === 'abgelesen' ? '' : 'vermutlich ') +
       c.jahr +
       (m.jahrKonflikt ? ' (widersprüchlich)' : '');
-  return [
+  return verbinden(
     angabe(c.land),
-    t?.name && (m.typSicher ? t.name : t.name + ' (Typ vermutet)'),
+    t ? t.name + (m.typSicher ? '' : ' (Typ vermutet)') : '',
     jahr,
-    angabe(t?.motiv),
-    angabe(t?.praegeserie),
     angabe(t?.material),
     angabe(c.praegestaette),
     angabe(c.praegequalitaet),
     angabe(c.erhaltung),
-    rand && 'Rand ' + rand,
-    masse && 'Katalogangaben ' + masse,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+    ...(t ? typangaben(t, m.typSicher) : []),
+  );
 }
 
 interface Variante {
+  jahr: number;
   anzahl: number;
-  typ: string;
   zusatz: string;
+  erhaltung: Map<string, number>;
 }
 
-interface Jahrgang {
+interface Ausgabe {
+  land: string;
+  material: string;
+  typ: CoinType;
   nominal: string;
-  jahr: number;
-  typen: Map<string, CoinType>;
   varianten: Map<string, Variante>;
 }
 
-function zeilen(gruppe: Map<string, Jahrgang>) {
-  const result: string[] = [];
-  const sortiert = [...gruppe.values()].sort((a, b) => sortieren(a.nominal, b.nominal) || a.jahr - b.jahr);
-  for (const { nominal, jahr, typen, varianten } of sortiert) {
-    const motive = [...typen.values()].map((t) => t.motiv);
-    const eindeutig = motive.every(Boolean) && new Set(motive).size === typen.size;
-    for (const v of varianten.values()) {
-      const t = typen.get(v.typ)!;
-      const ausgabe = eindeutig ? t.motiv : t.name;
-      const details = [typen.size > 1 && ausgabe, v.zusatz].filter(Boolean).join(', ');
-      result.push(v.anzahl + 'x ' + nominal + ', ' + jahr + (details ? ' – ' + details : ''));
-    }
-  }
-  return result;
+function gruppe({ land, material, typ, nominal, varianten }: Ausgabe) {
+  const zeilen = [...varianten.values()]
+    .sort((a, b) => a.jahr - b.jahr || sortieren(a.zusatz, b.zusatz))
+    .map((v) => {
+      const grade = [...v.erhaltung].map(([grad, n]) => (n === v.anzahl ? grad : n + 'x ' + grad));
+      const zusatz = verbinden(v.zusatz, grade.join(', '));
+      return v.anzahl + 'x ' + nominal + ', ' + v.jahr + (zusatz ? ' – ' + zusatz : '');
+    });
+  return { titel: verbinden(land, material, typ.name), details: typangaben(typ, true), zeilen };
 }
 
 // Die Auswahl enthält jedes physische Stück einmal, unabhängig von seinen Aufnahmen.
@@ -79,7 +97,7 @@ export function haendlerliste(
   typen: ReadonlyMap<string, CoinType>,
   entwuerfe = new WeakMap<Coin, OffenesStueck>(),
 ): Haendlerliste {
-  const gruppen = new Map<string, { land: string; material: string; jahre: Map<string, Jahrgang> }>();
+  const gruppen = new Map<string, Ausgabe>();
   const offen: Haendlerliste['offen'] = [];
   for (const c of muenzen) {
     const t = typen.get(c.typ);
@@ -104,35 +122,40 @@ export function haendlerliste(
       offen.push(stueck);
       continue;
     }
-    const key = JSON.stringify([land, material]);
-    const gruppe = gruppen.get(key) ?? { land, material, jahre: new Map<string, Jahrgang>() };
-    gruppen.set(key, gruppe);
-    const nominal = m.nennwert.replace(/ Schilling$/, 'S') || t.name;
-    const index = JSON.stringify([nominal, c.jahr]);
-    const j = gruppe.jahre.get(index) ?? {
-      nominal,
-      jahr: c.jahr,
-      typen: new Map<string, CoinType>(),
+    const key = JSON.stringify([land, c.typ]);
+    const ausgabe = gruppen.get(key) ?? {
+      land,
+      material,
+      typ: t,
+      nominal: m.nennwert.replace(/ Schilling$/, 'S') || t.name,
       varianten: new Map<string, Variante>(),
     };
-    gruppe.jahre.set(index, j);
-    j.typen.set(c.typ, t);
+    gruppen.set(key, ausgabe);
     const ort = angabe(c.praegestaette);
     const art = angabe(c.praegequalitaet);
-    const variante = JSON.stringify([c.typ, ort, art]);
-    const v = j.varianten.get(variante) ?? {
+    const variante = JSON.stringify([c.jahr, ort, art]);
+    const v = ausgabe.varianten.get(variante) ?? {
+      jahr: c.jahr,
       anzahl: 0,
-      typ: c.typ,
-      zusatz: [ort, art].filter(Boolean).join(', '),
+      zusatz: verbinden(ort, art),
+      erhaltung: new Map<string, number>(),
     };
     v.anzahl++;
-    j.varianten.set(variante, v);
+    const grad = angabe(c.erhaltung);
+    if (grad) v.erhaltung.set(grad, (v.erhaltung.get(grad) ?? 0) + 1);
+    ausgabe.varianten.set(variante, v);
   }
   return {
     anzahl: muenzen.length,
     gruppen: [...gruppen.values()]
-      .sort((a, b) => sortieren(a.land, b.land) || sortieren(a.material, b.material))
-      .map(({ land, material, jahre }) => ({ land, material, zeilen: zeilen(jahre) })),
+      .sort(
+        (a, b) =>
+          sortieren(a.land, b.land) ||
+          sortieren(a.material, b.material) ||
+          sortieren(a.nominal, b.nominal) ||
+          sortieren(a.typ.name, b.typ.name),
+      )
+      .map(gruppe),
     offen,
   };
 }

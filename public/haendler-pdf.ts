@@ -11,20 +11,26 @@ export function pdf(liste: Haendlerliste) {
   const content: Content[] = [];
   const farbe = '#732537';
   const anzahl = liste.anzahl + (liste.anzahl === 1 ? ' Münze' : ' Münzen');
-  function abschnitt(titel: string, zeilen: Content[]) {
+  function abschnitt(titel: string, zeilen: Content[], details: string[] = []) {
+    const kopf: Content = {
+      stack: [
+        { text: titel, style: 'abschnitt' },
+        ...details.map((text) => ({ text, color: '#524c47', fontSize: 10, marginBottom: 3 })),
+      ],
+    };
     content.push({
       table: {
         headerRows: 1,
         keepWithHeaderRows: 1,
         widths: ['*'],
-        body: [[{ text: titel, style: 'abschnitt' }], ...zeilen.map((zeile) => [zeile])],
+        body: [[kopf], ...zeilen.map((zeile) => [zeile])],
       },
       layout: 'noBorders',
       marginBottom: 8,
     });
   }
   for (const g of liste.gruppen) {
-    abschnitt(g.land + ' · ' + g.material, g.zeilen);
+    abschnitt(g.titel, g.zeilen, g.details);
   }
   if (liste.offen.length) {
     abschnitt(
@@ -39,7 +45,7 @@ export function pdf(liste: Haendlerliste) {
   return pdfMake
     .createPdf({
       content,
-      info: { title: 'Münzliste zur Ankaufsanfrage' },
+      info: { title: 'Münzliste' },
       pageSize: 'A4',
       pageMargins: [44, 80, 44, 52],
       defaultStyle: { fontSize: 11, lineHeight: 1.15, color: '#302b29' },
@@ -49,7 +55,7 @@ export function pdf(liste: Haendlerliste) {
         stack: [
           {
             columns: [
-              { text: 'Münzliste zur Ankaufsanfrage', fontSize: 19, bold: true },
+              { text: 'Münzliste', fontSize: 19, bold: true },
               { text: anzahl, width: 'auto', marginTop: 6, color: farbe, bold: true },
             ],
           },

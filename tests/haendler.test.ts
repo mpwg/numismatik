@@ -34,10 +34,19 @@ function liste(...items: Partial<Coin>[]) {
 }
 
 test('Land, Material, Nennwert und Jahr ordnen die Gruppen unabhängig von der Archivsortierung', () => {
-  expect(liste({ jahr: 1964 }, {}, { typ: 'C' }, { typ: 'D' }, { land: 'AT-Test' }).gruppen).toEqual([
-    { land: 'AT-Test', material: 'Silber', zeilen: ['1x 10S, 1963'] },
-    { land: 'Österreich', material: 'Gold', zeilen: ['1x 10S, 1963'] },
-    { land: 'Österreich', material: 'Silber', zeilen: ['1x 5S, 1963', '1x 10S, 1963', '1x 10S, 1964'] },
+  const { gruppen } = liste({ jahr: 1964 }, {}, { typ: 'C' }, { typ: 'D' }, { land: 'AT-Test' });
+  expect(gruppen.map((g) => g.titel)).toEqual([
+    'AT-Test · Silber · 10 Schilling',
+    'Österreich · Gold · 10 Schilling',
+    'Österreich · Silber · 5 Schilling',
+    'Österreich · Silber · 10 Schilling',
+  ]);
+  expect(gruppen.flatMap((g) => g.zeilen)).toEqual([
+    '1x 10S, 1963',
+    '1x 10S, 1963',
+    '1x 5S, 1963',
+    '1x 10S, 1963',
+    '1x 10S, 1964',
   ]);
 });
 
@@ -49,12 +58,13 @@ test('Nur gleichartige Stücke zusammenzählen, unabhängig vom Erhaltungsgrad',
     { praegequalitaet: 'Polierte Platte' },
     { typ: 'B' },
   );
-  const lines = gruppen[0].zeilen;
+  const lines = gruppen.flatMap((g) => g.zeilen);
   expect(lines).toHaveLength(4);
-  expect(lines).toContain('2x 10S, 1963 – Adler');
+  expect(lines).toContain('2x 10S, 1963 – 1x Sehr schön');
+  expect(gruppen[0].details).toContain('Motiv Adler');
   expect(lines.some((line) => line.includes('Wien'))).toBe(true);
   expect(lines.some((line) => line.includes('Polierte Platte'))).toBe(true);
-  expect(lines.some((line) => line.includes('Baum'))).toBe(true);
+  expect(gruppen[1].details).toContain('Motiv Baum');
 });
 
 test('Unsichere Angaben nicht als gesicherte Stücke oder Jahrgänge ausweisen', () => {
@@ -116,9 +126,11 @@ test('Auch Ausgaben mit demselben Motiv bleiben unterscheidbar', () => {
       ['B', { ...silber, name: '10 Schilling Ausgabe B' }],
     ]),
   );
-  const zeilen = result.gruppen[0].zeilen;
-  expect(new Set(zeilen).size).toBe(2);
-  expect(zeilen.join(' ')).toContain('Ausgabe B');
+  expect(result.gruppen.map((g) => g.titel)).toEqual([
+    'Österreich · Silber · 10 Schilling Ausgabe A',
+    'Österreich · Silber · 10 Schilling Ausgabe B',
+  ]);
+  expect(result.gruppen.flatMap((g) => g.zeilen)).toEqual(['1x 10S, 1963', '1x 10S, 1963']);
 });
 
 test('Leere Katalogangaben erzeugen keine Platzhalter oder erfundenen Maße', () => {
@@ -126,4 +138,62 @@ test('Leere Katalogangaben erzeugen keine Platzhalter oder erfundenen Maße', ()
   const result = haendlerliste([coin], new Map([['A', typ]]));
   expect(result.offen[0].beschreibung).not.toContain('–');
   expect(result.offen[0].beschreibung).not.toContain('Katalogangaben');
+});
+
+test('Prägeserie und Typdaten stehen einmal pro Ausgabe für alle Jahrgänge', () => {
+  const typ = { ...silber, katalog: 1941, durchmesser: '27 mm', rand: 'geriffelt', grund: 'privat' };
+  const result = haendlerliste(
+    [
+      { ...coin, jahr: 1964, erhaltung: 'Sehr schön' },
+      { ...coin, jahr: 1964, erhaltung: 'Vorzüglich' },
+      { ...coin, jahr: 1965 },
+    ],
+    new Map([['A', typ]]),
+  );
+  const ausgabe = JSON.stringify(result.gruppen);
+  for (const wert of [
+    'Prägeserie',
+    'Zweiter Schilling',
+    '1957–1973',
+    'Numista #1941',
+    'Adler',
+    '7,5 g',
+    '27 mm',
+    'geriffelt',
+    '2x 10S, 1964',
+    '1x Sehr schön',
+    '1x Vorzüglich',
+  ]) {
+    expect(ausgabe).toContain(wert);
+  }
+  expect(ausgabe.match(/Zweiter Schilling/g)).toHaveLength(1);
+  expect(ausgabe).not.toContain('privat');
+});
+
+test('Vermutete Zuordnung und Vergleichstypen nicht als sichere Prägeserie ausgeben', () => {
+  const t = new Map([
+    ['A', { ...silber, katalog: 1941 }],
+    ['B', { ...silber, motiv: 'Goldhaube', material: 'offen' }],
+  ]);
+  const result = haendlerliste(
+    [
+      { ...coin, typSicher: false },
+      { ...coin, typ: 'B' },
+    ],
+    t,
+  );
+  for (const c of result.offen) {
+    expect(c.beschreibung).toContain('Mögliche Prägeserie');
+    expect(c.beschreibung).toContain('Zweiter Schilling');
+  }
+  expect(result.offen[1].beschreibung).not.toContain('Numista');
+});
+
+test('Eigener Serienname bleibt neben dem bekannten Prägezeitraum erhalten', () => {
+  const typ = { ...silber, katalog: 1941, praegeserie: 'Eigene Serie' };
+  const result = haendlerliste([{ ...coin, jahr: 1964 }], new Map([['A', typ]]));
+  const text = result.gruppen[0].details.join(' ');
+  expect(text).toContain('Eigene Serie');
+  expect(text).toContain('1957–1973');
+  expect(text).not.toContain('Zweiter Schilling');
 });

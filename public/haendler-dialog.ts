@@ -38,7 +38,7 @@ export function haendlerDialog(
     node(
       'header',
       {},
-      node('h2', { id: 'haendler-titel' }, 'Händlerliste als PDF'),
+      node('h2', { id: 'haendler-titel' }, 'Münzliste'),
       node('div', { class: 'space' }, node('label', {}, 'Umfang ', umfang), anzahl),
       hinweis,
     ),
@@ -57,7 +57,8 @@ export function haendlerDialog(
     if (!liste.anzahl) vorschau.append('Für diese Auswahl gibt es keine Münzen.');
     for (const g of liste.gruppen) {
       vorschau.append(
-        node('h3', {}, g.land + ' · ' + g.material),
+        node('h3', {}, g.titel),
+        ...g.details.map((text) => node('p', { class: 'haendler-typ' }, text)),
         node(
           'ul',
           {},
@@ -90,7 +91,7 @@ export function haendlerDialog(
         const blob = await renderer.pdf(liste);
         if (!dialog.open) return;
         const url = URL.createObjectURL(blob);
-        node('a', { href: url, download: 'Muenzliste.pdf' }).click();
+        node('a', { href: url, download: 'Münzliste.pdf' }).click();
         window.setTimeout(() => URL.revokeObjectURL(url), 4000);
       } catch {
         fehler.textContent = 'Das PDF konnte nicht erstellt werden. Bitte erneut versuchen.';
