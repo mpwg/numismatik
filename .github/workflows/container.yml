@@ -5,6 +5,8 @@ on:
   pull_request:
   push:
     branches: [main]
+    # Codeänderungen sind bereits im PR geprüft. Nur Freigaben benötigen einen Push-Lauf.
+    paths: ['.github/release.json']
   workflow_dispatch:
     inputs:
       publish:
@@ -47,8 +49,10 @@ jobs:
               # Ein Freigabe-PR nennt den zuvor auf main geprüften Quellstand.
               # Normale Merges und veraltete Freigaben veröffentlichen nichts.
               version=$(jq -er .version .github/release.json)
+              # GitHub kann beim Squash-Merge die PR-Nummer anhängen.
+              title=$(git log -1 --format=%s | sed -E 's/ \(#[0-9]+\)$//')
               if [[ $(jq -er .revision .github/release.json) == "$BEFORE" &&
-                    $(git log -1 --format=%s) == "Release v$version" ]]; then
+                    "$title" == "Release v$version" ]]; then
                 test "$(git rev-parse HEAD^1)" = "$BEFORE"
                 git diff --name-only "$BEFORE" HEAD | grep -Fx .github/release.json
                 git diff --exit-code --quiet "$BEFORE" HEAD -- . \
@@ -77,7 +81,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends libavif-bin libheif-examples \
-            libheif-plugin-libde265 util-linux coreutils python3 python3-venv unzip
+            libheif-plugin-libde265 util-linux coreutils unzip
           rustup component add clippy rustfmt
       - uses: oven-sh/setup-bun@v2
         with:
@@ -94,21 +98,11 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo test --locked --all-features
-          cargo build --locked --release
-      - name: Chromium und WebKit mit synthetischem Archiv prüfen
-        run: |
-          python3 -m venv "$RUNNER_TEMP/browser"
-          . "$RUNNER_TEMP/browser/bin/activate"
-          python -m pip install playwright==1.66.1 jsonschema==4.26.0 pypdf==7.4.2
-          python -B tests/contract.py
-          python -m playwright install --with-deps chromium webkit
-          python tests/browser.py
 
-  build:
-    needs: [plan, checks]
+  images:
+    needs: plan
     permissions:
       contents: read
-      packages: write
     env:
       REVISION: ${{ needs.plan.outputs.revision }}
     strategy:
@@ -170,18 +164,70 @@ jobs:
             /source/check.sqlite3 /data/archiv.sqlite3
           start_archive archive-restore
           python3 tests/container.py restore < "$RUNNER_TEMP/receipt.json"
-      - if: needs.plan.outputs.publish == 'true'
-        uses: docker/login-action@v4
+          if test "${{ matrix.arch }}" = amd64; then
+            docker cp test-archive:/usr/local/bin/numismatik "$RUNNER_TEMP/numismatik"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.arch == 'amd64'
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - if: needs.plan.outputs.publish == 'true'
-        run: docker push "$candidate"
+          name: browser-programm
+          path: ${{ runner.temp }}/numismatik
+          if-no-files-found: error
+          retention-days: 1
+      - name: Geprüftes Image für die Freigabe aufbewahren
+        if: needs.plan.outputs.publish == 'true'
+        run: docker image save -o "$RUNNER_TEMP/${{ matrix.arch }}.tar" "$candidate"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.plan.outputs.publish == 'true'
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  build:
+    # Der geschützte Branch verlangt diesen Prüfnamen. Beide Images und die
+    # Codeprüfungen müssen erfolgreich sein, bevor das AMD64-Programm getestet wird.
+    name: build (ubuntu-latest, amd64)
+    needs: [plan, checks, images]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    container: debian:trixie-slim
+    timeout-minutes: 20
+    steps:
+      - name: Vorherige Prüfergebnisse bestätigen
+        env:
+          PLAN: ${{ needs.plan.result }}
+          CHECKS: ${{ needs.checks.result }}
+          IMAGES: ${{ needs.images.result }}
+        run: test "$PLAN-$CHECKS-$IMAGES" = success-success-success
+      - name: Browserumgebung vorbereiten
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git libatomic1 unzip libavif-bin libheif-examples \
+            libheif-plugin-libde265 util-linux coreutils python3 python3-venv
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browser-programm
+          path: target/release
+      - run: chmod +x target/release/numismatik
+      - name: Chromium und WebKit mit synthetischem Archiv prüfen
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser"
+          . "$RUNNER_TEMP/browser/bin/activate"
+          python -m pip install playwright==1.66.1 jsonschema==4.26.0 pypdf==7.4.2
+          python -B tests/contract.py
+          python -m playwright install --with-deps chromium webkit
+          python tests/browser.py
 
   publish:
     if: needs.plan.outputs.publish == 'true'
-    needs: [plan, build]
+    needs: [plan, images, build]
     permissions:
       contents: read
       packages: write
@@ -192,6 +238,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          merge-multiple: true
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -200,8 +250,8 @@ jobs:
       - id: publish
         name: Beide Architekturen veröffentlichen
         env:
-          IMAGE: ${{ needs.build.outputs.image }}
-          VERSION: ${{ needs.build.outputs.version }}
+          IMAGE: ${{ needs.images.outputs.image }}
+          VERSION: ${{ needs.images.outputs.version }}
         run: |
           set -euo pipefail
           # Erst den unveränderlichen Kandidaten und beide Plattformen prüfen.
@@ -213,6 +263,13 @@ jobs:
             test "$existing" = "$(inspect "$IMAGE:sha-$REVISION" | jq -er .digest)"
           else
             grep -Eqi 'manifest unknown|not found' "$RUNNER_TEMP/registry-error"
+            for arch in amd64 arm64; do
+              candidate="$IMAGE:sha-$REVISION-$arch"
+              docker image load --input "$arch.tar"
+              test "$(docker image inspect -f '{{.Architecture}}' "$candidate")" = "$arch"
+              test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$candidate")" = "$REVISION"
+              docker push "$candidate"
+            done
             docker buildx imagetools create -t "$IMAGE:sha-$REVISION" \
               "$IMAGE:sha-$REVISION-amd64" "$IMAGE:sha-$REVISION-arm64"
           fi
@@ -229,7 +286,7 @@ jobs:
 
   release:
     if: needs.plan.outputs.publish == 'true' && github.event_name == 'push'
-    needs: [plan, build, publish]
+    needs: [plan, images, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -240,8 +297,8 @@ jobs:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           REVISION: ${{ needs.plan.outputs.revision }}
-          VERSION: ${{ needs.build.outputs.version }}
-          IMAGE: ${{ needs.build.outputs.image }}
+          VERSION: ${{ needs.images.outputs.version }}
+          IMAGE: ${{ needs.images.outputs.image }}
           DIGEST: ${{ needs.publish.outputs.digest }}
         with:
           script: |

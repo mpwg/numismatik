@@ -1,6 +1,6 @@
 {
   "version": "0.12.0",
-  "revision": "3a231e06ccc39e5a5cdd1bbc3c74edfecc74ddd3",
+  "revision": "05fedb85d3d99ed251738fec50f61d9458c6101a",
   "notes": [
     "Übersicht und Münzbestand teilen sich eine Seite mit Suche und Filtern. Der Menüpunkt Export öffnet die Münzliste für die gesamte Sammlung oder die bestätigten Suchtreffer aller Seiten.",
     "Der Server erstellt ODS · Komplett mit den Tabellenblättern Münzen, Werte und Aufnahmen. Der Browser erhält die Datei in einer Anfrage. Die Übertragung lässt sich abbrechen.",
